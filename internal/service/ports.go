@@ -18,7 +18,232 @@ import (
 const (
 	randomPortMin = 10000
 	randomPortMax = 60000
+
+	InitPortConflictHostInUse = "host_in_use"
+	InitPortConflictInternal  = "internal_conflict"
 )
+
+// InitPortConflict 描述初始化阶段检测到的单个端口冲突及其建议空闲端口。
+type InitPortConflict struct {
+	Target        string `json:"target"`         // vless_reality / hysteria2 / anytls / sub-server
+	DisplayName   string `json:"display_name"`   // 面向用户的中文名称
+	Network       string `json:"network"`        // tcp / udp
+	Port          int    `json:"port"`           // 冲突端口
+	SuggestedPort int    `json:"suggested_port"` // 已实测空闲的建议端口
+	Reason        string `json:"reason"`         // host_in_use / internal_conflict
+}
+
+// InitPortConflictError 承载初始化阶段发现的全部端口冲突明细，供 CLI/TUI 通过 errors.As 提取。
+type InitPortConflictError struct {
+	Conflicts []InitPortConflict
+}
+
+// Error 返回简洁的中文端口冲突摘要。
+func (e *InitPortConflictError) Error() string {
+	if e == nil || len(e.Conflicts) == 0 {
+		return "检测到端口冲突"
+	}
+	return formatInitPortConflictsMessage(e.Conflicts)
+}
+
+type initPortCandidate struct {
+	target      string
+	displayName string
+	network     string
+	port        int
+}
+
+// CheckInitPorts 只读预检初始化拟启用的全部端口（不修改 state.json，不安装或启动服务）。
+func (s *Service) CheckInitPorts(_ context.Context, opts InitOptions) ([]InitPortConflict, error) {
+	st, err := state.DefaultState()
+	if err != nil {
+		return nil, app.SystemError("init_default_state_failed", fmt.Sprintf("生成默认状态失败: %v", err), err)
+	}
+	if err := applyInitPortOptions(st, opts); err != nil {
+		return nil, err
+	}
+	return detectInitPortConflicts(st, s.portAvailableFunc(opts.PortAvailable))
+}
+
+func applyInitPortOptions(st *state.State, opts InitOptions) error {
+	if opts.VLESSPort < 0 || opts.VLESSPort > 65535 {
+		return app.ValidationError("invalid_port", fmt.Sprintf("VLESS-Reality 端口无效: %d", opts.VLESSPort), nil)
+	}
+	if opts.HY2Port < 0 || opts.HY2Port > 65535 {
+		return app.ValidationError("invalid_port", fmt.Sprintf("Hysteria2 端口无效: %d", opts.HY2Port), nil)
+	}
+	if opts.AnyTLSPort < 0 || opts.AnyTLSPort > 65535 {
+		return app.ValidationError("invalid_port", fmt.Sprintf("AnyTLS 端口无效: %d", opts.AnyTLSPort), nil)
+	}
+	if opts.SubPort < 0 || opts.SubPort > 65535 {
+		return app.ValidationError("invalid_port", fmt.Sprintf("订阅服务端口无效: %d", opts.SubPort), nil)
+	}
+	if opts.VLESSPort > 0 {
+		st.Protocols.VLESSReality.Port = opts.VLESSPort
+	}
+	if opts.HY2Port > 0 {
+		st.Protocols.Hysteria2.Port = opts.HY2Port
+	}
+	if opts.AnyTLSPort > 0 {
+		st.Protocols.AnyTLS.Port = opts.AnyTLSPort
+	}
+	if opts.SubPort > 0 {
+		st.Subscription.Server.Listen = replaceListenPort(st.Subscription.Server.Listen, opts.SubPort)
+	}
+	if opts.DisableSubServer {
+		st.Subscription.Server.Enabled = false
+	}
+	return nil
+}
+
+func replaceListenPort(listen string, port int) string {
+	host := "0.0.0.0"
+	if h, _, err := net.SplitHostPort(strings.TrimSpace(listen)); err == nil && strings.TrimSpace(h) != "" {
+		host = h
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+func buildInitPortCandidates(st *state.State) []initPortCandidate {
+	if st == nil {
+		return nil
+	}
+	candidates := []initPortCandidate{
+		{target: "vless_reality", displayName: "VLESS-Reality", network: "tcp", port: st.Protocols.VLESSReality.Port},
+		{target: "hysteria2", displayName: "Hysteria2", network: "udp", port: st.Protocols.Hysteria2.Port},
+		{target: "anytls", displayName: "AnyTLS", network: "tcp", port: st.Protocols.AnyTLS.Port},
+	}
+	if st.Subscription.Server.Enabled {
+		if _, portStr, err := net.SplitHostPort(strings.TrimSpace(st.Subscription.Server.Listen)); err == nil {
+			if port, convErr := strconv.Atoi(portStr); convErr == nil && port > 0 {
+				candidates = append(candidates, initPortCandidate{
+					target:      "sub-server",
+					displayName: "内置订阅服务",
+					network:     "tcp",
+					port:        port,
+				})
+			}
+		}
+	}
+	return candidates
+}
+
+func detectInitPortConflicts(st *state.State, portAvail func(network string, port int) bool) ([]InitPortConflict, error) {
+	candidates := buildInitPortCandidates(st)
+	reserved := map[string]map[int]struct{}{
+		"tcp": {},
+		"udp": {},
+	}
+	for _, c := range candidates {
+		if c.port > 0 {
+			reserved[c.network][c.port] = struct{}{}
+		}
+	}
+
+	seen := map[string]map[int]string{
+		"tcp": {},
+		"udp": {},
+	}
+	var conflicts []InitPortConflict
+	for _, c := range candidates {
+		reason := ""
+		if _, exists := seen[c.network][c.port]; exists {
+			reason = InitPortConflictInternal
+		} else {
+			seen[c.network][c.port] = c.target
+			if !portAvail(c.network, c.port) {
+				reason = InitPortConflictHostInUse
+			}
+		}
+		if reason == "" {
+			continue
+		}
+		suggested := suggestInitFreePort(c.target, c.network, portAvail, reserved[c.network])
+		if suggested == 0 {
+			return nil, app.SystemError("no_available_port", fmt.Sprintf("%s 端口 %d/%s 冲突且未找到可用空闲端口", c.displayName, c.port, c.network), nil)
+		}
+		reserved[c.network][suggested] = struct{}{}
+		conflicts = append(conflicts, InitPortConflict{
+			Target:        c.target,
+			DisplayName:   c.displayName,
+			Network:       c.network,
+			Port:          c.port,
+			SuggestedPort: suggested,
+			Reason:        reason,
+		})
+	}
+	return conflicts, nil
+}
+
+func suggestInitFreePort(target, network string, portAvail func(string, int) bool, reserved map[int]struct{}) int {
+	trySequential := func(start, end int) int {
+		for p := start; p <= end; p++ {
+			if _, skip := reserved[p]; skip {
+				continue
+			}
+			if portAvail(network, p) {
+				return p
+			}
+		}
+		return 0
+	}
+	// vless_reality 优先沿用 14443 起的熟知高位段，便于排障与记忆。
+	if target == "vless_reality" && network == "tcp" {
+		if p := trySequential(fallbackVLESSStartPort, 65535); p > 0 {
+			return p
+		}
+	}
+	span := randomPortMax - randomPortMin + 1
+	startOffset := cryptoRandIntn(span)
+	for i := 0; i < span; i++ {
+		p := randomPortMin + (startOffset+i)%span
+		if _, skip := reserved[p]; skip {
+			continue
+		}
+		if portAvail(network, p) {
+			return p
+		}
+	}
+	return trySequential(1024, 65535)
+}
+
+func applyInitPortConflictResolutions(st *state.State, conflicts []InitPortConflict) []string {
+	var warnings []string
+	for _, c := range conflicts {
+		switch c.Target {
+		case "vless_reality":
+			st.Protocols.VLESSReality.Port = c.SuggestedPort
+		case "hysteria2":
+			st.Protocols.Hysteria2.Port = c.SuggestedPort
+		case "anytls":
+			st.Protocols.AnyTLS.Port = c.SuggestedPort
+		case "sub-server":
+			st.Subscription.Server.Listen = replaceListenPort(st.Subscription.Server.Listen, c.SuggestedPort)
+		}
+		reasonText := "已被宿主机其他服务占用"
+		if c.Reason == InitPortConflictInternal {
+			reasonText = "与本次初始化中的其他服务端口重复"
+		}
+		warnings = append(warnings, fmt.Sprintf("经你授权，%s (%s) 端口 %d %s，已改用空闲端口 %d", c.DisplayName, c.networkLabel(), c.Port, reasonText, c.SuggestedPort))
+	}
+	return warnings
+}
+
+func (c InitPortConflict) networkLabel() string {
+	return strings.ToUpper(c.Network)
+}
+
+func formatInitPortConflictsMessage(conflicts []InitPortConflict) string {
+	parts := make([]string, 0, len(conflicts))
+	for _, c := range conflicts {
+		reasonText := "已被宿主机占用"
+		if c.Reason == InitPortConflictInternal {
+			reasonText = "与本批其他服务端口重复"
+		}
+		parts = append(parts, fmt.Sprintf("%s %d/%s %s（建议空闲端口 %d）", c.DisplayName, c.Port, c.Network, reasonText, c.SuggestedPort))
+	}
+	return fmt.Sprintf("检测到初始化端口冲突：%s", strings.Join(parts, "；"))
+}
 
 var (
 	cloudflareTLSPorts  = []int{443, 2053, 2083, 2087, 2096, 8443}

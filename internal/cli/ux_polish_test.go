@@ -17,41 +17,93 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
 
-func TestInitHumanLoopAndPortFallbackWarning(t *testing.T) {
-	env := newCLITestEnv(t, false)
-	env.svc = service.NewService(service.Deps{
-		Store:          state.NewStore(env.statePath),
-		Core:           env.coreMgr,
-		Cert:           cert.NewManager(),
-		ServiceManager: env.svcMgr,
-		Firewall:       env.fw,
-		SubRenderer:    service.DefaultSubscriptionRenderer{},
-		CertDir:        env.certDir,
-		// 模拟 443 被宿主机既有网站占用，触发自动避让警告
-		PortAvailable: func(network string, port int) bool {
-			return !(network == "tcp" && port == 443)
-		},
-		HostProber: func(_ context.Context, _ sys.ProbeOptions) (sys.HostInfo, error) {
-			return sys.HostInfo{
-				Arch:           "amd64",
-				PublicIPv4:     "203.0.113.42",
-				PreferOutputIP: "v4",
-				Geo: sys.GeoInfo{
-					Country: "SG",
-					Region:  "Singapore",
-					ASN:     "AS13335",
-					Org:     "Cloudflare",
-				},
-			}, nil
-		},
-	})
+func TestInitHumanLoopAndExplicitPortConflict(t *testing.T) {
+	newBusy443Env := func(t *testing.T) *cliTestEnv {
+		t.Helper()
+		env := newCLITestEnv(t, false)
+		env.svc = service.NewService(service.Deps{
+			Store:          state.NewStore(env.statePath),
+			Core:           env.coreMgr,
+			Cert:           cert.NewManager(),
+			ServiceManager: env.svcMgr,
+			Firewall:       env.fw,
+			SubRenderer:    service.DefaultSubscriptionRenderer{},
+			CertDir:        env.certDir,
+			PortAvailable: func(network string, port int) bool {
+				return !(network == "tcp" && port == 443)
+			},
+			HostProber: func(_ context.Context, _ sys.ProbeOptions) (sys.HostInfo, error) {
+				return sys.HostInfo{
+					Arch:           "amd64",
+					PublicIPv4:     "203.0.113.42",
+					PreferOutputIP: "v4",
+					Geo: sys.GeoInfo{
+						Country: "SG",
+						Region:  "Singapore",
+						ASN:     "AS13335",
+						Org:     "Cloudflare",
+					},
+				}, nil
+			},
+		})
+		return env
+	}
 
+	// 1. 默认（无 --auto-ports）遇 443 占用：退出码 3、清晰中文方案提示且不生成 state.json。
+	env := newBusy443Env(t)
 	code, out, errOut := env.exec("init", "--skip-core-install", "--config", env.cfgPath, "--sub-port", "40123")
-	mustOK(t, code, out, errOut, "init human")
+	if code != app.ExitValidation {
+		t.Fatalf("expected exit %d on port conflict, got %d (stdout=%s stderr=%s)", app.ExitValidation, code, out, errOut)
+	}
+	for _, want := range []string{
+		"port_in_use",
+		"VLESS-Reality 443/tcp",
+		"14443",
+		"--vless-port 14443",
+		"--auto-ports",
+		"方案 1",
+		"方案 2",
+	} {
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("init conflict stderr missing %q:\n%s", want, errOut)
+		}
+	}
+	if _, statErr := os.Stat(env.statePath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected state.json not created on init conflict, statErr=%v", statErr)
+	}
+
+	// 2. --json 模式遇 443 占用：合法 JSON 错误信封、code=port_in_use、退出码 3。
+	code, out, errOut = env.exec("init", "--skip-core-install", "--config", env.cfgPath, "--sub-port", "40123", "--json")
+	if code != app.ExitValidation {
+		t.Fatalf("expected exit %d on json port conflict, got %d (stdout=%s stderr=%s)", app.ExitValidation, code, out, errOut)
+	}
+	var errResp struct {
+		OK    bool `json:"ok"`
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(out), &errResp); err != nil {
+		t.Fatalf("decode init conflict json: %v (raw=%s)", err, out)
+	}
+	if errResp.OK || errResp.Error.Code != "port_in_use" {
+		t.Fatalf("unexpected json error envelope: %+v", errResp)
+	}
+	if !strings.Contains(errResp.Error.Message, "--vless-port 14443") || !strings.Contains(errResp.Error.Message, "--auto-ports") {
+		t.Fatalf("json error message missing actionable flags: %q", errResp.Error.Message)
+	}
+
+	// 3. 显式传入 --auto-ports：按建议端口完成初始化并输出客观调整记录（不再宣称静默避让）。
+	code, out, errOut = env.exec("init", "--skip-core-install", "--config", env.cfgPath, "--sub-port", "40123", "--auto-ports")
+	mustOK(t, code, out, errOut, "init --auto-ports human")
 
 	st, err := state.NewStore(env.statePath).Load()
 	if err != nil {
 		t.Fatalf("load init state: %v", err)
+	}
+	if st.Protocols.VLESSReality.Port != 14443 {
+		t.Fatalf("expected auto-resolved vless port 14443, got %d", st.Protocols.VLESSReality.Port)
 	}
 	subURL := service.ResolveSubscriptionURL(st)
 	if subURL == "" {
@@ -68,7 +120,7 @@ func TestInitHumanLoopAndPortFallbackWarning(t *testing.T) {
 		fmt.Sprintf("端口 %d", st.Protocols.AnyTLS.Port),
 		subURL,
 		"⚠ 注意事项:",
-		"不影响宿主机既有网站服务",
+		"经你授权",
 		"下一步:",
 		"sbaio sub show --format qr",
 		"sbaio sub show --format sbox",
@@ -80,8 +132,30 @@ func TestInitHumanLoopAndPortFallbackWarning(t *testing.T) {
 			t.Fatalf("init human output missing %q:\n%s", want, out)
 		}
 	}
+	if strings.Contains(out, "自动避让") {
+		t.Fatalf("init human output should no longer claim silent auto-avoidance:\n%s", out)
+	}
 	if strings.Contains(out, "sing-box=true") || strings.Contains(out, "sub-server=true") {
 		t.Fatalf("init human output still contains raw boolean status:\n%s", out)
+	}
+
+	// 4. 显式传入全部 4 个自定义端口（--vless-port / --hy2-port / --anytls-port / --sub-port）。
+	envCustom := newBusy443Env(t)
+	code, out, errOut = envCustom.exec(
+		"init", "--skip-core-install", "--config", envCustom.cfgPath,
+		"--vless-port", "14443", "--hy2-port", "18444", "--anytls-port", "28444", "--sub-port", "40124", "--json",
+	)
+	mustOK(t, code, out, errOut, "init custom 4 ports")
+	stCustom, err := state.NewStore(envCustom.statePath).Load()
+	if err != nil {
+		t.Fatalf("load custom init state: %v", err)
+	}
+	if stCustom.Protocols.VLESSReality.Port != 14443 ||
+		stCustom.Protocols.Hysteria2.Port != 18444 ||
+		stCustom.Protocols.AnyTLS.Port != 28444 ||
+		stCustom.Subscription.Server.Listen != "0.0.0.0:40124" {
+		t.Fatalf("unexpected custom ports: vless=%d hy2=%d anytls=%d sub=%s",
+			stCustom.Protocols.VLESSReality.Port, stCustom.Protocols.Hysteria2.Port, stCustom.Protocols.AnyTLS.Port, stCustom.Subscription.Server.Listen)
 	}
 }
 

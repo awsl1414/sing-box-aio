@@ -310,8 +310,12 @@ type InitOptions struct {
 	BinaryPath       string
 	SelfSignSNI      string
 	VLESSPort        int
+	HY2Port          int
+	AnyTLSPort       int
 	SubPort          int
 	DisableSubServer bool
+	// AutoResolvePorts 为 true 时显式授权将冲突端口改为实测空闲端口并记录警告；默认 false，遇冲突报错且不写盘。
+	AutoResolvePorts bool
 	NAT64DNS         string
 	DisableNAT64     bool
 	EnableKTLS       *bool
@@ -365,15 +369,24 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	if p := strings.TrimSpace(opts.BinaryPath); p != "" {
 		st.Core.BinaryPath = p
 	}
-	if opts.SubPort > 0 {
-		if opts.SubPort > 65535 {
-			return nil, app.ValidationError("invalid_port", fmt.Sprintf("订阅服务端口无效: %d", opts.SubPort), nil)
+	if err := applyInitPortOptions(st, opts); err != nil {
+		return nil, err
+	}
+
+	// 前置全端口冲突检测必须在探测外网、安装内核、生成证书、落盘 state.json 与启服务之前完成。
+	conflicts, err := detectInitPortConflicts(st, s.portAvailableFunc(opts.PortAvailable))
+	if err != nil {
+		return nil, err
+	}
+	var portWarnings []string
+	if len(conflicts) > 0 {
+		if !opts.AutoResolvePorts {
+			conflictErr := &InitPortConflictError{Conflicts: conflicts}
+			return nil, app.ValidationError("port_in_use", conflictErr.Error(), conflictErr)
 		}
-		st.Subscription.Server.Listen = fmt.Sprintf("0.0.0.0:%d", opts.SubPort)
+		portWarnings = applyInitPortConflictResolutions(st, conflicts)
 	}
-	if opts.DisableSubServer {
-		st.Subscription.Server.Enabled = false
-	}
+
 	if sni := strings.TrimSpace(opts.SelfSignSNI); sni != "" {
 		st.Certificates.SelfSigned.SNI = sni
 	}
@@ -423,27 +436,10 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	res := &InitResult{
 		Host:       hostInfo,
 		ConfigPath: configPathOf(st),
+		Warnings:   portWarnings,
 	}
 	if s.deps.Store != nil {
 		res.StatePath = s.deps.Store.Path()
-	}
-
-	if opts.VLESSPort < 0 || opts.VLESSPort > 65535 {
-		return nil, app.ValidationError("invalid_port", fmt.Sprintf("VLESS-Reality 端口无效: %d", opts.VLESSPort), nil)
-	}
-	if opts.VLESSPort > 0 {
-		st.Protocols.VLESSReality.Port = opts.VLESSPort
-	} else {
-		portAvail := s.portAvailableFunc(opts.PortAvailable)
-		defaultPort := st.Protocols.VLESSReality.Port
-		if !portAvail("tcp", defaultPort) {
-			fallbackPort := findAvailableTCPPort(fallbackVLESSStartPort, portAvail, usedTCPPorts(st))
-			if fallbackPort == 0 {
-				return nil, app.SystemError("no_available_port", fmt.Sprintf("端口 %d 已被占用且未在 %d..65535 找到可用 TCP 端口", defaultPort, fallbackVLESSStartPort), nil)
-			}
-			st.Protocols.VLESSReality.Port = fallbackPort
-			res.Warnings = append(res.Warnings, fmt.Sprintf("端口 %d 已被宿主机其他服务占用，vless_reality 自动改用端口 %d", defaultPort, fallbackPort))
-		}
 	}
 
 	s.syncCoreBinaryPath(st)
@@ -3136,49 +3132,6 @@ func hasActiveSubServerCertBinding(st *state.State, tag string) bool {
 		return srv.TLSMode == "self_signed"
 	}
 	return srv.TLSMode == "cert_ref" && srv.CertRef == tag
-}
-
-func usedTCPPorts(st *state.State) map[int]struct{} {
-	used := map[int]struct{}{}
-	if st == nil {
-		return used
-	}
-	p := st.Protocols
-	if p.AnyTLS.Enabled && p.AnyTLS.Port > 0 {
-		used[p.AnyTLS.Port] = struct{}{}
-	}
-	if p.VMessWS.Enabled && p.VMessWS.Port > 0 {
-		used[p.VMessWS.Port] = struct{}{}
-	}
-	if p.Naive.Enabled && p.Naive.Port > 0 {
-		used[p.Naive.Port] = struct{}{}
-	}
-	if p.ShadowTLSSS2022.Enabled && p.ShadowTLSSS2022.Port > 0 {
-		used[p.ShadowTLSSS2022.Port] = struct{}{}
-	}
-	if p.VLESSHTTPUpgradeECH.Enabled && p.VLESSHTTPUpgradeECH.Port > 0 {
-		used[p.VLESSHTTPUpgradeECH.Port] = struct{}{}
-	}
-	if st.Subscription.Server.Enabled {
-		if _, portStr, err := net.SplitHostPort(strings.TrimSpace(st.Subscription.Server.Listen)); err == nil {
-			if port, err := strconv.Atoi(portStr); err == nil && port > 0 {
-				used[port] = struct{}{}
-			}
-		}
-	}
-	return used
-}
-
-func findAvailableTCPPort(start int, portAvail func(network string, port int) bool, reserved map[int]struct{}) int {
-	for port := start; port <= 65535; port++ {
-		if _, skip := reserved[port]; skip {
-			continue
-		}
-		if portAvail("tcp", port) {
-			return port
-		}
-	}
-	return 0
 }
 
 func firstNonEmpty(values ...string) string {

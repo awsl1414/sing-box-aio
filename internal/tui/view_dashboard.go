@@ -169,24 +169,32 @@ func (m *Model) openDoctorForm() tea.Cmd {
 }
 
 func (m *Model) runInitCmd(opts service.InitOptions) tea.Cmd {
+	return m.runInitCmdWithNotes(opts, nil)
+}
+
+func (m *Model) runInitCmdWithNotes(opts service.InitOptions, preWarnings []string) tea.Cmd {
 	steps := []string{"检测服务器环境与公网网络"}
 	if !opts.SkipCoreInstall {
 		steps = append(steps, "自动下载并安装 sing-box 程序")
 	}
 	steps = append(steps,
 		"生成内置安全证书与主力 3 协议配置",
-		"自动检查端口并避让既有服务",
+		"检查端口可用性",
 		"启动代理服务、订阅服务并同步防火墙",
 	)
 	tick := m.beginBusy("正在执行一键部署…", steps)
 	svc := m.svc
 	fallbackStatePath := m.statePath
+	notes := append([]string(nil), preWarnings...)
 	work := func() tea.Msg {
 		res, err := svc.Init(context.Background(), opts)
 		if err != nil {
-			return initSuccessMsg{Err: err}
+			return initSuccessMsg{Opts: opts, Err: err}
 		}
-		out := initSuccessMsg{Result: res}
+		if res != nil && len(notes) > 0 {
+			res.Warnings = append(notes, res.Warnings...)
+		}
+		out := initSuccessMsg{Opts: opts, Result: res}
 		sp := fallbackStatePath
 		if res != nil && strings.TrimSpace(res.StatePath) != "" {
 			sp = res.StatePath
@@ -216,6 +224,9 @@ func (m *Model) openInitForm() tea.Cmd {
 	showAdvanced := false
 
 	sni := "www.bing.com"
+	vlessPort := "443"
+	hy2Port := "18443"
+	anytlsPort := "28443"
 	subPort := "39481"
 	enableNAT64 := true
 	nat64DNS := ""
@@ -229,7 +240,7 @@ func (m *Model) openInitForm() tea.Cmd {
 				Value(&hostname),
 			newConfirmField("自动下载并安装 sing-box 程序", "安装", "跳过", &autoInstallCore),
 			newConfirmField("开启手机/电脑订阅链接服务", "开启", "不开启", &enableSubServer),
-			newConfirmField("是否调整高级选项？（伪装域名 / 订阅端口 / IPv6 兼容）", "展开高级", "直接开始", &showAdvanced),
+			newConfirmField("是否调整高级选项？（伪装域名 / 监听端口 / IPv6 兼容）", "展开高级", "直接开始", &showAdvanced),
 		).Title("第 1 步 · 基础设置"),
 		huh.NewGroup(
 			huh.NewInput().
@@ -237,7 +248,22 @@ func (m *Model) openInitForm() tea.Cmd {
 				Placeholder("www.bing.com").
 				Value(&sni),
 			huh.NewInput().
-				Title("订阅服务端口（留空自动分配）").
+				Title("VLESS-Reality 端口（TCP，留空默认 443）").
+				Placeholder("443").
+				Value(&vlessPort).
+				Validate(validateOptionalPort),
+			huh.NewInput().
+				Title("Hysteria2 端口（UDP，留空默认 18443）").
+				Placeholder("18443").
+				Value(&hy2Port).
+				Validate(validateOptionalPort),
+			huh.NewInput().
+				Title("AnyTLS 端口（TCP，留空默认 28443）").
+				Placeholder("28443").
+				Value(&anytlsPort).
+				Validate(validateOptionalPort),
+			huh.NewInput().
+				Title("订阅服务端口（TCP，留空默认 39481）").
 				Placeholder("39481").
 				Value(&subPort).
 				Validate(validateOptionalPort),
@@ -279,6 +305,15 @@ func (m *Model) openInitForm() tea.Cmd {
 					DisableNAT64:     !enableNAT64,
 					SkipCoreInstall:  !autoInstallCore,
 				}
+				if p, err := strconv.Atoi(strings.TrimSpace(vlessPort)); err == nil && p > 0 {
+					opts.VLESSPort = p
+				}
+				if p, err := strconv.Atoi(strings.TrimSpace(hy2Port)); err == nil && p > 0 {
+					opts.HY2Port = p
+				}
+				if p, err := strconv.Atoi(strings.TrimSpace(anytlsPort)); err == nil && p > 0 {
+					opts.AnyTLSPort = p
+				}
 				if p, err := strconv.Atoi(strings.TrimSpace(subPort)); err == nil && p > 0 {
 					opts.SubPort = p
 				}
@@ -288,6 +323,159 @@ func (m *Model) openInitForm() tea.Cmd {
 		groups...,
 	)
 	return m.openForm(af)
+}
+
+func (m *Model) openInitPortConflictMenu(opts service.InitOptions, conflicts []service.InitPortConflict) tea.Cmd {
+	lines := make([]string, 0, len(conflicts))
+	for _, c := range conflicts {
+		reasonText := "被占用"
+		if c.Reason == service.InitPortConflictInternal {
+			reasonText = "与本批其他服务端口重复"
+		}
+		lines = append(lines, fmt.Sprintf("%s %d/%s %s（建议 %d）", c.DisplayName, c.Port, c.Network, reasonText, c.SuggestedPort))
+	}
+	desc := strings.Join(lines, "\n") + "\n未修改任何配置，请选择处理方式："
+
+	return m.openActionMenu(
+		"检测到端口已被占用",
+		desc,
+		helpFormInit,
+		[]actionItem{
+			{
+				Label: "使用建议空闲端口并继续部署",
+				Desc:  "仅调整上述冲突端口（其余端口保持不变），并记录变更提醒",
+				Value: "use_suggested",
+			},
+			{
+				Label: "手动指定端口",
+				Desc:  "打开 4 端口修改表单（冲突项已预填建议空闲端口）",
+				Value: "manual",
+			},
+			{
+				Label: "取消部署（先自行处理端口占用）",
+				Desc:  "安全返回，不做任何宿主机修改",
+				Value: "cancel",
+			},
+		},
+		func(action string) tea.Cmd {
+			// 通过 Msg 回到 Model.Update 的最新值副本上执行，避免闭包捕获旧的模型指针。
+			return func() tea.Msg {
+				return initPortConflictActionMsg{
+					action:    action,
+					opts:      opts,
+					conflicts: append([]service.InitPortConflict(nil), conflicts...),
+				}
+			}
+		},
+	)
+}
+
+func formatInitPortAdjustmentNotes(conflicts []service.InitPortConflict) []string {
+	notes := make([]string, 0, len(conflicts))
+	for _, c := range conflicts {
+		reasonText := "已被宿主机其他服务占用"
+		if c.Reason == service.InitPortConflictInternal {
+			reasonText = "与本次初始化中的其他服务端口重复"
+		}
+		notes = append(notes, fmt.Sprintf("经你授权，%s (%s) 端口 %d %s，已改用空闲端口 %d", c.DisplayName, strings.ToUpper(c.Network), c.Port, reasonText, c.SuggestedPort))
+	}
+	return notes
+}
+
+func (m *Model) openInitPortEditForm(opts service.InitOptions, conflicts []service.InitPortConflict) tea.Cmd {
+	conflictMap := make(map[string]service.InitPortConflict, len(conflicts))
+	for _, c := range conflicts {
+		conflictMap[c.Target] = c
+	}
+
+	initialPort := func(target string, cur, def int) string {
+		if c, ok := conflictMap[target]; ok && c.SuggestedPort > 0 {
+			return strconv.Itoa(c.SuggestedPort)
+		}
+		if cur > 0 {
+			return strconv.Itoa(cur)
+		}
+		return strconv.Itoa(def)
+	}
+	fieldTitle := func(target, base string) string {
+		if c, ok := conflictMap[target]; ok {
+			return fmt.Sprintf("%s（原 %d 冲突，已预填建议 %d）", base, c.Port, c.SuggestedPort)
+		}
+		return base
+	}
+
+	vlessStr := initialPort("vless_reality", opts.VLESSPort, 443)
+	hy2Str := initialPort("hysteria2", opts.HY2Port, 18443)
+	anytlsStr := initialPort("anytls", opts.AnyTLSPort, 28443)
+	subStr := initialPort("sub-server", opts.SubPort, 39481)
+
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "手动指定部署端口",
+			hint:   "冲突项已预填实测空闲端口，可按需修改后按 Enter 重新检测并部署",
+			helpID: helpFormInit,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				next := opts
+				next.AutoResolvePorts = false
+				if p, err := strconv.Atoi(strings.TrimSpace(vlessStr)); err == nil && p > 0 {
+					next.VLESSPort = p
+				}
+				if p, err := strconv.Atoi(strings.TrimSpace(hy2Str)); err == nil && p > 0 {
+					next.HY2Port = p
+				}
+				if p, err := strconv.Atoi(strings.TrimSpace(anytlsStr)); err == nil && p > 0 {
+					next.AnyTLSPort = p
+				}
+				if p, err := strconv.Atoi(strings.TrimSpace(subStr)); err == nil && p > 0 {
+					next.SubPort = p
+				}
+				return func() tea.Msg {
+					return initPortManualSubmitMsg{opts: next}
+				}
+			},
+		},
+		huh.NewGroup(
+			huh.NewInput().
+				Title(fieldTitle("vless_reality", "VLESS-Reality 端口（TCP）")).
+				Placeholder("443").
+				Value(&vlessStr).
+				Validate(validateOptionalPort),
+			huh.NewInput().
+				Title(fieldTitle("hysteria2", "Hysteria2 端口（UDP）")).
+				Placeholder("18443").
+				Value(&hy2Str).
+				Validate(validateOptionalPort),
+			huh.NewInput().
+				Title(fieldTitle("anytls", "AnyTLS 端口（TCP）")).
+				Placeholder("28443").
+				Value(&anytlsStr).
+				Validate(validateOptionalPort),
+			huh.NewInput().
+				Title(fieldTitle("sub-server", "订阅服务端口（TCP）")).
+				Placeholder("39481").
+				Value(&subStr).
+				Validate(validateOptionalPort),
+		),
+	)
+	return m.openForm(af)
+}
+
+func applyInitOptPort(opts *service.InitOptions, target string, port int) {
+	if opts == nil || port <= 0 {
+		return
+	}
+	switch target {
+	case "vless_reality":
+		opts.VLESSPort = port
+	case "hysteria2":
+		opts.HY2Port = port
+	case "anytls":
+		opts.AnyTLSPort = port
+	case "sub-server":
+		opts.SubPort = port
+	}
 }
 
 func (m Model) renderDashboard(w int) string {
@@ -514,7 +702,7 @@ func (m Model) renderWelcomeOnboarding(w int) string {
 		},
 		{
 			label: "⚙ 自定义参数部署（进阶）",
-			desc:  "两步向导：可按需修改服务器名称、伪装域名、订阅端口等选项",
+			desc:  "两步向导：可按需修改服务器名称、伪装域名、监听端口等选项",
 		},
 	}
 	for i, c := range choices {
@@ -542,7 +730,7 @@ func (m Model) renderWelcomeOnboarding(w int) string {
 		m.theme.kv("系统", truncateVisual(sysSummary, max(innerWidth-8, 20))),
 		m.theme.kv("公网网络", truncateVisual(netSummary, max(innerWidth-12, 20))),
 		m.theme.kv("加速能力", truncateVisual(accelSummary, max(innerWidth-12, 20))),
-		m.theme.kv("端口安全", "优先 443，如被占用将自动避让，不影响现有网站"),
+		m.theme.kv("端口检测", "部署前检查宿主机端口占用，遇冲突由你自主选择处理方式"),
 		"",
 		m.theme.renderDivider(innerWidth),
 		m.theme.tableHead.Render("请选择部署方式（默认已选中推荐项，直接按 Enter 或单击即可开始）："),
@@ -598,16 +786,9 @@ func (m Model) renderDashboardInitSuccess(w int) string {
 	}
 
 	if res.Result != nil && len(res.Result.Warnings) > 0 {
-		warnLines := []string{"⚠ 注意事项"}
-		hasPortFallback := false
+		warnLines := []string{"⚠ 端口调整与注意事项"}
 		for _, warn := range res.Result.Warnings {
-			if strings.Contains(warn, "443") || strings.Contains(warn, "占用") || strings.Contains(warn, "避让") || strings.Contains(warn, "回退") {
-				hasPortFallback = true
-			}
 			warnLines = append(warnLines, "• "+truncateVisual(warn, max(innerWidth-6, 20)))
-		}
-		if hasPortFallback {
-			warnLines = append(warnLines, "• 提示：443 端口自动避让仅调整代理监听端口，不影响既有网站。")
 		}
 		lines = append(lines, m.theme.bannerWarn.Width(innerWidth).Render(strings.Join(warnLines, "\n")), "")
 	}

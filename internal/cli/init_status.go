@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/awsl1414/sing-box-aio/internal/app"
 	"github.com/awsl1414/sing-box-aio/internal/service"
 	"github.com/awsl1414/sing-box-aio/internal/state"
 )
@@ -19,7 +21,10 @@ func newInitCommand(opts *Options) *cobra.Command {
 		sni             string
 		hostnameTag     string
 		vlessPort       int
+		hy2Port         int
+		anytlsPort      int
 		subPort         int
+		autoPorts       bool
 		noSubServer     bool
 		nat64DNS        string
 		disableNAT64    bool
@@ -41,7 +46,10 @@ func newInitCommand(opts *Options) *cobra.Command {
 				SelfSignSNI:      sni,
 				HostnameTag:      hostnameTag,
 				VLESSPort:        vlessPort,
+				HY2Port:          hy2Port,
+				AnyTLSPort:       anytlsPort,
 				SubPort:          subPort,
+				AutoResolvePorts: autoPorts,
 				DisableSubServer: noSubServer,
 				NAT64DNS:         nat64DNS,
 				DisableNAT64:     disableNAT64,
@@ -53,6 +61,10 @@ func newInitCommand(opts *Options) *cobra.Command {
 			}
 			res, err := opts.service().Init(cmd.Context(), initOpts)
 			if err != nil {
+				var conflictErr *service.InitPortConflictError
+				if errors.As(err, &conflictErr) {
+					return app.ValidationError("port_in_use", formatCLIInitPortConflicts(conflictErr.Conflicts), conflictErr)
+				}
 				return err
 			}
 			return writeOutput(cmd, opts, res, func(w io.Writer) error {
@@ -67,8 +79,11 @@ func newInitCommand(opts *Options) *cobra.Command {
 	f.BoolVar(&skipCoreInstall, "skip-core-install", false, "跳过自动下载安装内核（默认会自动安装）")
 	f.StringVar(&sni, "sni", "", "内置安全证书 SNI（ECDSA P-256，免域名即开即用）")
 	f.StringVar(&hostnameTag, "hostname-tag", "", "服务器名称标签（留空自动使用系统主机名）")
-	f.IntVar(&vlessPort, "vless-port", 0, "VLESS-Reality 监听端口（默认 443，被占用时自动避让且不影响既有网站）")
-	f.IntVar(&subPort, "sub-port", 0, "内置订阅服务监听端口（默认自动分配）")
+	f.IntVar(&vlessPort, "vless-port", 0, "VLESS-Reality 监听端口（默认 443，若被占用将提示冲突并由你选择）")
+	f.IntVar(&hy2Port, "hy2-port", 0, "Hysteria2 监听端口（UDP，默认 18443）")
+	f.IntVar(&anytlsPort, "anytls-port", 0, "AnyTLS 监听端口（TCP，默认 28443）")
+	f.IntVar(&subPort, "sub-port", 0, "内置订阅服务监听端口（默认 39481）")
+	f.BoolVar(&autoPorts, "auto-ports", false, "遇到端口占用时显式授权自动分配空闲端口（默认遇冲突报错提示，不静默改配）")
 	f.BoolVar(&noSubServer, "no-sub-server", false, "不开启内置订阅服务（默认自动开启）")
 	f.StringVar(&nat64DNS, "nat64-dns", "", "纯 IPv6 兼容模式 (NAT64) 使用的 DNS64 地址（如 2a00:1098:2b::1）")
 	f.BoolVar(&disableNAT64, "disable-nat64", false, "关闭纯 IPv6 自动兼容模式 (NAT64)（默认自动开启）")
@@ -136,16 +151,6 @@ func renderInitHumanSummary(w io.Writer, fallbackStatePath string, res *service.
 
 	if len(res.Warnings) > 0 {
 		_, _ = fmt.Fprintln(w, "\n⚠ 注意事项:")
-		hasPortFallback := false
-		for _, warn := range res.Warnings {
-			if strings.Contains(warn, "443") || strings.Contains(warn, "占用") || strings.Contains(warn, "回退") {
-				hasPortFallback = true
-				break
-			}
-		}
-		if hasPortFallback {
-			_, _ = fmt.Fprintln(w, "  • 提示：端口自动避让仅调整代理监听端口，不影响宿主机既有网站服务。")
-		}
 		for _, warn := range res.Warnings {
 			_, _ = fmt.Fprintf(w, "  • %s\n", warn)
 		}
@@ -234,6 +239,43 @@ func newStatusCommand(opts *Options) *cobra.Command {
 				return nil
 			})
 		},
+	}
+}
+
+func formatCLIInitPortConflicts(conflicts []service.InitPortConflict) string {
+	var b strings.Builder
+	b.WriteString("检测到初始化端口冲突，已中止且未修改任何配置：\n")
+	var manualFlags []string
+	for _, c := range conflicts {
+		reasonText := "已被宿主机占用"
+		if c.Reason == service.InitPortConflictInternal {
+			reasonText = "与本批其他服务端口重复"
+		}
+		fmt.Fprintf(&b, "  • %s %d/%s %s（建议空闲端口 %d）\n", c.DisplayName, c.Port, c.Network, reasonText, c.SuggestedPort)
+		if flag := initConflictFlagName(c.Target); flag != "" && c.SuggestedPort > 0 {
+			manualFlags = append(manualFlags, fmt.Sprintf("%s %d", flag, c.SuggestedPort))
+		}
+	}
+	b.WriteString("请选择处理方式：\n")
+	if len(manualFlags) > 0 {
+		fmt.Fprintf(&b, "  方案 1（手动指定空闲端口）：sudo sbaio init %s\n", strings.Join(manualFlags, " "))
+	}
+	b.WriteString("  方案 2（显式授权自动分配）：sudo sbaio init --auto-ports")
+	return b.String()
+}
+
+func initConflictFlagName(target string) string {
+	switch target {
+	case "vless_reality":
+		return "--vless-port"
+	case "hysteria2":
+		return "--hy2-port"
+	case "anytls":
+		return "--anytls-port"
+	case "sub-server":
+		return "--sub-port"
+	default:
+		return ""
 	}
 }
 

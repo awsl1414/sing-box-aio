@@ -346,6 +346,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case initSuccessMsg:
 		m.finishBusy()
 		if msg.Err != nil {
+			var conflictErr *service.InitPortConflictError
+			if errors.As(msg.Err, &conflictErr) {
+				m.setNotice(noticeWarn, "检测到端口已被占用，请选择处理方式")
+				return m, tea.Batch(m.clearNoticeLater(), m.openInitPortConflictMenu(msg.Opts, conflictErr.Conflicts))
+			}
 			m.setNotice(noticeErr, formatTUIError("初始化失败", msg.Err))
 			return m, m.clearNoticeLater()
 		}
@@ -358,6 +363,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, tick)
 		}
 		return m, tea.Batch(cmds...)
+
+	case initPortConflictActionMsg:
+		switch msg.action {
+		case "use_suggested":
+			next := msg.opts
+			for _, c := range msg.conflicts {
+				applyInitOptPort(&next, c.Target, c.SuggestedPort)
+			}
+			next.AutoResolvePorts = true
+			return m, m.runInitCmdWithNotes(next, formatInitPortAdjustmentNotes(msg.conflicts))
+		case "manual":
+			return m, m.openInitPortEditForm(msg.opts, msg.conflicts)
+		case "cancel":
+			m.setNotice(noticeWarn, "已取消部署，未修改任何配置")
+			return m, m.clearNoticeLater()
+		default:
+			return m, nil
+		}
+
+	case initPortManualSubmitMsg:
+		return m, m.runInitCmd(msg.opts)
 
 	case logsLoadedMsg:
 		m.finishBusy()
