@@ -124,6 +124,24 @@ go test -race ./...     # 运行带竞态检测的 Go 单元测试
 
 > 运行 `make help` 查看全部常用工程命令。
 
+## 致谢
+
+`sing-box-aio` 的构建离不开以下优秀的开源项目与社区贡献，在此一并致以诚挚感谢：
+
+- **核心引擎与规则集生态**
+  - [SagerNet/sing-box](https://github.com/SagerNet/sing-box) — 强大的新一代通用代理平台核心
+  - [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) — Mihomo / Clash.Meta 客户端规则与配置生态
+  - [DustinWin/ruleset_geodata](https://github.com/DustinWin/ruleset_geodata) — 默认精选 `.srs` / `.mrs` 分流规则集
+  - [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) — 内置细粒度 `.srs` / `.mrs` 分流规则集
+- **Go 依赖与终端交互组件**
+  - [spf13/cobra](https://github.com/spf13/cobra) — CLI 命令行框架与 Shell 自动补全
+  - [Charmbracelet](https://github.com/charmbracelet)（[Bubble Tea](https://github.com/charmbracelet/bubbletea)、[Bubbles](https://github.com/charmbracelet/bubbles)、[Lip Gloss](https://github.com/charmbracelet/lipgloss)、[Huh](https://github.com/charmbracelet/huh)）— 现代终端 TUI 架构、样式与交互表单组件
+  - [skip2/go-qrcode](https://github.com/skip2/go-qrcode) — 纯 Go 终端二维码生成库
+  - [go-yaml/yaml](https://github.com/go-yaml/yaml) — YAML 配置解析与序列化库
+- **工程与文档工具**
+  - [charmbracelet/vhs](https://github.com/charmbracelet/vhs) — 终端演示录屏与截图渲染
+  - [dyoshikawa/rulesync](https://github.com/dyoshikawa/rulesync) 与 [Fission-AI/OpenSpec](https://github.com/Fission-AI/OpenSpec) — 多 Agent 配置同步与 Spec 驱动研发流程
+
 ## 开源协议
 
 本项目基于 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 开源发布：允许自由使用、修改与分发，但任何修改后的衍生版本在分发时必须以相同 GPL-3.0 协议开放完整源代码，禁止修改后闭源分发。

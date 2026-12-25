@@ -124,6 +124,24 @@ go test -race ./...     # Run Go unit tests with race detector
 
 > Run `make help` for all engineering commands.
 
+## Acknowledgments
+
+`sing-box-aio` is built on the shoulders of many outstanding open-source projects and communities. Special thanks to:
+
+- **Core Proxy Engine & Rule-Set Ecosystem**
+  - [SagerNet/sing-box](https://github.com/SagerNet/sing-box) — The universal proxy platform powering the core engine
+  - [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) — Mihomo / Clash.Meta client routing and configuration ecosystem
+  - [DustinWin/ruleset_geodata](https://github.com/DustinWin/ruleset_geodata) — Default curated `.srs` / `.mrs` routing rule sets
+  - [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) — Built-in fine-grained `.srs` / `.mrs` routing rule sets
+- **Go Dependencies & Terminal UI**
+  - [spf13/cobra](https://github.com/spf13/cobra) — CLI command tree and shell completion framework
+  - [Charmbracelet](https://github.com/charmbracelet) ([Bubble Tea](https://github.com/charmbracelet/bubbletea), [Bubbles](https://github.com/charmbracelet/bubbles), [Lip Gloss](https://github.com/charmbracelet/lipgloss), [Huh](https://github.com/charmbracelet/huh)) — Modern terminal UI architecture, styling, and interactive forms
+  - [skip2/go-qrcode](https://github.com/skip2/go-qrcode) — Pure Go QR code encoder for terminal rendering
+  - [go-yaml/yaml](https://github.com/go-yaml/yaml) — YAML encoding and decoding for Mihomo subscriptions
+- **Engineering & Documentation Tooling**
+  - [charmbracelet/vhs](https://github.com/charmbracelet/vhs) — Reproducible terminal demo recording and screenshots
+  - [dyoshikawa/rulesync](https://github.com/dyoshikawa/rulesync) &amp; [Fission-AI/OpenSpec](https://github.com/Fission-AI/OpenSpec) — Multi-agent config synchronization and spec-driven workflow
+
 ## License
 
 Released under the [GNU General Public License v3.0 (GPL-3.0)](LICENSE). You may freely use, modify, and redistribute this software, provided that any distributed derivative works remain open-source under GPL-3.0 (closed-source redistribution of modified versions is not permitted).
