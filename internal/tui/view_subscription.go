@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
@@ -24,7 +25,12 @@ var subFormatLabels = [subFmtCount]string{
 
 func (m Model) updateSubscription(kp tea.KeyPressMsg, key string) (tea.Model, tea.Cmd) {
 	switch key {
-	case "f", "space", "enter":
+	case "left", "h":
+		m.gitlabShowQR = false
+		m.subFmt = (m.subFmt - 1 + subFmtCount) % subFmtCount
+		m.refreshSubPreview()
+		return m, nil
+	case "right", "l", "space", "enter":
 		m.gitlabShowQR = false
 		m.subFmt = (m.subFmt + 1) % subFmtCount
 		m.refreshSubPreview()
@@ -33,109 +39,197 @@ func (m Model) updateSubscription(kp tea.KeyPressMsg, key string) (tea.Model, te
 		var cmd tea.Cmd
 		m.subViewport, cmd = m.subViewport.Update(kp)
 		return m, cmd
-	case "e":
-		if m.rawState == nil {
-			return m, nil
-		}
-		if m.rawState.Subscription.Server.Enabled {
-			return m, m.runAction("正在停止订阅服务...", "已禁用并停止订阅服务", true, func(ctx context.Context) error {
-				_, err := m.svc.SubServerDisable(ctx)
-				return err
-			})
-		}
-		return m, m.runAction("正在启动订阅服务...", "已启用并启动订阅服务", true, func(ctx context.Context) error {
-			_, err := m.svc.SubServerEnable(ctx)
-			return err
-		})
-	case "t":
-		confirm := false
-		af := newActiveForm(
-			"轮换订阅令牌 (Token)",
-			"将生成新的 32 字节随机令牌，旧订阅链接立即失效",
-			m.width,
-			func() tea.Cmd {
-				if !confirm {
-					return nil
-				}
-				return m.runAction("正在轮换 Token...", "订阅令牌已轮换", true, func(ctx context.Context) error {
-					_, err := m.svc.SubServerRotateToken(ctx)
-					return err
-				})
-			},
-			huh.NewGroup(huh.NewConfirm().Title("确认轮换订阅 Token？").Value(&confirm)),
-		)
-		return m, m.openForm(af)
-	case "p":
-		return m, m.openSubPortForm()
-	case "T":
-		return m, m.openSubTLSForm()
-	case "g":
-		return m, m.openGitLabForm()
-	case "G":
-		m.busy = true
-		m.busyLabel = "正在推送至 GitLab..."
-		withToken := m.gitlabWithToken
-		showQR := m.gitlabShowQR
-		return m, func() tea.Msg {
-			out, err := m.svc.SubGitLabPushWithOptions(context.Background(), service.GitLabPushOptions{
-				CommitMessage: "chore: update subscription via sing-box-aio TUI",
-				WithToken:     withToken,
-				ShowQR:        showQR,
-			})
-			if err != nil {
-				return gitlabPushedMsg{err: err}
-			}
-			var commitID, branch string
-			if out.Result != nil {
-				commitID = out.Result.CommitID
-				branch = out.Result.Branch
-			}
-			return gitlabPushedMsg{
-				commitID: commitID,
-				branch:   branch,
-				links:    out.Links,
-			}
-		}
-	case "v":
-		if len(m.gitlabPaths) == 0 {
-			m.gitlabWithToken = !m.gitlabWithToken
-			m.setNotice(noticeWarn, fmt.Sprintf("GitLab 直链 token 显示已设为 %v（推送后生效）", m.gitlabWithToken))
-			return m, m.clearNoticeLater()
-		}
-		nextToken := !m.gitlabWithToken
-		showQR := m.gitlabShowQR
-		paths := append([]string(nil), m.gitlabPaths...)
-		m.busy = true
-		m.busyLabel = "正在更新 GitLab 直链..."
-		return m, func() tea.Msg {
-			links, err := m.svc.BuildGitLabLinks(context.Background(), paths, nextToken, showQR)
-			return gitlabLinksMsg{links: links, withToken: nextToken, showQR: showQR, err: err}
-		}
-	case "Q":
-		if len(m.gitlabPaths) == 0 {
-			m.gitlabShowQR = !m.gitlabShowQR
-			m.setNotice(noticeWarn, fmt.Sprintf("GitLab 直链二维码已设为 %v（推送后生效）", m.gitlabShowQR))
-			return m, m.clearNoticeLater()
-		}
-		withToken := m.gitlabWithToken
-		nextQR := !m.gitlabShowQR
-		paths := append([]string(nil), m.gitlabPaths...)
-		m.busy = true
-		m.busyLabel = "正在生成 GitLab 直链二维码..."
-		return m, func() tea.Msg {
-			links, err := m.svc.BuildGitLabLinks(context.Background(), paths, withToken, nextQR)
-			return gitlabLinksMsg{links: links, withToken: withToken, showQR: nextQR, err: err}
-		}
-	case "m":
-		return m, m.openTelegramForm()
-	case "M":
-		return m, m.runAction("正在推送至 Telegram...", "Telegram 订阅推送完成", false, func(ctx context.Context) error {
-			_, err := m.svc.SubTelegramPush(ctx, "")
-			return err
-		})
+	case "a":
+		return m, m.openSubscriptionActionMenu()
 	default:
 		return m, nil
 	}
+}
+
+func (m *Model) openSubscriptionActionMenu() tea.Cmd {
+	subToggleLabel := "启动订阅服务"
+	subToggleDesc := "对外提供自动更新的订阅链接"
+	subEnabled := false
+	if m.rawState != nil && m.rawState.Subscription.Server.Enabled {
+		subEnabled = true
+		subToggleLabel = "停用订阅服务"
+		subToggleDesc = "停用后订阅链接将暂时不可访问（需确认）"
+	}
+	tokenToggleLabel := "显示 GitLab 明文令牌直链"
+	if m.gitlabWithToken {
+		tokenToggleLabel = "隐藏 GitLab 明文令牌直链"
+	}
+	qrToggleLabel := "预览 GitLab 直链二维码"
+	if m.gitlabShowQR {
+		qrToggleLabel = "退出 GitLab 直链二维码预览"
+	}
+	items := []actionItem{
+		{Label: "切换至终端二维码预览", Desc: "方便手机直接扫码导入", Value: "show_qr"},
+		{Label: subToggleLabel, Desc: subToggleDesc, Value: "toggle_server"},
+		{Label: "修改订阅服务端口", Desc: "自动同步防火墙并重启订阅服务", Value: "port"},
+		{Label: "配置订阅加密与公网地址", Desc: "支持自签 HTTPS、绑定证书或反向代理", Value: "tls"},
+		{Label: "轮换订阅令牌", Desc: "旧订阅链接将立即失效（需安全确认）", Value: "rotate_token"},
+		{Label: "配置 GitLab 私有仓库推送", Desc: "自动备份并生成直链", Value: "gl_cfg"},
+		{Label: "立即推送至 GitLab", Desc: "上传当前最新订阅文件", Value: "gl_push"},
+		{Label: tokenToggleLabel, Desc: "切换是否在直链中包含访问令牌", Value: "gl_token"},
+		{Label: qrToggleLabel, Desc: "切换 GitLab 直链二维码显示", Value: "gl_qr"},
+		{Label: "配置 Telegram 机器人推送", Desc: "同时接收证书更新与到期提醒", Value: "tg_cfg"},
+		{Label: "立即推送至 Telegram", Desc: "发送当前订阅信息", Value: "tg_push"},
+	}
+
+	return m.openActionMenu(
+		"订阅与推送操作",
+		"选择要执行的订阅管理或远端推送操作",
+		helpSubscription,
+		items,
+		func(action string) tea.Cmd {
+			switch action {
+			case "show_qr":
+				m.gitlabShowQR = false
+				m.subFmt = subFmtQR
+				m.refreshSubPreview()
+				return nil
+			case "toggle_server":
+				if m.rawState == nil {
+					return nil
+				}
+				if subEnabled {
+					return m.openConfirmDialog(
+						"确认停用内置订阅服务？",
+						"停用后，客户端将无法通过当前订阅链接自动更新节点。",
+						"确认停用",
+						"取消",
+						helpFormSubscription,
+						false,
+						func() tea.Cmd {
+							return m.runAction("正在停止订阅服务...", "已停用内置订阅服务", true, func(ctx context.Context) error {
+								_, err := m.svc.SubServerDisable(ctx)
+								return err
+							})
+						},
+					)
+				}
+				return m.runAction("正在启动订阅服务...", "已启用并启动订阅服务", true, func(ctx context.Context) error {
+					_, err := m.svc.SubServerEnable(ctx)
+					return err
+				})
+			case "port":
+				return m.openSubPortForm()
+			case "tls":
+				return m.openSubTLSForm()
+			case "rotate_token":
+				return m.openConfirmDialog(
+					"确认轮换订阅令牌？",
+					"将生成全新的随机令牌，旧订阅链接会立即失效，所有客户端需重新导入。",
+					"确认轮换",
+					"取消",
+					helpFormSubscription,
+					false,
+					func() tea.Cmd {
+						return m.runAction("正在轮换订阅令牌...", "订阅令牌已轮换，请更新各客户端链接", true, func(ctx context.Context) error {
+							_, err := m.svc.SubServerRotateToken(ctx)
+							return err
+						})
+					},
+				)
+			case "gl_cfg":
+				return m.openGitLabForm()
+			case "gl_push":
+				return m.runGitLabPushCmd()
+			case "gl_token":
+				return m.toggleGitLabTokenCmd()
+			case "gl_qr":
+				return m.toggleGitLabQRCmd()
+			case "tg_cfg":
+				return m.openTelegramForm()
+			case "tg_push":
+				return m.runAction("正在推送至 Telegram...", "Telegram 订阅推送完成", false, func(ctx context.Context) error {
+					_, err := m.svc.SubTelegramPush(ctx, "")
+					return err
+				})
+			default:
+				return nil
+			}
+		},
+	)
+}
+
+func (m *Model) runGitLabPushCmd() tea.Cmd {
+	tick := m.beginBusy("正在推送至 GitLab…", []string{"渲染最新客户端订阅文件", "提交至 GitLab 私有仓库", "生成直链地址"})
+	withToken := m.gitlabWithToken
+	showQR := m.gitlabShowQR
+	svc := m.svc
+	work := func() tea.Msg {
+		out, err := svc.SubGitLabPushWithOptions(context.Background(), service.GitLabPushOptions{
+			CommitMessage: "chore: update subscription via sing-box-aio TUI",
+			WithToken:     withToken,
+			ShowQR:        showQR,
+		})
+		if err != nil {
+			return gitlabPushedMsg{err: err}
+		}
+		var commitID, branch string
+		if out.Result != nil {
+			commitID = out.Result.CommitID
+			branch = out.Result.Branch
+		}
+		return gitlabPushedMsg{
+			commitID: commitID,
+			branch:   branch,
+			links:    out.Links,
+		}
+	}
+	return tea.Batch(tick, work)
+}
+
+func (m *Model) toggleGitLabTokenCmd() tea.Cmd {
+	if len(m.gitlabPaths) == 0 {
+		m.gitlabWithToken = !m.gitlabWithToken
+		stateText := "已隐藏"
+		if m.gitlabWithToken {
+			stateText = "已开启（请注意保密）"
+		}
+		m.setNotice(noticeWarn, "GitLab 直链明文令牌显示"+stateText+"，推送后生效")
+		return m.clearNoticeLater()
+	}
+	nextToken := !m.gitlabWithToken
+	showQR := m.gitlabShowQR
+	paths := append([]string(nil), m.gitlabPaths...)
+	m.busy = true
+	m.busyWrite = false
+	m.busyLabel = "正在更新 GitLab 直链..."
+	m.busyStartedAt = time.Now()
+	svc := m.svc
+	work := func() tea.Msg {
+		links, err := svc.BuildGitLabLinks(context.Background(), paths, nextToken, showQR)
+		return gitlabLinksMsg{links: links, withToken: nextToken, showQR: showQR, err: err}
+	}
+	return tea.Batch(m.spinner.Tick, work)
+}
+
+func (m *Model) toggleGitLabQRCmd() tea.Cmd {
+	if len(m.gitlabPaths) == 0 {
+		m.gitlabShowQR = !m.gitlabShowQR
+		stateText := "已关闭"
+		if m.gitlabShowQR {
+			stateText = "已开启"
+		}
+		m.setNotice(noticeWarn, "GitLab 直链二维码预览"+stateText+"，推送后生效")
+		return m.clearNoticeLater()
+	}
+	withToken := m.gitlabWithToken
+	nextQR := !m.gitlabShowQR
+	paths := append([]string(nil), m.gitlabPaths...)
+	m.busy = true
+	m.busyWrite = false
+	m.busyLabel = "正在生成 GitLab 直链二维码..."
+	m.busyStartedAt = time.Now()
+	svc := m.svc
+	work := func() tea.Msg {
+		links, err := svc.BuildGitLabLinks(context.Background(), paths, withToken, nextQR)
+		return gitlabLinksMsg{links: links, withToken: withToken, showQR: nextQR, err: err}
+	}
+	return tea.Batch(m.spinner.Tick, work)
 }
 
 func (m *Model) openSubPortForm() tea.Cmd {
@@ -145,16 +239,20 @@ func (m *Model) openSubPortForm() tea.Cmd {
 			portStr = m.rawState.Subscription.Server.Listen[idx+1:]
 		}
 	}
-	af := newActiveForm(
-		"修改订阅服务监听端口",
-		"提交后自动同步防火墙并重启订阅服务",
-		m.width,
-		func() tea.Cmd {
-			port, _ := strconv.Atoi(strings.TrimSpace(portStr))
-			return m.runAction("正在更新订阅端口...", fmt.Sprintf("订阅端口已修改为 %d", port), true, func(ctx context.Context) error {
-				_, err := m.svc.SubServerSetPort(ctx, port)
-				return err
-			})
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "修改订阅服务监听端口",
+			hint:   "提交后自动同步防火墙并重启订阅服务",
+			helpID: helpFormSubscription,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				port, _ := strconv.Atoi(strings.TrimSpace(portStr))
+				return m.runAction("正在更新订阅端口...", fmt.Sprintf("订阅端口已修改为 %d", port), true, func(ctx context.Context) error {
+					_, err := m.svc.SubServerSetPort(ctx, port)
+					return err
+				})
+			},
 		},
 		huh.NewGroup(huh.NewInput().Title("监听端口").Value(&portStr).Validate(validateRequiredPort)),
 	)
@@ -172,26 +270,34 @@ func (m *Model) openSubTLSForm() tea.Cmd {
 		certRef = m.rawState.Subscription.Server.CertRef
 		publicURL = m.rawState.Subscription.Server.PublicURL
 	}
-	af := newActiveForm(
-		"配置订阅服务 TLS 与公网地址",
-		"支持内置 TLS、cert_ref 绑定证书或反向代理 (behind_proxy)",
-		m.width,
-		func() tea.Cmd {
-			return m.runAction("正在更新订阅 TLS...", "订阅 TLS 模式已更新为 "+mode, true, func(ctx context.Context) error {
-				_, err := m.svc.SubServerSetTLSWithCertRef(ctx, mode, strings.TrimSpace(certRef), strings.TrimSpace(publicURL))
-				return err
-			})
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "配置订阅加密与公网地址",
+			hint:   "支持自签 HTTPS、绑定已有证书或配合反向代理使用",
+			helpID: helpFormSubscription,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				return m.runAction("正在更新订阅加密方式...", "订阅加密模式已更新为 "+mode, true, func(ctx context.Context) error {
+					_, err := m.svc.SubServerSetTLSWithCertRef(ctx, mode, strings.TrimSpace(certRef), strings.TrimSpace(publicURL))
+					return err
+				})
+			},
 		},
 		huh.NewGroup(
-			huh.NewSelect[string]().Title("TLS 模式").Options(
-				huh.NewOption("none (明文 HTTP)", "none"),
-				huh.NewOption("self_signed (内置自签 HTTPS)", "self_signed"),
-				huh.NewOption("cert_ref (绑定证书)", "cert_ref"),
-				huh.NewOption("behind_proxy (反向代理)", "behind_proxy"),
+			huh.NewSelect[string]().Title("安全连接模式").Options(
+				huh.NewOption("明文 HTTP (none)", "none"),
+				huh.NewOption("内置安全证书 HTTPS (self_signed)", "self_signed"),
+				huh.NewOption("绑定已有证书 (cert_ref)", "cert_ref"),
+				huh.NewOption("反向代理后运行 (behind_proxy)", "behind_proxy"),
 			).Value(&mode),
-			huh.NewInput().Title("证书引用 cert_ref (tls_mode=cert_ref 时必填)").Placeholder("provider 或 managed tag").Value(&certRef),
-			huh.NewInput().Title("对外公网 URL (可选)").Placeholder("https://sub.example.com").Value(&publicURL),
+			huh.NewInput().Title("对外公网地址（选填）").Placeholder("https://sub.example.com").Value(&publicURL),
 		),
+		huh.NewGroup(
+			huh.NewInput().Title("要绑定的证书标签").Placeholder("例如 acme-main 或托管证书标签").Value(&certRef),
+		).WithHideFunc(func() bool {
+			return mode != "cert_ref"
+		}),
 	)
 	return m.openForm(af)
 }
@@ -202,8 +308,10 @@ func (m *Model) openGitLabForm() tea.Cmd {
 	projectID := ""
 	branch := "main"
 	token := ""
+	alreadyConfigured := false
 	if m.rawState != nil {
 		gl := m.rawState.Subscription.GitLab
+		alreadyConfigured = gl.Enabled
 		if gl.BaseURL != "" {
 			baseURL = gl.BaseURL
 		}
@@ -212,33 +320,47 @@ func (m *Model) openGitLabForm() tea.Cmd {
 			branch = gl.Branch
 		}
 	}
-	af := newActiveForm(
-		"配置 GitLab 私有仓库订阅推送",
-		"敏感 Token 仅写入 0600 的 state.json",
-		m.width,
-		func() tea.Cmd {
-			if !enabled {
-				return m.runAction("正在禁用 GitLab...", "已禁用 GitLab 推送", true, func(ctx context.Context) error {
-					return m.svc.SubGitLabDisable(ctx)
+	hint := "敏感令牌仅保存在本机受保护配置中"
+	tokenTitle := "访问令牌 (Access Token)"
+	if alreadyConfigured {
+		hint = "修改配置时请重新输入 Token（留空无法保存）"
+		tokenTitle = "访问令牌（修改配置时请重新输入）"
+	}
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "配置 GitLab 私有仓库订阅推送",
+			hint:   hint,
+			helpID: helpFormSubscription,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				if !enabled {
+					return m.runAction("正在停用 GitLab 推送...", "已停用 GitLab 推送", true, func(ctx context.Context) error {
+						return m.svc.SubGitLabDisable(ctx)
+					})
+				}
+				return m.runAction("正在保存 GitLab 配置...", "已启用 GitLab 订阅推送", true, func(ctx context.Context) error {
+					_, err := m.svc.SubGitLabSet(ctx, state.GitLabConfig{
+						BaseURL:   strings.TrimSpace(baseURL),
+						ProjectID: strings.TrimSpace(projectID),
+						Branch:    strings.TrimSpace(branch),
+						Token:     strings.TrimSpace(token),
+					})
+					return err
 				})
-			}
-			return m.runAction("正在保存 GitLab 配置...", "已启用 GitLab 订阅推送", true, func(ctx context.Context) error {
-				_, err := m.svc.SubGitLabSet(ctx, state.GitLabConfig{
-					BaseURL:   strings.TrimSpace(baseURL),
-					ProjectID: strings.TrimSpace(projectID),
-					Branch:    strings.TrimSpace(branch),
-					Token:     strings.TrimSpace(token),
-				})
-				return err
-			})
+			},
 		},
 		huh.NewGroup(
-			huh.NewConfirm().Title("启用 GitLab 推送").Value(&enabled),
-			huh.NewInput().Title("GitLab Base URL").Value(&baseURL),
-			huh.NewInput().Title("Project ID").Value(&projectID),
-			huh.NewInput().Title("分支").Value(&branch),
-			huh.NewInput().Title("Access Token").EchoMode(huh.EchoModePassword).Value(&token),
+			huh.NewConfirm().Title("启用 GitLab 自动推送").Affirmative("启用").Negative("不启用").Value(&enabled),
 		),
+		huh.NewGroup(
+			huh.NewInput().Title("GitLab 服务地址").Value(&baseURL),
+			huh.NewInput().Title("项目 ID (Project ID)").Value(&projectID),
+			huh.NewInput().Title("目标分支").Value(&branch),
+			huh.NewInput().Title(tokenTitle).EchoMode(huh.EchoModePassword).Value(&token),
+		).WithHideFunc(func() bool {
+			return !enabled
+		}),
 	)
 	return m.openForm(af)
 }
@@ -247,32 +369,48 @@ func (m *Model) openTelegramForm() tea.Cmd {
 	enabled := true
 	botToken := ""
 	chatID := ""
+	alreadyConfigured := false
 	if m.rawState != nil {
+		alreadyConfigured = m.rawState.Subscription.Telegram.Enabled
 		chatID = m.rawState.Subscription.Telegram.ChatID
 	}
-	af := newActiveForm(
-		"配置 Telegram Bot 订阅与告警推送",
-		"启用后同时用于证书更新与到期预警通知",
-		m.width,
-		func() tea.Cmd {
-			if !enabled {
-				return m.runAction("正在禁用 Telegram...", "已禁用 Telegram 推送", true, func(ctx context.Context) error {
-					return m.svc.SubTelegramDisable(ctx)
+	hint := "启用后同时接收证书更新与到期预警通知"
+	tokenTitle := "机器人令牌 (Bot Token)"
+	if alreadyConfigured {
+		hint = "修改配置时请重新输入 Token（留空无法保存）"
+		tokenTitle = "机器人令牌（修改配置时请重新输入）"
+	}
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "配置 Telegram 机器人推送",
+			hint:   hint,
+			helpID: helpFormSubscription,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				if !enabled {
+					return m.runAction("正在停用 Telegram 推送...", "已停用 Telegram 推送", true, func(ctx context.Context) error {
+						return m.svc.SubTelegramDisable(ctx)
+					})
+				}
+				return m.runAction("正在保存 Telegram 配置...", "已启用 Telegram 推送", true, func(ctx context.Context) error {
+					_, err := m.svc.SubTelegramSet(ctx, state.TelegramConfig{
+						BotToken: strings.TrimSpace(botToken),
+						ChatID:   strings.TrimSpace(chatID),
+					})
+					return err
 				})
-			}
-			return m.runAction("正在保存 Telegram 配置...", "已启用 Telegram 推送", true, func(ctx context.Context) error {
-				_, err := m.svc.SubTelegramSet(ctx, state.TelegramConfig{
-					BotToken: strings.TrimSpace(botToken),
-					ChatID:   strings.TrimSpace(chatID),
-				})
-				return err
-			})
+			},
 		},
 		huh.NewGroup(
-			huh.NewConfirm().Title("启用 Telegram 推送").Value(&enabled),
-			huh.NewInput().Title("Bot Token").EchoMode(huh.EchoModePassword).Value(&botToken),
-			huh.NewInput().Title("Chat ID").Value(&chatID),
+			huh.NewConfirm().Title("启用 Telegram 推送").Affirmative("启用").Negative("不启用").Value(&enabled),
 		),
+		huh.NewGroup(
+			huh.NewInput().Title(tokenTitle).EchoMode(huh.EchoModePassword).Value(&botToken),
+			huh.NewInput().Title("接收会话 ID (Chat ID)").Value(&chatID),
+		).WithHideFunc(func() bool {
+			return !enabled
+		}),
 	)
 	return m.openForm(af)
 }
@@ -280,7 +418,7 @@ func (m *Model) openTelegramForm() tea.Cmd {
 func (m *Model) refreshSubPreview() {
 	m.subErr = ""
 	if m.rawState == nil {
-		m.subPreview = "（请先初始化或加载 state.json 以预览客户端订阅内容）"
+		m.subPreview = "（请先完成初始化以预览客户端订阅内容）"
 		m.subViewport.SetContent(m.subPreview)
 		return
 	}
@@ -368,15 +506,22 @@ func (m Model) renderSubscription(w int) string {
 	statusLine := m.theme.muted.Render("未加载订阅状态")
 	if m.status != nil {
 		sub := m.status.Subscription
-		svcBadge := boolBadge(m.theme, sub.Enabled && sub.Service.Active, "RUNNING", "OFF")
+		svcBadge := m.theme.statusBadge("stop", "已禁用")
+		if sub.Enabled {
+			if sub.Service.Active {
+				svcBadge = m.theme.statusBadge("run", "运行中")
+			} else {
+				svcBadge = m.theme.statusBadge("stop", "已停止")
+			}
+		}
+		subURL := orDash(m.subEndpointURL())
 		statusLine = strings.Join([]string{
-			fmt.Sprintf("sub-server: %s  ·  监听: %s  ·  TLS: %s", svcBadge, orDash(sub.Listen), orDash(sub.TLSMode)),
-			fmt.Sprintf("订阅地址: %s", truncateVisual(orDash(m.subEndpointURL()), max(w-18, 20))),
-			fmt.Sprintf("外部推送: GitLab %s (g 配置 / G 推送 / v token=%v / Q qr=%v)  ·  Telegram %s (m 配置 / M 推送)",
-				boolText(m.theme, sub.GitLabEnabled, "ON", "OFF"),
-				m.gitlabWithToken,
-				m.gitlabShowQR,
-				boolText(m.theme, sub.TelegramEnabled, "ON", "OFF"),
+			m.theme.kv("通用订阅链接", m.theme.accent.Render(truncateVisual(subURL, max(w-20, 24)))),
+			fmt.Sprintf("服务状态: %s  ·  监听: %s  ·  安全模式: %s", svcBadge, orDash(sub.Listen), orDash(sub.TLSMode)),
+			fmt.Sprintf("远端推送: GitLab %s · Telegram %s  —  %s",
+				boolText(m.theme, sub.GitLabEnabled, "已启用", "已禁用"),
+				boolText(m.theme, sub.TelegramEnabled, "已启用", "已禁用"),
+				m.theme.muted.Render("按 a 管理订阅与推送"),
 			),
 		}, "\n")
 	}
@@ -390,21 +535,21 @@ func (m Model) renderSubscription(w int) string {
 		}
 	}
 
-	topCard := m.theme.renderCard("订阅服务与外部推送", statusLine, w, false)
+	topCard := m.theme.renderCard("通用订阅链接与服务状态", statusLine, w, false)
 	parts := []string{topCard}
 	if len(m.gitlabLinks) > 0 {
 		glLines := make([]string, 0, len(m.gitlabLinks)+1)
 		if m.gitlabWithToken {
-			glLines = append(glLines, m.theme.warnText.Render("⚠ 当前直链含 GitLab private_token，切勿外泄（按 v 隐藏）"))
+			glLines = append(glLines, m.theme.warnText.Render("⚠ 当前直链含 GitLab 访问令牌，切勿外泄（按 a 可隐藏）"))
 		}
 		for _, l := range m.gitlabLinks {
 			glLines = append(glLines, fmt.Sprintf("%s: %s", l.Path, truncateVisual(l.URL, max(w-18, 20))))
 		}
-		parts = append(parts, m.theme.renderCard("GitLab Raw 订阅直链 (v 切换 token · Q 切换二维码)", strings.Join(glLines, "\n"), w, false))
+		parts = append(parts, m.theme.renderCard("GitLab Raw 订阅直链", strings.Join(glLines, "\n"), w, false))
 	}
-	previewTitle := fmt.Sprintf("本地只读订阅预览 — %s (%d%%)", subFormatLabels[m.subFmt], int(m.subViewport.ScrollPercent()*100))
+	previewTitle := fmt.Sprintf("订阅预览 — %s（%d%%）  ·  ←/→ 切格式 · ↑/↓ 滚动", subFormatLabels[m.subFmt], int(m.subViewport.ScrollPercent()*100))
 	if m.gitlabShowQR && len(m.gitlabLinks) > 0 {
-		previewTitle = fmt.Sprintf("GitLab Raw 直链二维码 (%d%%)", int(m.subViewport.ScrollPercent()*100))
+		previewTitle = fmt.Sprintf("GitLab Raw 直链二维码（%d%%）", int(m.subViewport.ScrollPercent()*100))
 	}
 	parts = append(parts, m.theme.renderCard(previewTitle, strings.Join(fmtTabs, " ")+"\n\n"+m.subViewport.View(), w, true))
 	return strings.Join(parts, "\n")

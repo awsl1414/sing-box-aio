@@ -8,16 +8,22 @@ import (
 )
 
 const (
-	helpWelcome       = "welcome"
-	helpDashboard     = "dashboard"
-	helpProtocols     = "protocols"
-	helpCerts         = "certs"
-	helpRouting       = "routing"
-	helpSubscription  = "subscription"
-	helpCore          = "core"
-	helpFormDefault   = "form"
-	helpActionMenu    = "action_menu"
-	helpConfirmDialog = "confirm_dialog"
+	helpWelcome          = "welcome"
+	helpDashboard        = "dashboard"
+	helpProtocols        = "protocols"
+	helpCerts            = "certs"
+	helpRouting          = "routing"
+	helpSubscription     = "subscription"
+	helpCore             = "core"
+	helpFormDefault      = "form"
+	helpFormInit         = "form_init"
+	helpFormProtocol     = "form_protocol"
+	helpFormCert         = "form_cert"
+	helpFormRouting      = "form_routing"
+	helpFormSubscription = "form_subscription"
+	helpFormCore         = "form_core"
+	helpActionMenu       = "action_menu"
+	helpConfirmDialog    = "confirm_dialog"
 )
 
 type helpItem struct {
@@ -51,14 +57,16 @@ func defaultHelpSpecs() map[string]helpSpec {
 			ID:       helpWelcome,
 			TabLabel: "引导",
 			Title:    "首次部署引导",
-			Summary:  "当前服务器尚未完成初始化。选择推荐方式后会自动安装程序、生成内置安全证书、启用主力协议并启动订阅服务。",
+			Summary:  "当前服务器尚未完成初始化。选择推荐的一键极速部署后，会自动安装程序、生成内置安全证书、开启主力 3 协议并启动订阅服务。",
 			Items: []helpItem{
-				{Key: "Enter / i", Desc: "开始初始化向导（支持一键或自定义参数）"},
+				{Key: "↑/↓ (k/j)", Desc: "在一键极速部署与自定义部署间切换"},
+				{Key: "Enter", Desc: "立即执行当前高亮的部署方式"},
 				{Key: "d", Desc: "先做一次只读网络体检（不会改动任何配置）"},
+				{Key: "a", Desc: "打开快捷菜单"},
 				{Key: "F1 / ?", Desc: "随时查看或关闭当前页面帮助"},
 				{Key: "q", Desc: "退出界面"},
 			},
-			Tips: []string{"初始化完成后会自动解锁全部 6 个管理页面，并给出订阅链接与二维码。"},
+			Tips: []string{"部署完成后会直接显示协议端口、订阅链接和二维码，并解锁全部管理页面。"},
 		},
 		{
 			ID:       helpDashboard,
@@ -66,11 +74,11 @@ func defaultHelpSpecs() map[string]helpSpec {
 			Title:    "仪表盘概览",
 			Summary:  "集中查看服务器环境、网络状况、运行状态、已启用协议、订阅服务与证书健康度。",
 			Items: []helpItem{
-				{Key: "Enter / a", Desc: "查看订阅二维码或打开快捷操作"},
+				{Key: "Enter", Desc: "直达订阅与二维码页面"},
+				{Key: "a", Desc: "打开快捷操作菜单（重载/体检/重部署）"},
 				{Key: "r", Desc: "立即刷新当前运行状态"},
-				{Key: "d", Desc: "执行只读网络体检"},
-				{Key: "s", Desc: "平滑重载代理服务配置"},
-				{Key: "i", Desc: "重新运行初始化向导"},
+				{Key: "1-6", Desc: "快速切换各个管理页面"},
+				{Key: "F1 / ?", Desc: "随时查看或关闭当前页面帮助"},
 			},
 			Tips: []string{"所有配置修改都会先自动检查合法性，出错时自动回滚，不会弄坏当前服务。"},
 		},
@@ -78,71 +86,69 @@ func defaultHelpSpecs() map[string]helpSpec {
 			ID:       helpProtocols,
 			TabLabel: "协议",
 			Title:    "协议与端口",
-			Summary:  "按需开启或关闭代理协议、调整监听端口、重置连接凭据或管理跳跃端口。",
+			Summary:  "按需开启或关闭代理协议、编辑监听端口与连接参数，并通过动作菜单管理随机端口、凭据重置与跳跃端口。",
 			Items: []helpItem{
 				{Key: "↑/↓ (k/j)", Desc: "选择协议条目"},
 				{Key: "Enter / Space", Desc: "开启或关闭当前选中的协议"},
-				{Key: "e", Desc: "编辑当前协议端口与连接参数"},
-				{Key: "R", Desc: "为当前协议随机分配空闲端口"},
-				{Key: "u", Desc: "重置当前协议密码或密钥"},
+				{Key: "e", Desc: "编辑当前协议的基础与进阶参数"},
+				{Key: "a", Desc: "打开更多操作（随机端口/重置凭据/跳跃端口）"},
+				{Key: "r", Desc: "刷新协议与端口状态"},
 			},
-			Tips: []string{"端口变更会自动检测本机占用，避免与其他服务冲突。"},
+			Tips: []string{"端口变更会自动检测本机占用，重置凭据前会弹出安全确认框。"},
 		},
 		{
 			ID:       helpCerts,
 			TabLabel: "证书",
 			Title:    "证书中心",
-			Summary:  "统一管理内置安全证书、自动申请证书与本地/远端导入证书，并查看到期预警与绑定关系。",
+			Summary:  "统一管理内置安全证书、自动签发服务商与本地/远端导入证书，并查看到期预警与绑定关系。",
 			Items: []helpItem{
 				{Key: "↑/↓ (k/j)", Desc: "选择证书条目"},
-				{Key: "g", Desc: "重新生成内置安全证书（免域名可用）"},
-				{Key: "i / I", Desc: "从本地文件或远端地址导入证书"},
-				{Key: "s / R", Desc: "同步托管证书或检查并重载生效"},
-				{Key: "b / d", Desc: "绑定到协议，或删除不再使用的证书"},
+				{Key: "Enter / a", Desc: "打开证书操作菜单（签发/导入/同步/绑定）"},
+				{Key: "Delete/Backspace", Desc: "安全删除当前选中的证书（需二次确认）"},
+				{Key: "r", Desc: "刷新证书健康状态"},
 			},
-			Tips: []string{"内置安全证书已兼容现代客户端校验，开箱即可使用。"},
+			Tips: []string{"内置安全证书免域名即可使用；未绑定证书删除仅确认一次。"},
 		},
 		{
 			ID:       helpRouting,
 			TabLabel: "分流",
 			Title:    "分流与隧道",
-			Summary:  "切换客户端分流预设、管理规则集缓存、自定义分流规则、外部出口与网络隧道。",
+			Summary:  "切换客户端分流预设、管理规则集本地缓存、服务端/自定义规则、外部出口以及隧道能力。",
 			Items: []helpItem{
 				{Key: "←/→ (h/l)", Desc: "切换顶部子页（预设/规则集/规则/出口/隧道）"},
 				{Key: "↑/↓ (k/j)", Desc: "在当前子页列表中移动光标"},
-				{Key: "p / a / f", Desc: "切换分流预设、去广告或兜底策略"},
-				{Key: "s", Desc: "立即同步规则集本地缓存"},
-				{Key: "n / d", Desc: "新增规则或出口，或删除当前选中项"},
+				{Key: "Enter / a", Desc: "打开当前子页的操作菜单"},
+				{Key: "Delete/Backspace", Desc: "安全删除当前选中的规则或外部出口"},
+				{Key: "r", Desc: "刷新分流与隧道状态"},
 			},
-			Tips: []string{"分流预设与规则变更后会自动验证配置并平滑生效。"},
+			Tips: []string{"删除规则或出口前会弹出确认框，默认选中「取消」，避免误删。"},
 		},
 		{
 			ID:       helpSubscription,
 			TabLabel: "订阅",
 			Title:    "订阅与通知",
-			Summary:  "查看通用订阅链接与二维码，切换客户端导出格式，并按需配置远端推送备份。",
+			Summary:  "优先展示通用订阅链接、二维码与客户端格式切换，远端推送与服务管理统一收纳至动作菜单。",
 			Items: []helpItem{
-				{Key: "f / Space", Desc: "切换预览格式（多种客户端格式与二维码）"},
-				{Key: "↑/↓ (k/j)", Desc: "上下滚动预览内容"},
-				{Key: "e / p / t", Desc: "启停订阅服务、修改端口或轮换订阅令牌"},
-				{Key: "g / G", Desc: "配置或推送到 GitLab 私有仓库"},
-				{Key: "m / M", Desc: "配置或推送订阅信息到 Telegram"},
+				{Key: "←/→ (h/l)", Desc: "切换订阅格式（含终端二维码）"},
+				{Key: "Space / Enter", Desc: "按顺序轮转预览格式"},
+				{Key: "↑/↓ (k/j)", Desc: "上下滚动订阅预览内容"},
+				{Key: "a", Desc: "打开订阅与推送菜单（启停/端口/令牌/推送）"},
+				{Key: "r", Desc: "刷新订阅状态与地址"},
 			},
-			Tips: []string{"轮换令牌后旧订阅链接会立即失效，请同步更新各客户端。"},
+			Tips: []string{"停用订阅服务或轮换令牌前会先确认，避免旧链接意外失效。"},
 		},
 		{
 			ID:       helpCore,
 			TabLabel: "内核",
 			Title:    "内核与维护",
-			Summary:  "管理代理服务启停、查看运行日志、升级程序版本、导入导出配置或安全卸载。",
+			Summary:  "管理代理服务启停、查看运行日志、升级程序版本、导入导出配置以及安全卸载。",
 			Items: []helpItem{
-				{Key: "←/→ (h/l)", Desc: "切换顶部子页（服务/日志/接口/配置）"},
-				{Key: "s / x / R", Desc: "启动、停止或重启代理服务"},
-				{Key: "c / L", Desc: "执行配置静态检查或刷新最新日志"},
-				{Key: "u", Desc: "安装或升级代理程序内核"},
-				{Key: "E / I / D", Desc: "导出配置、导入配置或安全卸载"},
+				{Key: "←/→ (h/l)", Desc: "切换顶部子页（服务/日志/管理接口/配置）"},
+				{Key: "↑/↓ (k/j)", Desc: "上下滚动日志或配置预览"},
+				{Key: "Enter / a", Desc: "打开内核与维护操作菜单"},
+				{Key: "r", Desc: "刷新服务与内核状态"},
 			},
-			Tips: []string{"分享配置文件前建议启用脱敏导出，避免泄露密钥与令牌。"},
+			Tips: []string{"停止服务、覆盖导入配置与卸载操作均会先弹安全确认框。"},
 		},
 		{
 			ID:       helpFormDefault,
@@ -152,11 +158,95 @@ func defaultHelpSpecs() map[string]helpSpec {
 			Items: []helpItem{
 				{Key: "Tab / Enter", Desc: "移至下一项，在最后一项完成并提交"},
 				{Key: "Shift+Tab", Desc: "返回上一项继续修改"},
-				{Key: "↑/↓ · ←/→", Desc: "在下拉选择或二选一开关间切换"},
+				{Key: "↑/↓ · ←/→", Desc: "在下拉选择或中文开关按钮间切换"},
 				{Key: "F1", Desc: "随时打开或关闭帮助（保留当前草稿）"},
 				{Key: "Esc", Desc: "取消并关闭当前表单（不保存修改）"},
 			},
-			Tips: []string{"输入法或文本框中的 ? 键会作为普通字符输入，打开帮助请使用 F1。"},
+			Tips: []string{"文本框中的 ? 会作为普通字符输入，打开帮助请按 F1。"},
+		},
+		{
+			ID:       helpFormInit,
+			TabLabel: "部署向导",
+			Title:    "自定义部署向导说明",
+			Summary:  "第 1 步仅包含最常用的基础设置，默认已为您填好推荐值；仅在选择「展开高级」时才会显示第 2 步进阶选项。",
+			Items: []helpItem{
+				{Key: "Tab / Enter", Desc: "进入下一项，最后一步完成并开始部署"},
+				{Key: "Shift+Tab", Desc: "返回上一项修改"},
+				{Key: "←/→", Desc: "在中文按钮间切换（如 安装/跳过、开启/不开启）"},
+				{Key: "F1", Desc: "随时查看或关闭帮助（保留已填内容）"},
+				{Key: "Esc", Desc: "取消本次自定义部署"},
+			},
+			Tips: []string{"若不确定怎么填，按 Esc 返回选择「★ 一键极速部署（推荐）」即可。"},
+		},
+		{
+			ID:       helpFormProtocol,
+			TabLabel: "协议表单",
+			Title:    "协议参数编辑说明",
+			Summary:  "基础设置包含端口、证书或伪装域名等必填项；仅在选择「展开进阶」时才会展示调优与优选地址选项。",
+			Items: []helpItem{
+				{Key: "Tab / Enter", Desc: "移至下一项或提交并自动检查生效"},
+				{Key: "Shift+Tab", Desc: "返回上一项修改"},
+				{Key: "←/→ · ↑/↓", Desc: "切换下拉选项或中文开关"},
+				{Key: "F1", Desc: "随时查看帮助（保留当前输入）"},
+				{Key: "Esc", Desc: "放弃本次修改"},
+			},
+			Tips: []string{"提交后会自动校验端口占用与配置合法性，出错自动回滚。"},
+		},
+		{
+			ID:       helpFormCert,
+			TabLabel: "证书表单",
+			Title:    "证书签发与导入说明",
+			Summary:  "表单会根据您选择的证书类型或来源动态显示所需字段，未选中的方式不会干扰填写。",
+			Items: []helpItem{
+				{Key: "Tab / Enter", Desc: "移至下一项或提交执行"},
+				{Key: "Shift+Tab", Desc: "返回上一项修改"},
+				{Key: "↑/↓ · ←/→", Desc: "切换类型、验证方式或开关"},
+				{Key: "F1", Desc: "随时查看帮助（保留草稿）"},
+				{Key: "Esc", Desc: "取消并返回证书中心"},
+			},
+			Tips: []string{"系统默认采用兼容性最好的 ECDSA P-256 或 RSA 算法，开箱可用。"},
+		},
+		{
+			ID:       helpFormRouting,
+			TabLabel: "分流表单",
+			Title:    "分流与出口配置说明",
+			Summary:  "添加外部出口或配置隧道时，系统只会显示当前所选类型必需的字段，避免无用选项干扰。",
+			Items: []helpItem{
+				{Key: "Tab / Enter", Desc: "移至下一项或提交生效"},
+				{Key: "Shift+Tab", Desc: "返回上一项修改"},
+				{Key: "↑/↓ · ←/→", Desc: "切换协议类型、作用域或开关"},
+				{Key: "F1", Desc: "随时查看帮助（保留草稿）"},
+				{Key: "Esc", Desc: "取消并返回分流与隧道页面"},
+			},
+			Tips: []string{"TLS 证书校验默认开启，如无自签测试需求请保持「验证」。"},
+		},
+		{
+			ID:       helpFormSubscription,
+			TabLabel: "订阅表单",
+			Title:    "订阅与推送配置说明",
+			Summary:  "可调整订阅监听端口、安全连接方式以及远端自动推送服务。",
+			Items: []helpItem{
+				{Key: "Tab / Enter", Desc: "移至下一项或保存配置"},
+				{Key: "Shift+Tab", Desc: "返回上一项修改"},
+				{Key: "←/→ · ↑/↓", Desc: "切换启用状态或加密方式"},
+				{Key: "F1", Desc: "随时查看帮助（保留输入）"},
+				{Key: "Esc", Desc: "取消并返回订阅页面"},
+			},
+			Tips: []string{"修改已启用的推送服务时，请重新输入访问令牌后再提交保存。"},
+		},
+		{
+			ID:       helpFormCore,
+			TabLabel: "维护表单",
+			Title:    "内核与维护表单说明",
+			Summary:  "用于升级程序版本、配置管理接口、导入导出备份或执行安全卸载。",
+			Items: []helpItem{
+				{Key: "Tab / Enter", Desc: "移至下一项或确认执行"},
+				{Key: "Shift+Tab", Desc: "返回上一项修改"},
+				{Key: "↑/↓ · ←/→", Desc: "切换选项（卸载默认停在「取消卸载」）"},
+				{Key: "F1", Desc: "随时查看帮助（保留输入）"},
+				{Key: "Esc", Desc: "取消操作并返回内核页面"},
+			},
+			Tips: []string{"对外分享配置备份前建议开启脱敏导出，保护密钥与访问令牌。"},
 		},
 		{
 			ID:       helpActionMenu,

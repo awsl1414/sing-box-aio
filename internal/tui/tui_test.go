@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"image/color"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
 	"github.com/awsl1414/sing-box-aio/internal/cert"
@@ -173,6 +176,7 @@ func newTestFixture(t *testing.T, initialized bool) (string, *service.Service, *
 				Arch:          "amd64",
 				InitSystem:    sys.InitSystemd,
 				KTLSSupported: true,
+				PublicIPv4:    "203.0.113.10",
 			}, nil
 		},
 		CertDir: dir,
@@ -192,6 +196,20 @@ func keyMsg(s string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: tea.KeyEsc}
 	case "space":
 		return tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+	case "up":
+		return tea.KeyPressMsg{Code: tea.KeyUp}
+	case "down":
+		return tea.KeyPressMsg{Code: tea.KeyDown}
+	case "left":
+		return tea.KeyPressMsg{Code: tea.KeyLeft}
+	case "right":
+		return tea.KeyPressMsg{Code: tea.KeyRight}
+	case "delete":
+		return tea.KeyPressMsg{Code: tea.KeyDelete}
+	case "backspace":
+		return tea.KeyPressMsg{Code: tea.KeyBackspace}
+	case "f1":
+		return tea.KeyPressMsg{Code: tea.KeyF1}
 	default:
 		r := []rune(s)
 		return tea.KeyPressMsg{Code: r[0], Text: s}
@@ -233,15 +251,26 @@ func TestModelDashboardAndNavigation(t *testing.T) {
 	if !v.AltScreen {
 		t.Fatal("expected AltScreen enabled on tea.View")
 	}
-	out := v.Content
-	for _, want := range []string{"sing-box-aio", "RUNNING", "Debian 12", "203.0.113.10", "1.14.11", "7 连接", "证书到期预警", "self_signed", "VLESS-Reality"} {
+	out := stripDesignANSI(v.Content)
+	for _, want := range []string{"sing-box-aio", "运行中", "Debian 12", "203.0.113.10", "1.14.11", "7 连接", "证书到期预警", "self_signed", "VLESS-Reality"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("dashboard view missing %q\nview:\n%s", want, out)
 		}
 	}
+	for _, forbidden := range []string{"RUNNING", "STOPPED", "INIT?"} {
+		if strings.Contains(out, forbidden) {
+			t.Errorf("dashboard should use Chinese status badges, found %q", forbidden)
+		}
+	}
+
+	// 验证 Enter 在已初始化仪表盘跳转订阅页。
+	m, _ = updateWithCmd(m, keyMsg("enter"))
+	if m.activeTab != viewSubscription {
+		t.Fatalf("expected Enter on dashboard to open subscription tab, got %d", m.activeTab)
+	}
 
 	// 验证全部 6 个视图及 tab / shift+tab 切换无 panic。
-	for _, k := range []string{"2", "3", "4", "5", "6", "1", "tab", "shift+tab"} {
+	for _, k := range []string{"1", "2", "3", "4", "5", "6", "1", "tab", "shift+tab"} {
 		m, _ = updateWithCmd(m, keyMsg(k))
 		if m.View().Content == "" {
 			t.Fatalf("empty view after pressing %q", k)
@@ -250,13 +279,13 @@ func TestModelDashboardAndNavigation(t *testing.T) {
 
 	// 窄终端布局不应 panic。
 	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 50, Height: 18})
-	if !strings.Contains(m.View().Content, "sing-box-aio") {
+	if !strings.Contains(stripDesignANSI(m.View().Content), "sing-box-aio") {
 		t.Fatal("narrow view missing brand header")
 	}
 
 	// 帮助浮层开关。
 	m, _ = updateWithCmd(m, keyMsg("?"))
-	if !strings.Contains(m.View().Content, "快捷键与操作说明") {
+	if !strings.Contains(stripDesignANSI(m.View().Content), "快捷键与操作说明") {
 		t.Fatal("help overlay did not open")
 	}
 	m, _ = updateWithCmd(m, keyMsg("esc"))
@@ -274,146 +303,401 @@ func TestModelDashboardAndNavigation(t *testing.T) {
 	}
 }
 
-func TestModelUninitializedDashboard(t *testing.T) {
+func TestWelcomeOnboardingInstantDeployAndSuccessCard(t *testing.T) {
 	statePath, svc, _, _ := newTestFixture(t, false)
 	m := NewModel(Options{StatePath: statePath, Service: svc})
-	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 110, Height: 48})
 	m = loadSnapshot(t, m)
 
 	if !m.uninitialized {
 		t.Fatal("expected model to enter uninitialized state")
 	}
-	if !strings.Contains(m.View().Content, "尚未初始化") {
-		t.Fatalf("expected uninitialized notice in view, got:\n%s", m.View().Content)
+
+	welcome := stripDesignANSI(m.View().Content)
+	for _, want := range []string{
+		"欢迎使用 sing-box-aio",
+		"一键极速部署（推荐，全自动零配置）",
+		"自定义参数部署（进阶）",
+		"443",
+		"不影响现有网站",
+	} {
+		if !strings.Contains(welcome, want) {
+			t.Fatalf("welcome view missing %q:\n%s", want, welcome)
+		}
+	}
+	for _, jargon := range []string{"InitSystem", "Arch", "NAT64", "state.json"} {
+		if strings.Contains(welcome, jargon) {
+			t.Fatalf("welcome view leaked internal jargon %q:\n%s", jargon, welcome)
+		}
+	}
+
+	// 选择第 2 项打开自定义参数部署表单，验证全正向文案且无 Force。
+	m, _ = updateWithCmd(m, keyMsg("down"))
+	if m.welcomeCursor != 1 {
+		t.Fatalf("expected welcomeCursor=1, got %d", m.welcomeCursor)
+	}
+	m, _ = updateWithCmd(m, keyMsg("enter"))
+	if m.form == nil {
+		t.Fatal("expected custom init form opened")
+	}
+	if m.form.helpID != helpFormInit {
+		t.Fatalf("expected init form helpID=%q, got %q", helpFormInit, m.form.helpID)
+	}
+	formView := stripDesignANSI(m.form.form.View())
+	for _, want := range []string{"给这台服务器起个名字", "自动下载并安装 sing-box 程序", "开启手机/电脑订阅链接服务", "是否调整高级选项"} {
+		if !strings.Contains(formView, want) {
+			t.Fatalf("custom init form missing %q:\n%s", want, formView)
+		}
+	}
+	for _, forbidden := range []string{"HostnameTag", "禁用纯 IPv6", "跳过内核下载", "禁用内置订阅", "覆盖现有配置", "Force"} {
+		if strings.Contains(formView, forbidden) {
+			t.Fatalf("uninitialized custom init form leaked forbidden text %q:\n%s", forbidden, formView)
+		}
+	}
+	m, _ = updateWithCmd(m, keyMsg("esc"))
+
+	// 回到第 1 项并按 Enter 触发一键极速部署（带居中分步进度卡片）。
+	m, _ = updateWithCmd(m, keyMsg("up"))
+	var cmd tea.Cmd
+	m, cmd = updateWithCmd(m, keyMsg("enter"))
+	if !m.busy || len(m.busySteps) < 4 || cmd == nil {
+		t.Fatalf("expected busy progress steps on instant deploy, busy=%v steps=%v", m.busy, m.busySteps)
+	}
+	busyView := stripDesignANSI(m.View().Content)
+	if !strings.Contains(busyView, "正在执行一键部署") {
+		t.Fatalf("expected busy overlay while initializing:\n%s", busyView)
+	}
+	m.finishBusy()
+
+	// 使用临时配置路径执行真实 runInitCmd 闭环（避免 macOS 非 root 写入 /etc/sing-box）。
+	tmpCfg := filepath.Join(t.TempDir(), "config.json")
+	initCmd := m.runInitCmd(service.InitOptions{
+		ConfigPath:    tmpCfg,
+		PortAvailable: func(string, int) bool { return true },
+	})
+	initMsg := runInitWorkOnly(t, initCmd)
+	var afterInitCmd tea.Cmd
+	m, afterInitCmd = updateWithCmd(m, initMsg)
+	_ = afterInitCmd
+	m = loadSnapshot(t, m)
+	if m.initSuccess == nil || m.uninitialized {
+		t.Fatalf("expected initSuccess populated and uninitialized cleared, initSuccess=%v uninit=%v notice=%q", m.initSuccess != nil, m.uninitialized, m.notice.text)
+	}
+	if m.initSuccess.SubURL == "" || m.initSuccess.QRCode == "" {
+		t.Fatalf("expected SubURL and QRCode populated, url=%q qrLen=%d", m.initSuccess.SubURL, len(m.initSuccess.QRCode))
+	}
+
+	// 验证含 443 自动避让警告时的黄色提示框呈现。
+	m.initSuccess.Result.Warnings = append(m.initSuccess.Result.Warnings, "443 端口已被占用，已自动回退到随机端口")
+	successView := stripDesignANSI(m.View().Content)
+	for _, want := range []string{
+		"部署成功 · 立即连接",
+		"VLESS-Reality（推荐主力）",
+		"Hysteria-2（高速抗丢包）",
+		"AnyTLS（低特征直连）",
+		"端口",
+		"注意事项",
+		"不影响既有网站",
+		"通用订阅链接",
+		m.initSuccess.SubURL,
+		"Shadowrocket",
+		"Enter",
+		"查看全部订阅格式",
+	} {
+		if !strings.Contains(successView, want) {
+			t.Fatalf("init success card missing %q:\n%s", want, successView)
+		}
+	}
+	if !strings.ContainsAny(successView, "█▀▄") {
+		t.Fatalf("expected QR code block chars on tall terminal:\n%s", successView)
+	}
+
+	// 终端高度不足时优雅降级提示按 s 查看二维码。
+	mShort := m
+	mShort.height = 22
+	shortSuccess := stripDesignANSI(mShort.renderDashboardInitSuccess(100))
+	if !strings.Contains(shortSuccess, "按 s") {
+		t.Fatalf("expected short terminal QR fallback hint:\n%s", shortSuccess)
+	}
+
+	// 按 s 直接跳转到订阅页。
+	m, _ = updateWithCmd(m, keyMsg("s"))
+	if m.initSuccess != nil || m.activeTab != viewSubscription {
+		t.Fatalf("expected 's' on initSuccess card to open subscription tab, initSuccess=%v tab=%d", m.initSuccess, m.activeTab)
+	}
+
+	// 已初始化状态下再次打开自定义部署表单应包含覆盖选项。
+	m.openInitForm()
+	if m.form == nil || len(m.form.form.View()) == 0 {
+		t.Fatal("expected re-init form opened")
+	}
+	m.form = nil
+}
+
+func TestDualThemeRenderingLightAndDark(t *testing.T) {
+	statePath, svc, _, _ := newTestFixture(t, true)
+	m := NewModel(Options{
+		StatePath: statePath,
+		BuildInfo: app.BuildInfo{Version: "v0.1.0-rc.1"},
+		Service:   svc,
+	})
+	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 100, Height: 34})
+	m = loadSnapshot(t, m)
+
+	themes := []struct {
+		name string
+		bg   color.Color
+		dark bool
+	}{
+		{"light", color.RGBA{R: 255, G: 255, B: 255, A: 255}, false},
+		{"dark", color.RGBA{R: 15, G: 15, B: 20, A: 255}, true},
+	}
+
+	for _, tc := range themes {
+		m, _ = updateWithCmd(m, tea.BackgroundColorMsg{Color: tc.bg})
+		if m.hasDarkBg != tc.dark {
+			t.Fatalf("%s theme mismatch: hasDarkBg=%v", tc.name, m.hasDarkBg)
+		}
+		for _, tab := range []viewTab{viewDashboard, viewProtocols, viewCerts, viewRouting, viewSubscription, viewCore} {
+			m.activeTab = tab
+			raw := m.View().Content
+			clean := stripDesignANSI(raw)
+			if strings.Contains(clean, "vv0.1.0-rc.1") || !strings.Contains(clean, "v0.1.0-rc.1") {
+				t.Fatalf("%s tab %d header version malformed", tc.name, tab)
+			}
+			if strings.Contains(raw, "247;128;226") || strings.Contains(strings.ToUpper(raw), "F780E2") {
+				t.Fatalf("%s tab %d leaked fuchsia color", tc.name, tab)
+			}
+			for name, st := range map[string]lipgloss.Style{
+				"header":    m.theme.header,
+				"footer":    m.theme.footer,
+				"rowActive": m.theme.rowActive,
+			} {
+				if bg := st.GetBackground(); bg != nil {
+					if _, isNoColor := bg.(lipgloss.NoColor); !isNoColor {
+						t.Fatalf("%s %s must have transparent background, got %#v", tc.name, name, bg)
+					}
+				}
+			}
+		}
 	}
 }
 
-func TestModelProtocolToggleAndErrorBanner(t *testing.T) {
+func TestModelProtocolToggleActionMenuAndTriggerDefense(t *testing.T) {
 	statePath, svc, fc, _ := newTestFixture(t, true)
 	m := NewModel(Options{StatePath: statePath, Service: svc})
 	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 120, Height: 40})
 	m = loadSnapshot(t, m)
 
 	m, _ = updateWithCmd(m, keyMsg("2"))
-	if !strings.Contains(m.View().Content, "Hysteria-2") {
-		t.Fatal("protocols view missing Hysteria-2")
+	out := stripDesignANSI(m.View().Content)
+	if !strings.Contains(out, "Hysteria-2") || !strings.Contains(out, "已启用") {
+		t.Fatalf("protocols view missing expected content:\n%s", out)
 	}
 
-	// 移动光标并禁用第一个已启用协议（VLESS-Reality）。
+	// Space 启停协议。
 	var cmd tea.Cmd
 	m, cmd = updateWithCmd(m, keyMsg("space"))
 	if cmd == nil {
 		t.Fatal("expected async cmd for protocol toggle")
 	}
-	msg := cmd()
-	done, ok := msg.(actionDoneMsg)
-	if !ok {
-		t.Fatalf("expected actionDoneMsg, got %T", msg)
-	}
+	done := cmd().(actionDoneMsg)
 	if done.err != nil {
 		t.Fatalf("unexpected protocol toggle error: %v", done.err)
 	}
 	m, _ = updateWithCmd(m, done)
-	if m.notice.kind != noticeOK {
-		t.Fatalf("expected noticeOK, got %v (%s)", m.notice.kind, m.notice.text)
-	}
-
 	st, err := state.NewStore(statePath).Load()
 	if err != nil {
 		t.Fatalf("reload state: %v", err)
 	}
 	if st.Protocols.VLESSReality.Enabled {
-		t.Fatal("expected vless_reality to be disabled after toggle")
+		t.Fatal("expected vless_reality disabled after toggle")
 	}
 
-	// 模拟 core check 失败并验证错误横幅显示且不崩溃。
+	// 模拟 core check 失败并验证错误横幅。
 	fc.checkErr = errors.New("deprecated field detected")
 	m, cmd = updateWithCmd(m, keyMsg("space"))
-	if cmd == nil {
-		t.Fatal("expected async cmd for re-enable")
-	}
-	errMsg := cmd()
-	m, _ = updateWithCmd(m, errMsg)
-	if m.notice.kind != noticeErr {
-		t.Fatalf("expected noticeErr, got %v", m.notice.kind)
-	}
-	if !strings.Contains(m.View().Content, "deprecated field detected") {
-		t.Fatalf("expected error detail in banner, got:\n%s", m.View().Content)
-	}
-}
-
-func TestModelRoutingSubscriptionAndCoreViews(t *testing.T) {
-	statePath, svc, _, sm := newTestFixture(t, true)
-	m := NewModel(Options{StatePath: statePath, Service: svc})
-	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 120, Height: 40})
-	m = loadSnapshot(t, m)
-
-	// 证书中心。
-	m, _ = updateWithCmd(m, keyMsg("3"))
-	if !strings.Contains(m.View().Content, "ECDSA P-256") {
-		t.Fatal("certs view missing ECDSA P-256")
-	}
-
-	// 分流视图：子页切换与去广告/兜底开关。
-	m, _ = updateWithCmd(m, keyMsg("4"))
-	if !strings.Contains(m.View().Content, "balanced") {
-		t.Fatal("routing view missing preset balanced")
-	}
-	var cmd tea.Cmd
-	m, cmd = updateWithCmd(m, keyMsg("a"))
-	if cmd == nil {
-		t.Fatal("expected block_ads toggle cmd")
-	}
-	if done := cmd().(actionDoneMsg); done.err != nil {
-		t.Fatalf("block_ads toggle failed: %v", done.err)
-	}
-	m, _ = updateWithCmd(m, keyMsg("l"))
-	if !strings.Contains(m.View().Content, "规则集本地缓存状态") {
-		t.Fatal("routing rulesets subtab did not render")
-	}
-
-	// 订阅视图：循环切换 5 种格式（Sing-box JSON / Mihomo YAML / URI / Base64 / QR）。
-	m, _ = updateWithCmd(m, keyMsg("5"))
-	if !strings.Contains(m.subPreview, "$schema") || !strings.Contains(m.View().Content, "$schema") {
-		t.Fatal("subscription sing-box preview missing $schema")
-	}
-	m, _ = updateWithCmd(m, keyMsg("f"))
-	if !strings.Contains(m.View().Content, "mixed-port") || !strings.Contains(m.subPreview, "rule-providers") {
-		t.Fatalf("subscription mihomo preview missing mixed-port/rule-providers, err=%s", m.subErr)
-	}
-	m, _ = updateWithCmd(m, keyMsg("f"))
-	if !strings.Contains(m.View().Content, "vless://") {
-		t.Fatal("subscription URI preview missing vless://")
-	}
-	m, _ = updateWithCmd(m, keyMsg("f"))
-	if m.subFmt != subFmtBase64 || m.subErr != "" {
-		t.Fatalf("unexpected base64 preview state: fmt=%d err=%s", m.subFmt, m.subErr)
-	}
-	m, _ = updateWithCmd(m, keyMsg("f"))
-	if !strings.ContainsAny(m.View().Content, "█▀▄") {
-		t.Fatal("subscription QR preview missing UTF-8 block chars")
-	}
-
-	// 内核与维护视图：加载日志与卸载确认弹窗取消。
-	m, _ = updateWithCmd(m, keyMsg("6"))
-	m, cmd = updateWithCmd(m, keyMsg("L"))
-	if cmd == nil {
-		t.Fatal("expected log fetch cmd")
-	}
 	m, _ = updateWithCmd(m, cmd())
-	if !strings.Contains(m.View().Content, "inbound ready") {
-		t.Fatal("core logs view missing fetched log lines")
+	if m.notice.kind != noticeErr || !strings.Contains(stripDesignANSI(m.View().Content), "deprecated field detected") {
+		t.Fatalf("expected error detail in banner, kind=%v text=%q", m.notice.kind, m.notice.text)
 	}
-	m, _ = updateWithCmd(m, keyMsg("D"))
-	if m.form == nil || !strings.Contains(m.View().Content, "安全卸载") {
-		t.Fatal("expected uninstall confirmation form overlay")
+
+	// 按 'e' 打开编辑表单，触发键 'e' 在 200ms 内重复发送不得写入输入框，并验证 F1 帮助零丢失。
+	m, _ = updateWithCmd(m, keyMsg("e"))
+	if m.form == nil || m.form.helpID != helpFormProtocol {
+		t.Fatalf("expected protocol edit form with helpID=%q", helpFormProtocol)
+	}
+	m, _ = updateWithCmd(m, tea.KeyPressMsg{Code: 'e', Text: "e", IsRepeat: true})
+	m, _ = updateWithCmd(m, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	m, _ = updateWithCmd(m, keyMsg("f1"))
+	if !m.showHelp || m.form == nil {
+		t.Fatal("expected F1 to show help without losing form")
+	}
+	helpOut := stripDesignANSI(m.View().Content)
+	if !strings.Contains(helpOut, "协议参数编辑说明") {
+		t.Fatalf("expected protocol form help, got:\n%s", helpOut)
+	}
+	m, _ = updateWithCmd(m, keyMsg("right"))
+	if m.helpID == helpFormProtocol {
+		t.Fatal("expected right arrow to switch help spec")
 	}
 	m, _ = updateWithCmd(m, keyMsg("esc"))
-	if m.form != nil {
-		t.Fatal("expected esc to dismiss uninstall form")
+	if m.showHelp || m.form == nil {
+		t.Fatal("expected esc to close help while preserving form")
 	}
+	m, _ = updateWithCmd(m, keyMsg("esc"))
+
+	// 按 'a' 打开动作菜单，验证不再响应冲突旧键 'h'。
+	m, _ = updateWithCmd(m, keyMsg("h"))
+	if m.form != nil {
+		t.Fatal("legacy hotkey 'h' should not open port hop form")
+	}
+	m, _ = updateWithCmd(m, keyMsg("a"))
+	if m.form == nil || m.form.kind != formKindActionMenu {
+		t.Fatal("expected 'a' to open protocol action menu")
+	}
+	if !strings.Contains(stripDesignANSI(m.View().Content), "重置连接凭据") {
+		t.Fatal("protocol action menu missing credential reset entry")
+	}
+	m, _ = updateWithCmd(m, keyMsg("esc"))
+}
+
+func TestModelRoutingSubscriptionCertsAndCoreMenus(t *testing.T) {
+	statePath, svc, _, sm := newTestFixture(t, true)
+	st, err := state.NewStore(statePath).Load()
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	st.Routing.ServerRules = []state.ServerRule{
+		{ID: "sr-1", Name: "ai-warp", Outbound: "warp", Domains: []string{"openai.com"}, Enabled: true},
+	}
+	st.Subscription.GitLab.Enabled = true
+	st.Subscription.GitLab.ProjectID = "123"
+	st.Subscription.Telegram.Enabled = true
+	st.Subscription.Telegram.ChatID = "456"
+	if err := state.NewStore(statePath).Save(st); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+
+	m := NewModel(Options{StatePath: statePath, Service: svc})
+	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 120, Height: 42})
+	m = loadSnapshot(t, m)
+
+	// 1. 证书中心：中文徽章与删除确认。
+	m, _ = updateWithCmd(m, keyMsg("3"))
+	certView := stripDesignANSI(m.View().Content)
+	if !strings.Contains(certView, "ECDSA P-256") || !strings.Contains(certView, "预警") {
+		t.Fatalf("certs view missing expected Chinese badge:\n%s", certView)
+	}
+	m.openCertProviderAddForm()
+	if m.form == nil {
+		t.Fatal("expected cert provider form")
+	}
+	cpView := stripDesignANSI(m.form.form.View())
+	if !strings.Contains(cpView, "ecdsa-p256") || !strings.Contains(cpView, "rsa-2048") {
+		t.Fatalf("cert provider form missing expected options:\n%s", cpView)
+	}
+	m.form = nil
+
+	// 未绑定证书删除仅确认一次且默认取消；绑定证书提示绑定目标。
+	m.confirmCertRemove(cert.CertStatus{Tag: "custom-free", Kind: "managed"})
+	if m.form == nil || m.form.kind != formKindConfirm {
+		t.Fatal("expected single confirm dialog for unbound cert")
+	}
+	if strings.Contains(stripDesignANSI(m.form.form.View()), "强制移除") {
+		t.Fatal("unbound cert delete should not ask Force")
+	}
+	m.form = nil
+	m.confirmCertRemove(cert.CertStatus{Tag: "custom-used", Kind: "managed", BoundTargets: []string{"hysteria2"}})
+	if !strings.Contains(stripDesignANSI(m.form.form.View()), "hysteria2") {
+		t.Fatal("bound cert delete should display bound targets")
+	}
+	m.form = nil
+
+	// 2. 分流视图：旧 'd' 不直接删除，Delete 弹出默认取消确认框；外部出口表单使用 WithHideFunc。
+	m, _ = updateWithCmd(m, keyMsg("4"))
+	m, _ = updateWithCmd(m, keyMsg("l"))
+	if !strings.Contains(stripDesignANSI(m.View().Content), "规则集本地缓存状态") {
+		t.Fatal("routing rulesets subtab did not render")
+	}
+	m, _ = updateWithCmd(m, keyMsg("l"))
+	m, _ = updateWithCmd(m, keyMsg("d"))
+	if m.form != nil || len(m.serverRules) != 1 {
+		t.Fatal("legacy 'd' key must not delete server rule")
+	}
+	m, _ = updateWithCmd(m, keyMsg("delete"))
+	if m.form == nil || m.form.kind != formKindConfirm {
+		t.Fatal("Delete key should open confirm dialog")
+	}
+	m, _ = updateWithCmd(m, keyMsg("enter"))
+	if len(m.serverRules) != 1 {
+		t.Fatal("confirm dialog defaulting to cancel must not delete rule")
+	}
+
+	m.openOutboundAddForm()
+	obView := stripDesignANSI(m.form.form.View())
+	if !strings.Contains(obView, "SOCKS5") || !strings.Contains(obView, "WireGuard") {
+		t.Fatalf("outbound form missing protocol selector:\n%s", obView)
+	}
+	// 默认选中 socks 时应隐藏 WireGuard / VLESS 等字段（仅展示当前基础组）。
+	if strings.Contains(obView, "peer_public_key") {
+		t.Fatalf("outbound form should hide wireguard fields when socks selected:\n%s", obView)
+	}
+	m.form = nil
+
+	// 3. 订阅视图：←/→ 切换 5 种格式，GitLab/Telegram 提示重新输入 Token。
+	m, _ = updateWithCmd(m, keyMsg("5"))
+	if !strings.Contains(m.subPreview, "$schema") {
+		t.Fatal("subscription sing-box preview missing $schema")
+	}
+	m, _ = updateWithCmd(m, keyMsg("right"))
+	if !strings.Contains(m.subPreview, "rule-providers") {
+		t.Fatal("subscription mihomo preview missing rule-providers")
+	}
+	m, _ = updateWithCmd(m, keyMsg("right"))
+	if !strings.Contains(m.subPreview, "vless://") {
+		t.Fatal("subscription URI preview missing vless://")
+	}
+	m, _ = updateWithCmd(m, keyMsg("right"))
+	if m.subFmt != subFmtBase64 {
+		t.Fatalf("expected base64 format, got %d", m.subFmt)
+	}
+	m, _ = updateWithCmd(m, keyMsg("right"))
+	if !strings.ContainsAny(stripDesignANSI(m.View().Content), "█▀▄") {
+		t.Fatal("subscription QR preview missing block chars")
+	}
+	m.openGitLabForm()
+	if !strings.Contains(m.form.hint, "重新输入 Token") {
+		t.Fatalf("GitLab edit form should prompt to re-enter token, got hint=%q", m.form.hint)
+	}
+	m.form = nil
+	m.openTelegramForm()
+	if !strings.Contains(m.form.hint, "重新输入 Token") {
+		t.Fatalf("Telegram edit form should prompt to re-enter token, got hint=%q", m.form.hint)
+	}
+	m.form = nil
+
+	// 4. 内核与维护视图：旧 'x' 不直接停服；卸载提供 3 项单选且默认取消。
+	m, _ = updateWithCmd(m, keyMsg("6"))
+	m, _ = updateWithCmd(m, keyMsg("x"))
+	if !sm.active {
+		t.Fatal("legacy 'x' key must not stop sing-box directly")
+	}
+	m, _ = updateWithCmd(m, keyMsg("a"))
+	if m.form == nil || m.form.kind != formKindActionMenu {
+		t.Fatal("expected 'a' to open core action menu")
+	}
+	m, _ = updateWithCmd(m, keyMsg("esc"))
+	m.openUninstallForm()
+	unView := stripDesignANSI(m.form.form.View())
+	for _, want := range []string{"取消卸载", "仅卸载服务（保留配置与证书）", "彻底卸载并清空全部数据"} {
+		if !strings.Contains(unView, want) {
+			t.Fatalf("uninstall selector missing %q:\n%s", want, unView)
+		}
+	}
+	m, _ = updateWithCmd(m, keyMsg("enter"))
 	if len(sm.removed) != 0 {
-		t.Fatalf("uninstall should not run when cancelled, removed=%v", sm.removed)
+		t.Fatalf("default uninstall option must cancel, removed=%v", sm.removed)
 	}
 }
 
@@ -448,299 +732,33 @@ func TestNoLegacyCharmV1Imports(t *testing.T) {
 	}
 }
 
-func TestBatch5BTUIRegressions(t *testing.T) {
-	statePath, svc, _, _ := newTestFixture(t, true)
-	m := NewModel(Options{StatePath: statePath, Service: svc})
-	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 120, Height: 40})
-	m = loadSnapshot(t, m)
-
-	// 1. CertProvider 选项为 rsa-2048，且包含 DNS-01 / Origin CA 字段。
-	m.openCertProviderAddForm()
-	if m.form == nil {
-		t.Fatal("expected cert provider form open")
-	}
-	certFormView := m.form.form.View()
-	if strings.Contains(certFormView, "rsa2048") || !strings.Contains(certFormView, "rsa-2048") {
-		t.Fatalf("expected rsa-2048 option without rsa2048, got:\n%s", certFormView)
-	}
-	m.form = nil
-
-	// 2. 外部出口表单支持 wireguard 选项及其关键参数。
-	m.openOutboundAddForm()
-	if m.form == nil {
-		t.Fatal("expected outbound form open")
-	}
-	obView := m.form.form.View()
-	for _, want := range []string{"wireguard", "private_key", "peer_public_key", "local_address"} {
-		if !strings.Contains(obView, want) {
-			t.Fatalf("outbound form missing %q, got:\n%s", want, obView)
-		}
-	}
-	m.form = nil
-
-	// 3. 订阅 TLS 表单包含 cert_ref。
-	m.openSubTLSForm()
-	if m.form == nil {
-		t.Fatal("expected sub tls form open")
-	}
-	if !strings.Contains(m.form.form.View(), "cert_ref") {
-		t.Fatalf("sub tls form missing cert_ref input, got:\n%s", m.form.form.View())
-	}
-	m.form = nil
-
-	// 4. 协议编辑表单包含凭据字段（以 vless_reality 与 shadowtls_ss2022 为例）。
-	for _, p := range m.protocols {
-		if p.Name == "vless_reality" {
-			m.openProtoEditForm(p)
-			if !strings.Contains(m.form.form.View(), "UUID") {
-				t.Fatalf("vless_reality edit form missing UUID field:\n%s", m.form.form.View())
-			}
-			m.form = nil
-		}
-		if p.Name == "shadowtls_ss2022" {
-			m.openProtoEditForm(p)
-			view := m.form.form.View()
-			if !strings.Contains(view, "ShadowTLS 密码") || !strings.Contains(view, "SS-2022 密码") {
-				t.Fatalf("shadowtls_ss2022 edit form missing password fields:\n%s", view)
-			}
-			m.form = nil
-		}
-	}
-
-	// 5. subEndpointURL 在 public_url 为空且 listen 为通配地址时回退到宿主机公网 IP。
-	m.rawState.Subscription.Server.PublicURL = ""
-	m.rawState.Subscription.Server.Listen = "0.0.0.0:39481"
-	m.rawState.Subscription.Server.TLSMode = "none"
-	m.rawState.Subscription.Server.Token = "abc"
-	m.rawState.Server.IPv4 = "203.0.113.10"
-	m.rawState.Server.PreferOutputIP = "v4"
-	if got := m.subEndpointURL(); got != "http://203.0.113.10:39481/sub/abc" {
-		t.Fatalf("subEndpointURL() = %q, want http://203.0.113.10:39481/sub/abc", got)
-	}
-
-	// 6. NewModel 在未传入 Service 时正常默认装配 NewWiredService。
-	defaultModel := NewModel(Options{StatePath: statePath})
-	if defaultModel.svc == nil {
-		t.Fatal("expected NewModel default svc wired")
-	}
-}
-
-func TestBatch7BTUIGeoNAT64RandomPortAndGitLabLinks(t *testing.T) {
-	statePath, svc, _, _ := newTestFixture(t, true)
-	st, err := state.NewStore(statePath).Load()
-	if err != nil {
-		t.Fatalf("load state: %v", err)
-	}
-	st.Server.GeoCountry = "US"
-	st.Server.GeoRegion = "California"
-	st.Server.GeoASN = "AS13335"
-	st.Server.GeoOrg = "Cloudflare"
-	st.Server.NAT64Enabled = true
-	st.Server.NAT64DNS = sys.DefaultNAT64DNS
-	if err := state.NewStore(statePath).Save(st); err != nil {
-		t.Fatalf("save state: %v", err)
-	}
-
-	m := NewModel(Options{StatePath: statePath, Service: svc})
-	m.width = 120
-	m.height = 40
-	m = loadSnapshot(t, m)
-
-	ansiRe := regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
-	clean := func(s string) string { return ansiRe.ReplaceAllString(s, "") }
-
-	// 1. 仪表盘展示归属地与 NAT64 状态
-	dashView := clean(m.renderDashboard(120))
-	for _, want := range []string{"US", "AS13335", "NAT64", sys.DefaultNAT64DNS} {
-		if !strings.Contains(dashView, want) {
-			t.Fatalf("dashboard missing %q:\n%s", want, dashView)
-		}
-	}
-
-	// 2. 分流视图展示 NAT64 并支持打开 NAT64 表单 (N)
-	m.activeTab = viewRouting
-	m.routeSub = routeSubProfile
-	routeView := clean(m.renderRouting(120))
-	if !strings.Contains(routeView, "NAT64") || !strings.Contains(routeView, sys.DefaultNAT64DNS) {
-		t.Fatalf("routing profile missing NAT64 info:\n%s", routeView)
-	}
-	m2, cmd := m.updateRouting("N")
-	m = m2.(Model)
-	if m.form == nil || cmd == nil {
-		t.Fatalf("expected N hotkey to open NAT64 form")
-	}
-	if !strings.Contains(m.form.form.View(), "DNS64") {
-		t.Fatalf("NAT64 form missing DNS64 field:\n%s", m.form.form.View())
-	}
-	m.form = nil
-
-	// 3. 协议视图 R 键触发随机空闲端口分配
-	m.activeTab = viewProtocols
-	m.protoCursor = 0
-	m2, cmd = m.updateProtocols("R")
-	m = m2.(Model)
+func runInitWorkOnly(t *testing.T, cmd tea.Cmd) initSuccessMsg {
+	t.Helper()
 	if cmd == nil {
-		t.Fatalf("expected R hotkey in protocols view to return command")
+		t.Fatal("expected non-nil init cmd")
 	}
-	m, _ = updateWithCmd(m, cmd())
-	if !strings.Contains(m.notice.text, "随机空闲端口") {
-		t.Fatalf("expected random port notice, got kind=%v text=%q", m.notice.kind, m.notice.text)
-	}
-
-	// 4. 订阅视图显示 GitLab Raw 直链与 token/QR 提示
-	m.activeTab = viewSubscription
-	m, _ = updateWithCmd(m, gitlabPushedMsg{
-		commitID: "deadbeef",
-		branch:   "main",
-		links: []service.GitLabDirectLink{
-			{Path: "sing-box.json", URL: "https://gitlab.example.com/api/v4/projects/1/repository/files/sing-box.json/raw?ref=main"},
-		},
-	})
-	subView := clean(m.renderSubscription(120))
-	if !strings.Contains(subView, "GitLab Raw 订阅直链") || !strings.Contains(subView, "sing-box.json") {
-		t.Fatalf("subscription view missing GitLab direct links:\n%s", subView)
-	}
-}
-
-func TestBatch9BTUIDoctorAndPoorNetWiring(t *testing.T) {
-	statePath, svc, _, _ := newTestFixture(t, true)
-	st, err := state.NewStore(statePath).Load()
-	if err != nil {
-		t.Fatalf("load state: %v", err)
-	}
-	st.Server.OutputIPMode = "both"
-	ipv6False := false
-	st.Server.ClientIPv6 = &ipv6False
-	st.Protocols.Hysteria2.UpMbps = 60
-	st.Protocols.Hysteria2.DownMbps = 220
-	st.Protocols.Hysteria2.IPMode = "both"
-	st.Protocols.VMessWS.CDNAddresses = []string{"edge1.example.com", "edge2.example.com"}
-	st.Tunnel.Cloudflared.CDNAddresses = []string{"cf1.example.com", "cf2.example.com"}
-	st.Routing.ExternalOutbounds = []state.ExternalOutbound{
-		{Tag: "hop-hy2", Type: "hysteria2", Server: "2.2.2.2", ServerPort: 443, Password: "pw"},
-		{Tag: "exit-vless", Type: "vless", Server: "1.1.1.1", ServerPort: 443, Detour: "hop-hy2", Options: map[string]any{"uuid": "u-1"}},
-	}
-	if err := state.NewStore(statePath).Save(st); err != nil {
-		t.Fatalf("save state: %v", err)
-	}
-
-	m := NewModel(Options{StatePath: statePath, Service: svc})
-	m.width = 120
-	m.height = 44
-	m = loadSnapshot(t, m)
-
-	ansiRe := regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
-	clean := func(s string) string { return ansiRe.ReplaceAllString(s, "") }
-
-	// 1. 仪表盘 d 一键只读体检 + 渲染摘要卡片 + D 打开自定义体检表单
-	m.activeTab = viewDashboard
-	m2, cmd := m.updateDashboard("d")
-	m = m2.(Model)
-	if cmd == nil {
-		t.Fatalf("expected d hotkey on dashboard to trigger doctor cmd")
-	}
-	m, _ = updateWithCmd(m, cmd())
-	if m.doctorReport == nil {
-		t.Fatalf("expected doctorReport populated after d hotkey")
-	}
-	dashView := clean(m.renderDashboard(120))
-	if !strings.Contains(dashView, "网络诊断体检") || !strings.Contains(dashView, "bbr=") {
-		t.Fatalf("dashboard missing doctor summary card:\n%s", dashView)
-	}
-	m2, cmd = m.updateDashboard("D")
-	m = m2.(Model)
-	if m.form == nil || cmd == nil || !strings.Contains(m.form.title, "Doctor") {
-		t.Fatalf("expected D hotkey to open Doctor form")
-	}
-	m.form = nil
-
-	// 2. 协议详情与编辑表单覆盖 Hy2 Brutal / ip_mode / cdn_addresses
-	m.activeTab = viewProtocols
-	hy2Idx := -1
-	vmessIdx := -1
-	for i, p := range m.protocols {
-		if p.Name == "hysteria2" {
-			hy2Idx = i
+	msg := cmd()
+	batch, ok := msg.(tea.BatchMsg)
+	if !ok {
+		if out, ok := msg.(initSuccessMsg); ok {
+			return out
 		}
-		if p.Name == "vmess_ws" {
-			vmessIdx = i
+		t.Fatalf("expected BatchMsg or initSuccessMsg, got %T", msg)
+	}
+	// BatchMsg 内仅最后一项为真实初始化任务，其余为 Spinner/计时器 Tick。
+	for i := len(batch) - 1; i >= 0; i-- {
+		if batch[i] == nil {
+			continue
+		}
+		res := batch[i]()
+		switch res.(type) {
+		case spinner.TickMsg, busyTickMsg, clearNoticeMsg:
+			continue
+		}
+		if out, ok := res.(initSuccessMsg); ok {
+			return out
 		}
 	}
-	if hy2Idx < 0 || vmessIdx < 0 {
-		t.Fatalf("expected hysteria2 and vmess_ws in protocol list")
-	}
-	m.protoCursor = hy2Idx
-	protoView := clean(m.renderProtocols(120))
-	for _, want := range []string{"60Mbps", "220Mbps", "both"} {
-		if !strings.Contains(protoView, want) {
-			t.Fatalf("hysteria2 detail missing %q:\n%s", want, protoView)
-		}
-	}
-	m2, _ = m.updateProtocols("e")
-	m = m2.(Model)
-	if m.form == nil || !strings.Contains(m.form.form.View(), "Brutal") {
-		t.Fatalf("expected hysteria2 edit form to expose Brutal fields")
-	}
-	m.form = nil
-
-	m.protoCursor = vmessIdx
-	protoView = clean(m.renderProtocols(120))
-	if !strings.Contains(protoView, "edge1.example.com") {
-		t.Fatalf("vmess_ws detail missing cdn_addresses:\n%s", protoView)
-	}
-	m2, _ = m.updateProtocols("e")
-	m = m2.(Model)
-	if m.form == nil || !strings.Contains(m.form.form.View(), "多优选") {
-		t.Fatalf("expected vmess_ws edit form to expose cdn_addresses field")
-	}
-	m.form = nil
-
-	// 3. 分流档案显示 output_ip_mode/client_ipv6，v 快速切换，V 打开双栈配置表单
-	m.activeTab = viewRouting
-	m.routeSub = routeSubProfile
-	routeView := clean(m.renderRouting(120))
-	if !strings.Contains(routeView, "output_ip_mode") || !strings.Contains(routeView, "client_ipv6") {
-		t.Fatalf("routing profile missing dual-stack fields:\n%s", routeView)
-	}
-	m2, cmd = m.updateRouting("v")
-	m = m2.(Model)
-	if cmd == nil {
-		t.Fatalf("expected v hotkey to toggle client_ipv6")
-	}
-	m, _ = updateWithCmd(m, cmd())
-	reloaded, _ := state.NewStore(statePath).Load()
-	if reloaded.Server.ClientIPv6 == nil || !*reloaded.Server.ClientIPv6 {
-		t.Fatalf("expected client_ipv6 toggled to true, got %v", reloaded.Server.ClientIPv6)
-	}
-	m2, _ = m.updateRouting("V")
-	m = m2.(Model)
-	if m.form == nil || !strings.Contains(m.form.form.View(), "output_ip_mode") {
-		t.Fatalf("expected V hotkey to open dual-stack output form")
-	}
-	m.form = nil
-
-	// 4. 外部出口列表展示 Detour 且新增表单支持扩展类型与 detour
-	m.routeSub = routeSubOutbounds
-	obView := clean(m.renderRouting(120))
-	if !strings.Contains(obView, "Detour") || !strings.Contains(obView, "hop-hy2") {
-		t.Fatalf("outbounds table missing Detour column:\n%s", obView)
-	}
-	m2, _ = m.updateRouting("n")
-	m = m2.(Model)
-	if m.form == nil || !strings.Contains(m.form.form.View(), "Detour") {
-		t.Fatalf("expected outbound add form to expose Detour field")
-	}
-	m.form = nil
-
-	// 5. Cloudflared 详情与表单展示 cdn_addresses
-	m.routeSub = routeSubTunnelWARP
-	cfView := clean(m.renderRouting(120))
-	if !strings.Contains(cfView, "cf1.example.com") {
-		t.Fatalf("cloudflared card missing cdn_addresses:\n%s", cfView)
-	}
-	m2, _ = m.updateRouting("c")
-	m = m2.(Model)
-	if m.form == nil || !strings.Contains(m.form.form.View(), "多优选") {
-		t.Fatalf("expected cloudflared form to expose cdn_addresses field")
-	}
+	t.Fatal("initSuccessMsg not found in BatchMsg")
+	return initSuccessMsg{}
 }

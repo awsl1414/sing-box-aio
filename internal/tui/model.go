@@ -128,8 +128,9 @@ type Model struct {
 	doctorReport  *sys.DoctorReport
 
 	// 各视图光标与子页状态。
-	protoCursor int
-	certCursor  int
+	welcomeCursor int
+	protoCursor   int
+	certCursor    int
 
 	routeSub    routeSubTab
 	routeCursor int
@@ -522,6 +523,11 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.initSuccess = nil
 			m.activeTab = viewDashboard
 			return m, nil
+		case "s":
+			m.initSuccess = nil
+			m.activeTab = viewSubscription
+			m.refreshSubPreview()
+			return m, nil
 		}
 		return m, nil
 	}
@@ -686,12 +692,12 @@ func (m Model) renderHeader(w int) string {
 	ver := formatVersionLabel(m.buildInfo.Version)
 	brand := m.theme.title.Render("sing-box-aio") + " " + m.theme.muted.Render(ver)
 
-	stateTag := m.theme.statusBadge("stop", "INIT?")
+	stateTag := m.theme.statusBadge("stop", "未初始化")
 	if m.loaded && !m.uninitialized && m.status != nil {
 		if m.status.SingBoxService.Active {
-			stateTag = m.theme.statusBadge("run", "RUNNING")
+			stateTag = m.theme.statusBadge("run", "运行中")
 		} else {
-			stateTag = m.theme.statusBadge("stop", "STOPPED")
+			stateTag = m.theme.statusBadge("stop", "已停止")
 		}
 	}
 
@@ -758,9 +764,11 @@ func (m Model) renderFooter(w int) string {
 		text = m.formFooterHint()
 	case m.initSuccess != nil:
 		text = m.theme.hint("Enter/Esc", "进入管理面板") + " · " +
+			m.theme.hint("s", "全部订阅格式") + " · " +
 			m.theme.hint("F1/?", "帮助")
 	case m.uninitialized:
-		text = m.theme.hint("Enter/i", "开始初始化") + " · " +
+		text = m.theme.hint("↑/↓", "选择") + " · " +
+			m.theme.hint("Enter", "开始部署") + " · " +
 			m.theme.hint("d", "只读体检") + " · " +
 			m.theme.hint("F1/?", "帮助") + " · " +
 			m.theme.hint("q", "退出")
@@ -782,17 +790,17 @@ func (m Model) renderFooter(w int) string {
 func (m Model) contextHints() string {
 	switch m.activeTab {
 	case viewDashboard:
-		return m.theme.hint("a", "快捷") + " " + m.theme.hint("s", "重载") + " " + m.theme.hint("d", "体检") + " " + m.theme.hint("r", "刷新")
+		return m.theme.hint("Enter", "订阅/二维码") + " " + m.theme.hint("a", "快捷操作") + " " + m.theme.hint("r", "刷新")
 	case viewProtocols:
-		return m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("Enter", "启停") + " " + m.theme.hint("e", "编辑") + " " + m.theme.hint("R", "随机端口")
+		return m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("Enter", "启停") + " " + m.theme.hint("e", "编辑") + " " + m.theme.hint("a", "更多")
 	case viewCerts:
-		return m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("g", "自签") + " " + m.theme.hint("i/I", "导入") + " " + m.theme.hint("s", "同步")
+		return m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("a", "证书操作") + " " + m.theme.hint("Del", "删除")
 	case viewRouting:
-		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("p", "预设") + " " + m.theme.hint("a", "去广告") + " " + m.theme.hint("s", "同步")
+		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("a", "更多操作")
 	case viewSubscription:
-		return m.theme.hint("f", "格式") + " " + m.theme.hint("↑/↓", "滚动") + " " + m.theme.hint("e", "启停") + " " + m.theme.hint("t", "轮换令牌")
+		return m.theme.hint("←/→", "切格式") + " " + m.theme.hint("↑/↓", "滚动") + " " + m.theme.hint("a", "订阅与推送")
 	case viewCore:
-		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("s/x/R", "启/停/重") + " " + m.theme.hint("L", "日志") + " " + m.theme.hint("u", "升级")
+		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "滚动") + " " + m.theme.hint("a", "内核与维护")
 	default:
 		return ""
 	}
@@ -827,29 +835,7 @@ func (m Model) renderBusyOverlay(w int) string {
 }
 
 func (m Model) renderInitSuccessCard(w int) string {
-	res := m.initSuccess
-	lines := []string{
-		m.theme.okText.Render("✓ 部署成功 · 立即连接"),
-		"",
-	}
-	if res.Result != nil && len(res.Result.EnabledProtocols) > 0 {
-		lines = append(lines, m.theme.kv("已开启协议", strings.Join(res.Result.EnabledProtocols, " · ")))
-	}
-	if strings.TrimSpace(res.SubURL) != "" {
-		lines = append(lines, m.theme.kv("通用订阅链接", truncateVisual(res.SubURL, max(w-24, 24))))
-	}
-	if strings.TrimSpace(res.QRCode) != "" {
-		lines = append(lines, "", res.QRCode)
-	}
-	if res.Result != nil && len(res.Result.Warnings) > 0 {
-		lines = append(lines, "", m.theme.warnText.Render("注意事项:"))
-		for _, warn := range res.Result.Warnings {
-			lines = append(lines, m.theme.warnText.Render("• "+warn))
-		}
-	}
-	lines = append(lines, "", m.theme.muted.Render("按 Enter 或 Esc 进入主管理面板（仪表盘）"))
-	box := m.theme.modal.Width(min(max(w-6, 52), 96)).Render(strings.Join(lines, "\n"))
-	return lipgloss.Place(w, max(m.height-8, 12), lipgloss.Center, lipgloss.Center, box)
+	return m.renderDashboardInitSuccess(w)
 }
 
 func (m *Model) syncViewports() {
