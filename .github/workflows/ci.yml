@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Node dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Sync generated Agent directories
+        run: make sync
+
+      - name: Run make verify
+        run: make verify
+
+      - name: Run Go tests with race detector
+        run: go test -race ./...
+
+      - name: Verify POSIX installer script
+        run: sh -n scripts/install.sh && sh scripts/install_test.sh
+
+      - name: Cross-compile linux/amd64 and linux/arm64 binaries
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o bin/sing-box-aio-linux-amd64 ./cmd/sing-box-aio
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/sing-box-aio-linux-arm64 ./cmd/sing-box-aio
+          ls -lh bin/sing-box-aio-linux-amd64 bin/sing-box-aio-linux-arm64

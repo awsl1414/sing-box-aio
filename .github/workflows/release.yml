@@ -1,0 +1,131 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag starting with v (defaults to current ref name)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Node dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Sync generated Agent directories
+        run: make sync
+
+      - name: Run make verify
+        run: make verify
+
+      - name: Run Go tests with race detector
+        run: go test -race ./...
+
+      - name: Verify POSIX installer script
+        run: sh -n scripts/install.sh && sh scripts/install_test.sh
+
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build static binaries and checksums
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          fi
+          case "${TAG}" in
+            v*) ;;
+            *)
+              echo "ERROR: release tag must start with 'v' (got: ${TAG})" >&2
+              exit 1
+              ;;
+          esac
+
+          COMMIT="$(git rev-parse --short=12 HEAD)"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X main.version=${TAG} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}"
+
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" -o dist/sing-box-aio-linux-amd64 ./cmd/sing-box-aio
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "${LDFLAGS}" -o dist/sing-box-aio-linux-arm64 ./cmd/sing-box-aio
+
+          (
+            cd dist
+            sha256sum sing-box-aio-linux-amd64 > sing-box-aio-linux-amd64.sha256
+            sha256sum sing-box-aio-linux-arm64 > sing-box-aio-linux-arm64.sha256
+            sha256sum sing-box-aio-linux-amd64 sing-box-aio-linux-arm64 > SHA256SUMS
+            sha256sum -c sing-box-aio-linux-amd64.sha256
+            sha256sum -c sing-box-aio-linux-arm64.sha256
+            sha256sum -c SHA256SUMS
+          )
+
+          echo "RELEASE_TAG=${TAG}" >> "${GITHUB_ENV}"
+          ls -lh dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/${RELEASE_TAG}" >/dev/null; then
+            gh release create "${RELEASE_TAG}" \
+              dist/sing-box-aio-linux-amd64 \
+              dist/sing-box-aio-linux-amd64.sha256 \
+              dist/sing-box-aio-linux-arm64 \
+              dist/sing-box-aio-linux-arm64.sha256 \
+              dist/SHA256SUMS \
+              --title "${RELEASE_TAG}" \
+              --generate-notes
+          else
+            gh release create "${RELEASE_TAG}" \
+              dist/sing-box-aio-linux-amd64 \
+              dist/sing-box-aio-linux-amd64.sha256 \
+              dist/sing-box-aio-linux-arm64 \
+              dist/sing-box-aio-linux-arm64.sha256 \
+              dist/SHA256SUMS \
+              --target "${GITHUB_SHA}" \
+              --title "${RELEASE_TAG}" \
+              --generate-notes
+          fi

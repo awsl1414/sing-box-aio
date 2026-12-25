@@ -228,6 +228,34 @@ func TestGitLabPushFilesScenarios(t *testing.T) {
 		if len(res.SkippedFiles) != 1 || res.SkippedFiles[0] != "links.txt" {
 			t.Errorf("SkippedFiles = %v, want [links.txt]", res.SkippedFiles)
 		}
+		wantLinks := []GitLabFileLink{
+			{Path: "singbox.json", RawURL: srv.URL + "/gitlab/api/v4/projects/my-group%2Fmy-subs/repository/files/singbox.json/raw?ref=vps-01"},
+			{Path: "mihomo.yaml", RawURL: srv.URL + "/gitlab/api/v4/projects/my-group%2Fmy-subs/repository/files/mihomo.yaml/raw?ref=vps-01"},
+			{Path: "links.txt", RawURL: srv.URL + "/gitlab/api/v4/projects/my-group%2Fmy-subs/repository/files/links.txt/raw?ref=vps-01"},
+			{Path: "sub/base64.txt", RawURL: srv.URL + "/gitlab/api/v4/projects/my-group%2Fmy-subs/repository/files/sub%2Fbase64.txt/raw?ref=vps-01"},
+		}
+		if len(res.FileLinks) != len(wantLinks) {
+			t.Fatalf("len(FileLinks) = %d, want %d: %+v", len(res.FileLinks), len(wantLinks), res.FileLinks)
+		}
+		for i, want := range wantLinks {
+			got := res.FileLinks[i]
+			if got != want {
+				t.Errorf("FileLinks[%d] = %+v, want %+v", i, got, want)
+			}
+			if strings.Contains(got.RawURL, token) || strings.Contains(got.RawURL, "private_token") {
+				t.Errorf("FileLinks[%d].RawURL leaked token: %q", i, got.RawURL)
+			}
+			if got.AuthRawURL != "" {
+				t.Errorf("FileLinks[%d].AuthRawURL = %q, want empty", i, got.AuthRawURL)
+			}
+		}
+		rawJSON, err := json.Marshal(res.FileLinks)
+		if err != nil {
+			t.Fatalf("marshal FileLinks: %v", err)
+		}
+		if strings.Contains(string(rawJSON), "auth_raw_url") || strings.Contains(string(rawJSON), token) {
+			t.Errorf("marshaled FileLinks leaked auth_raw_url or token: %s", string(rawJSON))
+		}
 		foundEncodedProject := false
 		for _, p := range gotRawPaths {
 			if strings.Contains(p, "/projects/my-group%2Fmy-subs/") {
@@ -275,6 +303,13 @@ func TestGitLabPushFilesScenarios(t *testing.T) {
 		}
 		if !res.Skipped || len(res.SkippedFiles) != 1 {
 			t.Fatalf("unexpected result: %+v", res)
+		}
+		wantRawURL := srv.URL + "/api/v4/projects/42/repository/files/links.txt/raw?ref=main"
+		if len(res.FileLinks) != 1 || res.FileLinks[0].Path != "links.txt" || res.FileLinks[0].RawURL != wantRawURL || res.FileLinks[0].AuthRawURL != "" {
+			t.Fatalf("unexpected FileLinks on skipped push: %+v", res.FileLinks)
+		}
+		if strings.Contains(res.FileLinks[0].RawURL, token) || strings.Contains(res.FileLinks[0].RawURL, "private_token") {
+			t.Errorf("skipped FileLinks RawURL leaked token: %q", res.FileLinks[0].RawURL)
 		}
 	})
 
@@ -440,6 +475,152 @@ func TestGitLabPushFilesScenarios(t *testing.T) {
 			t.Errorf("expected context.DeadlineExceeded sentinel, got %v", err)
 		}
 	})
+}
+
+func TestBuildGitLabRawURL(t *testing.T) {
+	const specialToken = "glpat-a+b/c=d&e"
+
+	tests := []struct {
+		name      string
+		cfg       state.GitLabConfig
+		filePath  string
+		withToken bool
+		wantURL   string
+		wantErr   bool
+	}{
+		{
+			name: "numeric project id default base url and branch without token",
+			cfg: state.GitLabConfig{
+				ProjectID: "12345",
+				Token:     specialToken,
+			},
+			filePath:  "singbox.json",
+			withToken: false,
+			wantURL:   "https://gitlab.com/api/v4/projects/12345/repository/files/singbox.json/raw?ref=main",
+		},
+		{
+			name: "nested group subgroup repo and subdirectory file without token",
+			cfg: state.GitLabConfig{
+				BaseURL:   "https://git.example.com/gitlab///",
+				ProjectID: "org/sub-group/proxy-subs",
+				Branch:    "vps/01 main",
+				Token:     specialToken,
+			},
+			filePath:  "nodes/tokyo/mihomo.yaml",
+			withToken: false,
+			wantURL:   "https://git.example.com/gitlab/api/v4/projects/org%2Fsub-group%2Fproxy-subs/repository/files/nodes%2Ftokyo%2Fmihomo.yaml/raw?ref=vps%2F01+main",
+		},
+		{
+			name: "withToken false allows empty token",
+			cfg: state.GitLabConfig{
+				ProjectID: "team/repo",
+			},
+			filePath:  "links.txt",
+			withToken: false,
+			wantURL:   "https://gitlab.com/api/v4/projects/team%2Frepo/repository/files/links.txt/raw?ref=main",
+		},
+		{
+			name: "withToken true appends url-escaped private_token",
+			cfg: state.GitLabConfig{
+				BaseURL:   "https://git.example.com",
+				ProjectID: "org/sub/repo",
+				Branch:    "sub/prod",
+				Token:     specialToken,
+			},
+			filePath:  "dir/base64.txt",
+			withToken: true,
+			wantURL:   "https://git.example.com/api/v4/projects/org%2Fsub%2Frepo/repository/files/dir%2Fbase64.txt/raw?ref=sub%2Fprod&private_token=" + url.QueryEscape(specialToken),
+		},
+		{
+			name: "withToken true with empty token fails validation",
+			cfg: state.GitLabConfig{
+				ProjectID: "42",
+			},
+			filePath:  "singbox.json",
+			withToken: true,
+			wantErr:   true,
+		},
+		{
+			name: "withToken true with whitespace token fails validation",
+			cfg: state.GitLabConfig{
+				ProjectID: "42",
+				Token:     "glpat bad token",
+			},
+			filePath:  "singbox.json",
+			withToken: true,
+			wantErr:   true,
+		},
+		{
+			name: "missing project id fails validation",
+			cfg: state.GitLabConfig{
+				Token: specialToken,
+			},
+			filePath:  "singbox.json",
+			withToken: false,
+			wantErr:   true,
+		},
+		{
+			name: "invalid base url scheme fails validation",
+			cfg: state.GitLabConfig{
+				BaseURL:   "ftp://git.example.com",
+				ProjectID: "42",
+			},
+			filePath:  "singbox.json",
+			withToken: false,
+			wantErr:   true,
+		},
+		{
+			name: "path traversal rejected",
+			cfg: state.GitLabConfig{
+				ProjectID: "42",
+				Token:     specialToken,
+			},
+			filePath:  "sub/../secret.txt",
+			withToken: false,
+			wantErr:   true,
+		},
+		{
+			name: "leading slash rejected",
+			cfg: state.GitLabConfig{
+				ProjectID: "42",
+			},
+			filePath:  "/singbox.json",
+			withToken: false,
+			wantErr:   true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := BuildGitLabRawURL(tc.cfg, tc.filePath, tc.withToken)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got URL %q", got)
+				}
+				if app.ExitCodeOf(err) != app.ExitValidation {
+					t.Fatalf("exit code = %d, want %d (%v)", app.ExitCodeOf(err), app.ExitValidation, err)
+				}
+				assertNoSecretLeak(t, err, tc.cfg.Token)
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.wantURL {
+				t.Errorf("BuildGitLabRawURL() = %q, want %q", got, tc.wantURL)
+			}
+			if !tc.withToken {
+				if strings.Contains(got, "private_token") {
+					t.Errorf("withToken=false URL must not contain private_token: %q", got)
+				}
+				if tc.cfg.Token != "" {
+					if strings.Contains(got, tc.cfg.Token) || strings.Contains(got, url.QueryEscape(tc.cfg.Token)) || strings.Contains(got, url.PathEscape(tc.cfg.Token)) {
+						t.Errorf("withToken=false URL leaked token: %q", got)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestNewTelegramClientValidation(t *testing.T) {
