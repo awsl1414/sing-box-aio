@@ -1,0 +1,50 @@
+# sing-box-aio 里程碑与演进路线图
+
+> 本文档记录 `sing-box-aio` 的**阶段演进历史与后续规划（When）**。  
+> 产品能力范围见 [FEATURE_TREE.md](./FEATURE_TREE.md)；系统架构与实现机制见 [ARCHITECTURE.md](./ARCHITECTURE.md)；已归档规格正文见 [openspec/specs/](../openspec/specs/) 与 [openspec/changes/archive/](../openspec/changes/archive/)。
+
+---
+
+## 一、基础里程碑（M0–M5，均已完成）
+
+全部基础里程碑均已按 OpenSpec 闭环（提案 → 增量规格 → 设计 → 实现与测试 → `make verify` → 归档）交付：
+
+| 阶段 | 状态 | 核心交付 | 对应归档规格 |
+| --- | --- | --- | --- |
+| **M0** | 已完成 | Go 工程脚手架、`state.json` 单一事实模型、原子读写与校验、基础 Cobra CLI 与 `--json` 框架 | `init-go-scaffold-and-state` |
+| **M1** | 已完成 | `sing-box 1.14+` 内核管理、原子应用与回滚流水线、`custom_override`、主力 3 协议与 `systemd`/OpenRC + 最小权限防火墙基础 | `core-runtime-and-default-protocols`、`sys-service-and-firewall` |
+| **M2** | 已完成 | 统一证书管理中心（自签 / 原生 Provider / Local / HTTP / WebDAV / S3 SigV4 / 定时同步 / 预警）、UDP 多端口跳跃与防火墙联动 | `cert-management-center`、`app-orchestration-and-apply` |
+| **M3** | 已完成 | 独立 `sub-server` 订阅服务（UA 协商、`/rules/` 自托管）、Sing-box `.srs` 与 Mihomo `.mrs` 客户端渲染、URI/QR 与规则集中心 | `subscription-server-and-clients`、`routing-and-ruleset-center` |
+| **M4** | 已完成 | 全量 CLI 命令树、扩展 5 协议、原生 `cloudflared`、纯 Go GitLab API v4 与 Telegram Bot 推送 | `full-cli-command-tree`、`notify-gitlab-and-telegram` |
+| **M5** | 已完成 | Bubble Tea v2 一等 TUI、POSIX `scripts/install.sh` 安装引导、端到端接线修复、GitLab Raw 直链、跨架构 Actions CI 与 RC Release 流水线 | `bubbletea-v2-tui`、`release-installer`、`fix-e2e-and-review-findings`、`fix-service-cli-tui-wiring`、`gitlab-direct-links-and-release-ci`、`harden-actions-ci-and-rc-release` |
+
+---
+
+## 二、体验与实测深化阶段
+
+在 M0–M5 基础闭环之上，项目围绕真实跨境链路体验与交互易用性完成了多轮深化迭代：
+
+| 主题 | 状态 | 关键成果 | 对应归档规格 |
+| --- | --- | --- | --- |
+| **网络探测、NAT64 与端口接线** | 已完成 | 公网归属地探测、纯 IPv6 NAT64 / DNS64 兼容、外接 WireGuard 顶层 Endpoint、端口查重随机分配全量接线 | `complete-geo-nat64-and-wg-endpoints`、`port-allocation-and-feature-wiring` |
+| **劣质网络实测优化与体检** | 已完成 | 只读网络体检 `doctor`（双栈 ICMP/TCP P90）、修复 WireGuard 1.14 peer 校验、CDN 多优选地址、双栈节点栈隔离自动测速与可选 Hy2 Brutal | `network-doctor-diagnostics`、`poor-network-optimization-and-wg-fix`、`poor-network-cli-tui-and-doctor` |
+| **CLI 与 TUI 交互重构** | 已完成 | CLI 人类输出与别名统一、浅/深自适应双主题、`F1` 零丢态帮助、6 大视图动作菜单与小白引导、全局按钮左对齐与层级统一 | `cli-ux-unification`、`tui-ux-design-system`、`tui-views-beginner-ux-overhaul`、`tui-button-layout-unification` |
+| **全链路权限与 `sudo` 治理** | 已完成 | `ExitPermission`（`5`）退出码、CLI 声明式权限门禁、安装脚本下载前权限预检、免 root 只读边界与中文 `sudo` 引导 | `privilege-guard-and-sudo-ux` |
+| **全局鼠标与 OSC 52 剪贴板** | 已完成 | 零宽 CSI Hitbox 鼠标点击/双击/滚轮、`F2`/`ctrl+g` 划词模式切换、自研可点弹窗与 OSC 52 一键复制 | `tui-mouse-and-clipboard` |
+| **显式端口冲突决策** | 已完成 | 移除初始化静默端口回退，改为前置冲突检测并交由用户显式选择建议端口、手动指定或取消 | `explicit-init-port-conflict` |
+| **并行验证流水线提速** | 已完成 | 消除 `doctor` 单测外网超时阻塞，新增 `scripts/verify.mjs` 并行化 `make verify` 门禁 | `verify-pipeline-speedup` |
+| **协议就绪边界与连通性修复** | 已完成 | 5 免域名 + 3 需配置协议前置检查与向导引导；修正 kTLS 默认关闭、Hysteria2 默认无混淆与 TUIC 连通性缺陷 | `protocol-readiness-and-compat` |
+| **全终端满屏布局与排版重构** | 已完成 | 统一布局原语与断点体系、宽窄屏自适应分栏与严格高度预算、宽屏左侧竖排二级导航与居中二维码 | `tui-spatial-layout-overhaul`、`tui-full-viewport-adaptive-layout` |
+| **客户端中文 + Emoji 分组** | 已完成 | 统一 Sing-box 与 Mihomo 客户端策略分组中文 + Emoji 命名（如 `🚀 节点选择`、`🤖 AI 服务`、`🎯 全球直连`） | `chinese-client-proxy-groups` |
+| **功能展示 L1/L2/L3 分级** | 进行中 | 按高频核心 / 常用进阶 / 专业调优收敛 TUI 与入口信息层级，保持专业能力不减、常用路径直达 | 并行推进中（待合入归档） |
+
+---
+
+## 三、后续演进方向
+
+保持务实克制，优先围绕真实部署稳定性与用户反馈推进：
+
+1. **正式版 `v0.1.0` 发布**：完成近期交互与文档收敛后，通过 GitHub Actions Release 流水线发布首个正式版本。
+2. **多发行版实机回归矩阵**：在 Debian / Ubuntu / RHEL 系 / Alpine（`amd64` 与 `arm64`）实机上持续回归安装、防火墙隔离、服务热重载与证书同步闭环。
+3. **真实链路反馈驱动调优**：基于跨境实测与 `doctor` 反馈持续优化客户端分流预设、弱网参数引导与故障排障文案。
+4. **按需扩展进阶能力**：如确有需求，再以独立 OpenSpec 提案评估 `Snell`、`Tailscale Exit Node`、`Hysteria2 Realm`、`MASQUE` 等进阶协议或特性。
