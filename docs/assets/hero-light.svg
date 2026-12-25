@@ -63,7 +63,7 @@
     </g>
     <g transform="translate(190, 0)">
       <rect x="0" y="0" width="188" height="34" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
-      <text x="94" y="22" text-anchor="middle" fill="#1E293B">全本地化中文订阅与 QR</text>
+      <text x="94" y="22" text-anchor="middle" fill="#1E293B">全本地化订阅与 QR</text>
     </g>
     <g transform="translate(392, 0)">
       <rect x="0" y="0" width="184" height="34" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
