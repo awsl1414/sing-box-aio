@@ -203,8 +203,8 @@ func TestStatusProtoAndDashboardHumanTermsPreserveJSON(t *testing.T) {
 	// proto list human vs json
 	code, out, errOut = env.exec("proto", "list")
 	mustOK(t, code, out, errOut, "proto list human")
-	if !strings.Contains(out, "已启用") || !strings.Contains(out, "已禁用") || !strings.Contains(out, "STATUS") {
-		t.Fatalf("proto list human output missing Chinese status labels:\n%s", out)
+	if !strings.Contains(out, "已启用") || !strings.Contains(out, "可启用") || !strings.Contains(out, "待配置") || !strings.Contains(out, "STATUS") {
+		t.Fatalf("proto list human output missing Chinese three-state status labels:\n%s", out)
 	}
 	if strings.Contains(out, "\ttrue\t") || strings.Contains(out, "\tfalse\t") {
 		t.Fatalf("proto list human output leaked raw booleans:\n%s", out)

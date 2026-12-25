@@ -112,8 +112,22 @@ func Execute(ctx context.Context, opts *Options, args []string, stdout, stderr i
 			_ = app.WriteJSONError(stdout, outErr)
 		} else {
 			_, _ = fmt.Fprintf(stderr, "error [%s]: %s\n", appErr.Code, appErr.Error())
+			var readinessErr *service.ProtocolReadinessError
 			if app.IsPermissionError(appErr) {
 				_, _ = fmt.Fprintln(stderr, formatPermissionHint(args))
+			} else if errors.As(appErr, &readinessErr) {
+				if len(readinessErr.Report.MissingItems) > 0 {
+					_, _ = fmt.Fprintln(stderr, "缺失/待配置项：")
+					for _, item := range readinessErr.Report.MissingItems {
+						_, _ = fmt.Fprintf(stderr, "  - %s\n", item)
+					}
+				}
+				if strings.TrimSpace(readinessErr.Report.CompatNote) != "" {
+					_, _ = fmt.Fprintf(stderr, "兼容性提示：%s\n", readinessErr.Report.CompatNote)
+				}
+				if strings.TrimSpace(readinessErr.Report.CLIGuide) != "" {
+					_, _ = fmt.Fprintf(stderr, "参考配置命令：%s\n", readinessErr.Report.CLIGuide)
+				}
 			} else if hint := errorHint(appErr.Code, opts.effectiveUID() == 0); hint != "" {
 				_, _ = fmt.Fprintln(stderr, hint)
 			}

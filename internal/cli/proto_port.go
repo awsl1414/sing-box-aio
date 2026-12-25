@@ -39,19 +39,34 @@ func newProtoListCommand(opts *Options) *cobra.Command {
 				tw := newTabWriter(w)
 				_, _ = fmt.Fprintln(tw, "NAME\tDISPLAY\tGROUP\tSTATUS\tPORT\tCERT\tEXTRA")
 				for _, p := range list {
-					extra := ""
+					var extras []string
 					if len(p.HopPorts) > 0 {
-						extra = "hop=" + strings.Join(p.HopPorts, ",")
+						extras = append(extras, "hop="+strings.Join(p.HopPorts, ","))
 					} else if len(p.ExtraPorts) > 0 {
-						extra = fmt.Sprintf("extra=%v", p.ExtraPorts)
+						extras = append(extras, fmt.Sprintf("extra=%v", p.ExtraPorts))
+					}
+					if !p.Enabled && !p.Ready && len(p.MissingItems) > 0 {
+						extras = append(extras, "待配置: "+p.MissingItems[0])
+					} else if p.CompatNote != "" {
+						extras = append(extras, p.CompatNote)
 					}
 					_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
-						p.Name, p.DisplayName, p.Group, boolEnabledLabel(p.Enabled), p.Port, p.CertRef, extra)
+						p.Name, p.DisplayName, p.Group, protoStatusLabel(p), p.Port, p.CertRef, strings.Join(extras, " | "))
 				}
 				return tw.Flush()
 			})
 		},
 	}
+}
+
+func protoStatusLabel(p service.ProtocolSummary) string {
+	if p.Enabled {
+		return "已启用"
+	}
+	if p.Ready {
+		return "可启用"
+	}
+	return "待配置"
 }
 
 func newProtoToggleCommand(opts *Options, enable bool) *cobra.Command {
@@ -130,6 +145,7 @@ func newProtoSetCommand(opts *Options) *cobra.Command {
 		ssMethod          string
 		ssPassword        string
 		echEnabled        bool
+		enableNow         bool
 	)
 
 	cmd := &cobra.Command{
@@ -215,12 +231,17 @@ func newProtoSetCommand(opts *Options) *cobra.Command {
 			if f.Changed("ech-enabled") {
 				req.ECHEnabled = &echEnabled
 			}
+			req.Enable = enableNow
 
 			res, err := opts.service().ProtoSetExtended(cmd.Context(), args[0], req)
 			if err != nil {
 				return err
 			}
-			return writeApplyResult(cmd, opts, fmt.Sprintf("更新协议 %s", args[0]), res)
+			action := fmt.Sprintf("更新协议 %s", args[0])
+			if enableNow {
+				action = fmt.Sprintf("配置并启用协议 %s", args[0])
+			}
+			return writeApplyResult(cmd, opts, action, res)
 		},
 	}
 
@@ -231,7 +252,7 @@ func newProtoSetCommand(opts *Options) *cobra.Command {
 	f.StringVar(&password, "password", "", "密码凭据")
 	f.StringVar(&path, "path", "", "传输路径（vmess_ws / vless_httpupgrade_ech）")
 	f.StringVar(&certRef, "cert-ref", "", "绑定证书引用标签")
-	f.StringVar(&obfsType, "obfs-type", "", "Hysteria2 混淆类型（gecko / salamander / 空）")
+	f.StringVar(&obfsType, "obfs-type", "", "Hysteria2 混淆类型（无混淆留空 / salamander / gecko 仅 sing-box 1.14+）")
 	f.StringVar(&obfsPassword, "obfs-password", "", "Hysteria2 混淆密码")
 	f.IntVar(&obfsMinPacketSize, "obfs-min-packet-size", 0, "Hysteria2 gecko 最小包长")
 	f.IntVar(&obfsMaxPacketSize, "obfs-max-packet-size", 0, "Hysteria2 gecko 最大包长")
@@ -250,6 +271,7 @@ func newProtoSetCommand(opts *Options) *cobra.Command {
 	f.StringVar(&ssMethod, "ss-method", "", "Shadowsocks 2022 加密方法")
 	f.StringVar(&ssPassword, "ss-password", "", "Shadowsocks 2022 密码")
 	f.BoolVar(&echEnabled, "ech-enabled", false, "VLESS-HTTPUpgrade 是否启用 ECH")
+	f.BoolVar(&enableNow, "enable", false, "参数校验通过后一步启用并生效")
 	return cmd
 }
 

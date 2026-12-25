@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 
+	"github.com/awsl1414/sing-box-aio/internal/protocol"
 	"github.com/awsl1414/sing-box-aio/internal/service"
 )
 
@@ -45,10 +46,45 @@ func (m *Model) toggleSelectedProtocol() tea.Cmd {
 			return err
 		})
 	}
+	if !p.Ready {
+		return m.openProtocolReadinessGuide(p)
+	}
 	return m.runAction("正在启用 "+p.DisplayName+"...", "已启用 "+p.DisplayName, true, func(ctx context.Context) error {
 		_, err := m.svc.ProtoEnable(ctx, p.Name)
 		return err
 	})
+}
+
+func (m *Model) openProtocolReadinessGuide(p service.ProtocolSummary) tea.Cmd {
+	domainTags := protocol.DomainCertTags(m.rawState)
+	if p.Name == "naive" && len(domainTags) == 0 {
+		return m.openActionMenu(
+			"启用 NaiveProxy 前需先配置真实域名证书",
+			"NaiveProxy 不支持内置自签证书，且 Clash/Mihomo 不支持该协议",
+			helpProtocols,
+			[]actionItem{
+				{
+					Label: "前往「3 证书中心」配置 ACME 或导入域名证书",
+					Desc:  "添加真实域名证书后即可返回启用",
+					Value: "go_certs",
+				},
+				{
+					Label: "暂不启用",
+					Desc:  "返回协议列表",
+					Value: "cancel",
+				},
+			},
+			func(choice string) tea.Cmd {
+				if choice == "go_certs" {
+					return func() tea.Msg {
+						return switchTabMsg{tab: viewCerts}
+					}
+				}
+				return nil
+			},
+		)
+	}
+	return m.openProtoEditFormWithMode(p, true)
 }
 
 func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
@@ -57,6 +93,13 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 	if p.Enabled {
 		toggleLabel = "禁用该协议"
 		toggleDesc = "停用监听并从订阅节点中移除"
+	} else if !p.Ready {
+		toggleLabel = "配置并启用"
+		if p.Name == "naive" && len(protocol.DomainCertTags(m.rawState)) == 0 {
+			toggleDesc = "需先前往证书中心配置真实域名证书"
+		} else {
+			toggleDesc = "补全前置条件后一步保存并启用"
+		}
 	}
 	items := []actionItem{
 		{Label: toggleLabel, Desc: toggleDesc, Value: "toggle"},
@@ -78,6 +121,11 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 		func(action string) tea.Cmd {
 			switch action {
 			case "toggle":
+				if !p.Enabled && !p.Ready {
+					return func() tea.Msg {
+						return openProtoReadinessGuideMsg{proto: p}
+					}
+				}
 				return m.toggleSelectedProtocol()
 			case "edit":
 				return m.openProtoEditForm(p)
@@ -121,6 +169,44 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 }
 
 func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
+	return m.openProtoEditFormWithMode(p, false)
+}
+
+func (m *Model) certRefSelectOptions(includeSelfSigned bool, current string) []huh.Option[string] {
+	var opts []huh.Option[string]
+	seen := make(map[string]bool)
+	add := func(label, val string) {
+		if seen[val] {
+			return
+		}
+		seen[val] = true
+		opts = append(opts, huh.NewOption(label, val))
+	}
+	if includeSelfSigned {
+		add("self_signed（内置自签，免域名）", "self_signed")
+	}
+	if m.rawState != nil {
+		for _, cp := range m.rawState.Certificates.Providers {
+			if tag := strings.TrimSpace(cp.Tag); tag != "" {
+				add(fmt.Sprintf("%s（Provider: %s）", tag, cp.Type), tag)
+			}
+		}
+		for _, mc := range m.rawState.Certificates.Managed {
+			if tag := strings.TrimSpace(mc.Tag); tag != "" {
+				add(fmt.Sprintf("%s（托管证书）", tag), tag)
+			}
+		}
+	}
+	if cur := strings.TrimSpace(current); cur != "" && !seen[cur] && (includeSelfSigned || cur != "self_signed") {
+		add(cur+"（当前值）", cur)
+	}
+	if len(opts) == 0 {
+		add("（暂无可选证书）", "")
+	}
+	return opts
+}
+
+func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSubmit bool) tea.Cmd {
 	portStr := strconv.Itoa(p.Port)
 	sni := ""
 	certRef := p.CertRef
@@ -224,9 +310,9 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 		)
 		advancedFields = append(advancedFields,
 			huh.NewSelect[string]().Title("流量混淆类型").Options(
-				huh.NewOption("无混淆", ""),
-				huh.NewOption("gecko（推荐）", "gecko"),
-				huh.NewOption("salamander", "salamander"),
+				huh.NewOption("无混淆（全客户端通用，推荐）", ""),
+				huh.NewOption("salamander（跨客户端混淆）", "salamander"),
+				huh.NewOption("gecko（仅 sing-box 1.14+，Clash/Mihomo 不支持）", "gecko"),
 			).Value(&obfsType),
 			huh.NewInput().Title("混淆密码").EchoMode(huh.EchoModePassword).Value(&obfsPass),
 			huh.NewInput().Title("端口跳跃最大间隔（如 60s）").Value(&hopMax),
@@ -253,22 +339,37 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 		)
 		advancedFields = append(advancedFields, ipModeField())
 	case "vmess_ws":
+		if enableOnSubmit && !tlsOn && strings.TrimSpace(cdnHost) == "" {
+			tlsOn = true
+		}
+		if enableOnSubmit && strings.TrimSpace(certRef) == "" {
+			if tags := protocol.DomainCertTags(m.rawState); len(tags) > 0 {
+				certRef = tags[0]
+			} else {
+				certRef = "self_signed"
+			}
+		}
 		basicFields = append(basicFields,
 			huh.NewInput().Title("用户 ID (UUID)").Value(&uuid),
 			huh.NewInput().Title("WebSocket 路径").Value(&path),
 			newConfirmField("启用 TLS 加密", "开启", "关闭", &tlsOn),
-			huh.NewInput().Title("证书引用").Value(&certRef),
+			huh.NewSelect[string]().Title("证书引用（启用 TLS 时必填）").Options(m.certRefSelectOptions(true, certRef)...).Value(&certRef),
+			huh.NewInput().Title("CDN 伪装域名 (Host，直连 TLS 可留空)").Value(&cdnHost),
 		)
 		advancedFields = append(advancedFields,
-			huh.NewInput().Title("CDN 伪装域名 (Host)").Value(&cdnHost),
 			huh.NewInput().Title("CDN 优选地址（单地址）").Value(&cdnAddr),
 			huh.NewInput().Title("CDN 多优选地址（逗号分隔，留空清空）").Value(&cdnAddrs),
 		)
 	case "naive":
+		if strings.TrimSpace(certRef) == "" || strings.TrimSpace(certRef) == "self_signed" {
+			if tags := protocol.DomainCertTags(m.rawState); len(tags) > 0 {
+				certRef = tags[0]
+			}
+		}
 		basicFields = append(basicFields,
 			huh.NewInput().Title("用户名").Value(&username),
 			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&password),
-			huh.NewInput().Title("证书引用").Value(&certRef),
+			huh.NewSelect[string]().Title("真实域名证书（不支持自签）").Options(m.certRefSelectOptions(false, certRef)...).Value(&certRef),
 		)
 		advancedFields = append(advancedFields,
 			newConfirmField("启用 QUIC (HTTP/3)", "开启", "关闭", &quicOn),
@@ -282,14 +383,21 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 		)
 		advancedFields = append(advancedFields, ipModeField())
 	case "vless_httpupgrade_ech":
+		if enableOnSubmit && strings.TrimSpace(certRef) == "" {
+			if tags := protocol.DomainCertTags(m.rawState); len(tags) > 0 {
+				certRef = tags[0]
+			} else {
+				certRef = "self_signed"
+			}
+		}
 		basicFields = append(basicFields,
 			huh.NewInput().Title("用户 ID (UUID)").Value(&uuid),
 			huh.NewInput().Title("HTTPUpgrade 路径").Value(&path),
-			huh.NewInput().Title("证书引用").Value(&certRef),
+			huh.NewSelect[string]().Title("证书引用（必填，不回退自签）").Options(m.certRefSelectOptions(true, certRef)...).Value(&certRef),
+			huh.NewInput().Title("CDN 伪装域名 (Host，可选)").Value(&cdnHost),
 		)
 		advancedFields = append(advancedFields,
-			newConfirmField("启用 ECH 加密客户端问候", "开启", "关闭", &echOn),
-			huh.NewInput().Title("CDN 伪装域名 (Host)").Value(&cdnHost),
+			newConfirmField("启用 ECH 加密客户端问候（完整需 sing-box 1.14+）", "开启", "关闭", &echOn),
 			huh.NewInput().Title("CDN 优选地址（单地址）").Value(&cdnAddr),
 			huh.NewInput().Title("CDN 多优选地址（逗号分隔，留空清空）").Value(&cdnAddrs),
 		)
@@ -308,10 +416,17 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 		}))
 	}
 
+	formTitle := "编辑协议参数 · " + p.DisplayName
+	formHint := "提交后将自动检查配置合法性并同步防火墙端口，失败自动回滚"
+	if enableOnSubmit {
+		formTitle = "配置并启用 · " + p.DisplayName
+		formHint = "补全前置参数后将一步保存、启用并校验重载，失败自动回滚"
+	}
+
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "编辑协议参数 · " + p.DisplayName,
-			hint:   "提交后将自动检查配置合法性并同步防火墙端口，失败自动回滚",
+			title:  formTitle,
+			hint:   formHint,
 			helpID: helpFormProtocol,
 			width:  m.width,
 			isDark: m.hasDarkBg,
@@ -319,6 +434,7 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 				port, _ := strconv.Atoi(strings.TrimSpace(portStr))
 				opts := service.ProtoSetExtendedOptions{
 					ProtoSetOptions: service.ProtoSetOptions{Port: &port},
+					Enable:          enableOnSubmit,
 				}
 				switch p.Name {
 				case "vless_reality":
@@ -376,16 +492,23 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 					opts.CDNAddress = &cdnAddr
 					opts.CDNAddresses = &addrList
 				}
-				return m.runActionMsg("正在更新 "+p.DisplayName+"...", true, func(ctx context.Context) (string, noticeKind, error) {
+				loadingMsg := "正在更新 " + p.DisplayName + "..."
+				okMsg := "已更新 " + p.DisplayName + " 参数"
+				errLabel := "更新 " + p.DisplayName
+				if enableOnSubmit {
+					loadingMsg = "正在配置并启用 " + p.DisplayName + "..."
+					okMsg = "已配置并启用 " + p.DisplayName
+					errLabel = "配置并启用 " + p.DisplayName
+				}
+				return m.runActionMsg(loadingMsg, true, func(ctx context.Context) (string, noticeKind, error) {
 					res, err := m.svc.ProtoSetExtended(ctx, p.Name, opts)
 					if err != nil {
-						return "更新 " + p.DisplayName, noticeErr, err
+						return errLabel, noticeErr, err
 					}
-					summary := "已更新 " + p.DisplayName + " 参数"
 					if res != nil && len(res.Warnings) > 0 {
-						return summary + " · " + strings.Join(res.Warnings, "; "), noticeWarn, nil
+						return okMsg + " · " + strings.Join(res.Warnings, "; "), noticeWarn, nil
 					}
-					return summary, noticeOK, nil
+					return okMsg, noticeOK, nil
 				})
 			},
 		},
@@ -483,7 +606,7 @@ func (m Model) renderProtocols(w int) string {
 		if i == m.protoCursor {
 			prefix = "▸ "
 		}
-		badge := boolBadge(m.theme, p.Enabled, "启用", "禁用")
+		badge := protocolStatusBadge(m.theme, p)
 		hop := "-"
 		if len(p.HopPorts) > 0 {
 			hop = strings.Join(p.HopPorts, ",")
@@ -514,14 +637,14 @@ func (m Model) renderProtocols(w int) string {
 	}
 
 	protoBtns := renderToolbar(
-		m.zones.mark("proto:toggle", m.theme.btnPrimary("启停切换 Space")),
+		m.zones.mark("proto:toggle", m.theme.btnPrimary("启停/配置启用 Space")),
 		m.zones.mark("proto:menu", m.theme.btnSecondary("快捷操作 a")),
 	)
 	lines = append(lines, "", protoBtns, m.theme.muted.Render("提示：单击选中行 · 双击打开操作菜单 · e 编辑参数"))
 
 	sel := m.protocols[safeIndex(m.protoCursor, len(m.protocols))]
 	detailLines := []string{
-		m.theme.kv("当前状态", boolBadge(m.theme, sel.Enabled, "已启用", "已禁用")),
+		m.theme.kv("当前状态", protocolStatusBadge(m.theme, sel)),
 		m.theme.kv("协议分组", displayProtocolGroup(sel.Group)),
 		m.theme.kv("监听端口", strconv.Itoa(sel.Port)),
 		m.theme.kv("传输层", displayTransport(sel.Transport)),
@@ -588,12 +711,42 @@ func (m Model) renderProtocols(w int) string {
 			)
 		}
 	}
-	detailLines = append(detailLines, "", m.theme.muted.Render("按 Space 切换启停 · 按 e 编辑端口与参数 · 按 a 更多操作"))
+	if len(sel.ClientSupport) > 0 {
+		detailLines = append(detailLines, m.theme.kv("客户端兼容", strings.Join(sel.ClientSupport, " / ")))
+	}
+	if strings.TrimSpace(sel.CompatNote) != "" {
+		detailLines = append(detailLines, m.theme.warnText.Render("兼容提示："+sel.CompatNote))
+	}
+	if len(sel.Checks) > 0 {
+		detailLines = append(detailLines, "", m.theme.tableHead.Render("启用条件"))
+		for _, ck := range sel.Checks {
+			if ck.Satisfied {
+				detailLines = append(detailLines, m.theme.okText.Render("✓ ")+ck.Label)
+			} else {
+				line := ck.Label
+				if strings.TrimSpace(ck.Detail) != "" {
+					line += "：" + ck.Detail
+				}
+				detailLines = append(detailLines, m.theme.warnText.Render("✗ ")+line)
+			}
+		}
+	}
+	detailLines = append(detailLines, "", m.theme.muted.Render("按 Space 切换启停或配置启用 · 按 e 编辑参数 · 按 a 更多操作"))
 
 	return renderSplitPanes(m.theme, w, 0, protoLeftRatio,
 		paneSpec{title: "协议与端口列表", body: strings.Join(lines, "\n"), active: true},
 		paneSpec{title: "协议详情 · " + sel.DisplayName, body: strings.Join(detailLines, "\n")},
 	)
+}
+
+func protocolStatusBadge(t uiTheme, p service.ProtocolSummary) string {
+	if p.Enabled {
+		return t.statusBadge("run", "已启用")
+	}
+	if p.Ready {
+		return t.statusBadge("stop", "可启用")
+	}
+	return t.statusBadge("warn", "待配置")
 }
 
 func (m Model) isCDNProtocol(name string) bool {

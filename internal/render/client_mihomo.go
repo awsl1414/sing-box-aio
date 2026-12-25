@@ -159,7 +159,8 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 		}
 	}
 
-	if cfg := st.Protocols.Hysteria2; cfg.Enabled && allowsProto(filter, "hysteria2") {
+	// Mihomo 不支持 gecko 混淆，跳过该节点避免向 Clash Verge 导入必然超时的无效配置；sing-box 订阅仍保留 gecko。
+	if cfg := st.Protocols.Hysteria2; cfg.Enabled && allowsProto(filter, "hysteria2") && cfg.Obfs.Type != "gecko" {
 		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
 		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
 			name := nodeLabel(st, opts, "hysteria2"+target.suffix)
@@ -363,6 +364,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 				"network": "ws",
 				"ws-opts": wsOpts,
 			}
+			// Mihomo 不输出 ECH 配置字段，开启 ECH 时仅按普通 HTTPUpgrade TLS 连接。
 			if sni != "" {
 				p["servername"] = sni
 			}

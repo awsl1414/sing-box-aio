@@ -41,6 +41,7 @@ func makeFullClientTestState(t *testing.T) *state.State {
 		{Tag: "managed-pin", SourceType: "local", Mode: "copy", SHA256: strings.Repeat("cd", 32), PubKeySHA256: testManagedPin},
 	}
 
+	st.Protocols.Hysteria2.Obfs.Type = "gecko"
 	st.Protocols.Hysteria2.Obfs.MinPacketSize = 512
 	st.Protocols.Hysteria2.Obfs.MaxPacketSize = 1200
 	st.Protocols.Hysteria2.HopPorts = []string{"20000:30000"}
@@ -484,18 +485,15 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 			if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
 				t.Fatalf("yaml.Unmarshal mihomo: %v\n%s", err, string(mhRaw))
 			}
-			// 验证 Mihomo 透传 Hysteria-2 gecko 包长参数。
-			var sawHy2Gecko bool
+			// Mihomo 不支持 gecko 混淆，必须跳过不兼容的 Hysteria-2 节点且绝不输出 obfs: gecko。
 			for _, rawProxy := range mh["proxies"].([]any) {
 				pm := rawProxy.(map[string]any)
 				if pm["type"] == "hysteria2" {
-					if pm["obfs-min-packet-size"] == 512 && pm["obfs-max-packet-size"] == 1200 {
-						sawHy2Gecko = true
-					}
+					t.Errorf("mihomo must skip hysteria2 node with gecko obfs, got %+v", pm)
 				}
-			}
-			if !sawHy2Gecko {
-				t.Errorf("mihomo hysteria2 missing gecko obfs-min-packet-size/obfs-max-packet-size")
+				if pm["obfs"] == "gecko" {
+					t.Errorf("mihomo must never emit obfs: gecko, got %+v", pm)
+				}
 			}
 			providers := mh["rule-providers"].(map[string]any)
 			if len(providers) == 0 {
@@ -882,5 +880,81 @@ func TestRenderClientIPv6SwitchAndHy2Brutal(t *testing.T) {
 	}
 	if !sawMihomoBrutal {
 		t.Errorf("expected mihomo hysteria2 up/down Brutal strings")
+	}
+}
+
+func TestRenderClientMihomoDefaultHy2AndGeckoSkip(t *testing.T) {
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Server.IPv4 = "203.0.113.10"
+	st.Server.HostnameTag = "jp01"
+	st.Certificates.SelfSigned.SHA256 = strings.Repeat("ab", 32)
+	st.Certificates.SelfSigned.PubKeySHA256 = testSelfPin
+	st.Certificates.SelfSigned.SNI = "www.bing.com"
+
+	// 1. 默认状态 Hysteria2 无混淆，Mihomo 必须正常包含该节点且无 obfs 字段。
+	mhRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo default: %v", err)
+	}
+	var mh map[string]any
+	if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
+		t.Fatalf("yaml.Unmarshal default mihomo: %v", err)
+	}
+	foundHy2 := false
+	for _, rawProxy := range mh["proxies"].([]any) {
+		pm := rawProxy.(map[string]any)
+		if pm["type"] == "hysteria2" {
+			foundHy2 = true
+			if _, hasObfs := pm["obfs"]; hasObfs {
+				t.Fatalf("default hysteria2 mihomo node must not contain obfs: %+v", pm)
+			}
+		}
+	}
+	if !foundHy2 {
+		t.Fatalf("default hysteria2 node missing from mihomo output")
+	}
+
+	// 2. 显式开启 gecko：sing-box 保留，Mihomo 自动跳过且绝不包含 obfs: gecko。
+	st.Protocols.Hysteria2.Obfs.Type = "gecko"
+	st.Protocols.Hysteria2.Obfs.Password = "gecko-secret"
+	sbRaw, err := RenderClientSingBox(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox gecko: %v", err)
+	}
+	if !strings.Contains(string(sbRaw), `"gecko"`) {
+		t.Fatalf("sing-box client config must preserve gecko obfs")
+	}
+	mhGeckoRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo gecko: %v", err)
+	}
+	if strings.Contains(string(mhGeckoRaw), "gecko") {
+		t.Fatalf("mihomo config must not emit gecko node or obfs:\n%s", string(mhGeckoRaw))
+	}
+
+	// 3. 显式开启 salamander：Mihomo 保留并输出 obfs: salamander。
+	st.Protocols.Hysteria2.Obfs.Type = "salamander"
+	mhSalRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo salamander: %v", err)
+	}
+	if !strings.Contains(string(mhSalRaw), "salamander") {
+		t.Fatalf("mihomo config must keep salamander obfs:\n%s", string(mhSalRaw))
+	}
+
+	// 4. vless_httpupgrade_ech 开启 ECH 时 Mihomo 不应输出非法 ech 字段。
+	st.Protocols.VLESSHTTPUpgradeECH.Enabled = true
+	st.Protocols.VLESSHTTPUpgradeECH.CertRef = "self_signed"
+	st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled = true
+	st.Protocols.VLESSHTTPUpgradeECH.ECHConfig = "sample-ech"
+	mhHURaw, err := RenderClientMihomo(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo hu ech: %v", err)
+	}
+	if strings.Contains(string(mhHURaw), "sample-ech") || strings.Contains(string(mhHURaw), "\n  ech:") {
+		t.Fatalf("mihomo must not emit unsupported ech fields:\n%s", string(mhHURaw))
 	}
 }

@@ -131,15 +131,14 @@ func TestRenderServerConfigPrimaryDefaults(t *testing.T) {
 		t.Fatalf("default primary inbound count = %d, want 3", len(inbounds))
 	}
 
-	// 验证 Hysteria-2 默认 gecko 混淆与 bbr_profile。
+	// 验证 Hysteria-2 默认无混淆与 bbr_profile。
 	foundHy2 := false
 	for _, item := range inbounds {
 		m := item.(map[string]any)
 		if m["type"] == "hysteria2" {
 			foundHy2 = true
-			obfs := m["obfs"].(map[string]any)
-			if obfs["type"] != "gecko" {
-				t.Fatalf("hysteria2 obfs.type = %v, want gecko", obfs["type"])
+			if _, hasObfs := m["obfs"]; hasObfs {
+				t.Fatalf("hysteria2 default inbound must not emit obfs, got %v", m["obfs"])
 			}
 			if m["bbr_profile"] != "standard" {
 				t.Fatalf("hysteria2 bbr_profile = %v, want standard", m["bbr_profile"])
@@ -308,12 +307,27 @@ func TestRenderServerConfigAllFeaturesAndCompliance(t *testing.T) {
 		t.Fatalf("unexpected warp peer allowed_ips: %+v", allowed)
 	}
 
-	// 验证 kTLS 与 ECH key_path。
-	var sawCloudflared, sawECH, sawKTLS bool
+	// 验证 ECH key_path 且 anytls / vless_httpupgrade_ech 绝不输出 kernel_tx/kernel_rx，tuic_v5 auth_timeout 为 10s。
+	var sawCloudflared, sawECH, sawTUIC bool
 	for _, item := range inbounds {
 		m := item.(map[string]any)
 		if m["type"] == "cloudflared" && m["post_quantum"] == true && m["token"] == "cf-tunnel-token" {
 			sawCloudflared = true
+		}
+		if m["tag"] == "anytls-in" {
+			tls := m["tls"].(map[string]any)
+			if _, hasTX := tls["kernel_tx"]; hasTX {
+				t.Fatalf("anytls-in must not emit kernel_tx, got %+v", tls)
+			}
+			if _, hasRX := tls["kernel_rx"]; hasRX {
+				t.Fatalf("anytls-in must not emit kernel_rx, got %+v", tls)
+			}
+		}
+		if m["tag"] == "tuic-v5-in" {
+			sawTUIC = true
+			if m["auth_timeout"] != "10s" {
+				t.Fatalf("tuic-v5-in auth_timeout = %v, want 10s", m["auth_timeout"])
+			}
 		}
 		if m["tag"] == "vless-httpupgrade-ech-in" {
 			tls := m["tls"].(map[string]any)
@@ -321,13 +335,16 @@ func TestRenderServerConfigAllFeaturesAndCompliance(t *testing.T) {
 			if ech["enabled"] == true && ech["key_path"] == "/etc/sing-box-aio/certs/ech.pem" {
 				sawECH = true
 			}
-			if tls["kernel_tx"] == true && tls["kernel_rx"] == true {
-				sawKTLS = true
+			if _, hasTX := tls["kernel_tx"]; hasTX {
+				t.Fatalf("vless-httpupgrade-ech-in must not emit kernel_tx, got %+v", tls)
+			}
+			if _, hasRX := tls["kernel_rx"]; hasRX {
+				t.Fatalf("vless-httpupgrade-ech-in must not emit kernel_rx, got %+v", tls)
 			}
 		}
 	}
-	if !sawCloudflared || !sawECH || !sawKTLS {
-		t.Fatalf("missing expected flags: cloudflared=%t ech=%t ktls=%t", sawCloudflared, sawECH, sawKTLS)
+	if !sawCloudflared || !sawECH || !sawTUIC {
+		t.Fatalf("missing expected flags: cloudflared=%t ech=%t tuic=%t", sawCloudflared, sawECH, sawTUIC)
 	}
 
 	// 验证规则优先级与仅纳入 server/both 规则集（不含 client-only 的 games）。

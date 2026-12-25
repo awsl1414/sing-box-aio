@@ -196,7 +196,7 @@ func (s *Service) SubServerSetTLSWithCertRef(ctx context.Context, mode, certRef,
 	return s.applySubServerChange(ctx, st, action)
 }
 
-// ProtoSetExtendedOptions 覆盖全部 8 协议可调参数（含 uuid/password/username/stls-password/ss-password）。
+// ProtoSetExtendedOptions 覆盖全部 8 协议可调参数（含 uuid/password/username/stls-password/ss-password 与同步启用）。
 type ProtoSetExtendedOptions struct {
 	ProtoSetOptions
 	UUID         *string
@@ -204,6 +204,7 @@ type ProtoSetExtendedOptions struct {
 	Username     *string
 	STLSPassword *string
 	SSPassword   *string
+	Enable       bool
 }
 
 // ProtoSetExtended 修改指定协议任意可调参数（含凭据字段）并原子生效。
@@ -216,11 +217,11 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 	if err := rejectNonApplicablePoorNetOpts(proto, opts.ProtoSetOptions); err != nil {
 		return nil, err
 	}
+	oldPort, wasEnabled, ok := protocolPortAndEnabled(st, proto)
+	if !ok {
+		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
+	}
 	if opts.Port != nil {
-		oldPort, wasEnabled, ok := protocolPortAndEnabled(st, proto)
-		if !ok {
-			return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
-		}
 		if err := s.checkPortConflict(st, proto, *opts.Port, false, wasEnabled && *opts.Port == oldPort); err != nil {
 			return nil, err
 		}
@@ -440,6 +441,21 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 		}
 	default:
 		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
+	}
+	if opts.Enable {
+		if err := checkProtocolReadiness(st, proto); err != nil {
+			return nil, err
+		}
+		if opts.Port == nil {
+			if curPort, _, exists := protocolPortAndEnabled(st, proto); exists {
+				if err := s.checkPortConflict(st, proto, curPort, false, wasEnabled); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if err := setProtocolEnabledState(st, proto, true); err != nil {
+			return nil, err
+		}
 	}
 	applyRes, err := s.Apply(ctx, st)
 	if err != nil {

@@ -99,6 +99,14 @@ type gitlabLinksMsg struct {
 	err       error
 }
 
+type switchTabMsg struct {
+	tab viewTab
+}
+
+type openProtoReadinessGuideMsg struct {
+	proto service.ProtocolSummary
+}
+
 type doctorLoadedMsg struct {
 	report *sys.DoctorReport
 	err    error

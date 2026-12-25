@@ -86,15 +86,18 @@ func defaultHelpSpecs() map[string]helpSpec {
 			ID:       helpProtocols,
 			TabLabel: "协议",
 			Title:    "协议与端口",
-			Summary:  "按需开启或关闭代理协议、编辑监听端口与连接参数，并通过动作菜单管理随机端口、凭据重置与跳跃端口。",
+			Summary:  "列表区分「已启用」「可启用」「待配置」三态。对开箱即用协议可直接启停；对需前置条件的扩展协议（如 NaiveProxy / VMess-WS / VLESS-HTTPUpgrade），启用时会自动拉起配置引导。",
 			Items: []helpItem{
-				{Key: "↑/↓ (k/j)", Desc: "选择协议条目"},
-				{Key: "Enter / Space", Desc: "开启或关闭当前选中的协议"},
+				{Key: "↑/↓ (k/j)", Desc: "选择协议条目（右侧查看启用条件与客户端兼容）"},
+				{Key: "Enter / Space", Desc: "启停已就绪协议，或引导配置并启用「待配置」协议"},
 				{Key: "e", Desc: "编辑当前协议的基础与进阶参数"},
 				{Key: "a", Desc: "打开更多操作（随机端口/重置凭据/跳跃端口）"},
 				{Key: "r", Desc: "刷新协议与端口状态"},
 			},
-			Tips: []string{"端口变更会自动检测本机占用，重置凭据前会弹出安全确认框。"},
+			Tips: []string{
+				"NaiveProxy 强依赖真实域名证书（不支持自签），无域名证书时会自动引导前往「3 证书中心」。",
+				"Hysteria2 默认无混淆（全客户端通用）；gecko 混淆仅 sing-box 1.14+ 支持，Clash/Mihomo 订阅会自动跳过。",
+			},
 		},
 		{
 			ID:       helpCerts,
