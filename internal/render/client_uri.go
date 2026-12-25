@@ -158,7 +158,7 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 			}
 			return "vmess://" + base64.StdEncoding.EncodeToString(raw), nil
 		}
-		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNAddress, ""); len(cdnAddrs) > 0 {
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, ""); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				link, err := makeVMessLink(nodeLabel(st, opts, cdnNodeSuffix("vmess-ws", i, len(cdnAddrs))), addr)
 				if err != nil {
@@ -254,7 +254,7 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 			}
 			return u.String()
 		}
-		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNAddress, ""); len(cdnAddrs) > 0 {
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, ""); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				links = append(links, makeHULink(nodeLabel(st, opts, cdnNodeSuffix("vless-hu-ech", i, len(cdnAddrs))), addr))
 			}

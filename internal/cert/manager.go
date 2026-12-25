@@ -21,11 +21,9 @@ var validTagPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 
 // Manager 统一编排自签证书、原生 provider 与托管证书的解析、校验、导入、增量同步与绑定保护。
 type Manager struct {
-	ManagedDir    string
-	AllowInsecure bool
-	HTTPClient    *http.Client
-	S3PathStyle   bool
-	Now           func() time.Time
+	ManagedDir string
+	HTTPClient *http.Client
+	Now        func() time.Time
 }
 
 func NewManager() *Manager {
@@ -54,10 +52,8 @@ func (m *Manager) fetchOptions() FetchOptions {
 		return FetchOptions{}
 	}
 	return FetchOptions{
-		HTTPClient:    m.HTTPClient,
-		AllowInsecure: m.AllowInsecure,
-		S3PathStyle:   m.S3PathStyle,
-		Now:           m.now,
+		HTTPClient: m.HTTPClient,
+		Now:        m.now,
 	}
 }
 
@@ -350,7 +346,7 @@ func (m *Manager) ImportLocal(st *state.State, opts ImportLocalOptions) (*CertIn
 		return nil, err
 	}
 
-	domain, err := resolveManagedDomain(certPEM, info.DNSNames, opts.Domain)
+	domain, err := resolveManagedDomain(certPEM, info.DNSNames, info.IsSelfSigned, opts.Domain)
 	if err != nil {
 		return nil, err
 	}
@@ -443,7 +439,7 @@ func (m *Manager) ImportRemote(ctx context.Context, st *state.State, opts Import
 		return nil, err
 	}
 
-	domain, err := resolveManagedDomain(fetchRes.CertPEM, info.DNSNames, opts.Domain)
+	domain, err := resolveManagedDomain(fetchRes.CertPEM, info.DNSNames, info.IsSelfSigned, opts.Domain)
 	if err != nil {
 		return nil, err
 	}
@@ -539,10 +535,10 @@ func (m *Manager) SyncOne(ctx context.Context, st *state.State, tag string, opts
 		if fetchRes.ETag != "" {
 			entry.ETag = fetchRes.ETag
 		}
-		if entry.PubKeySHA256 == "" {
-			entry.PubKeySHA256 = info.PubKeySHA256
-		}
 		entry.CAIssued = !info.IsSelfSigned
+		entry.SHA256 = info.CertSHA256
+		entry.PubKeySHA256 = info.PubKeySHA256
+		entry.NotAfter = info.NotAfter.UTC().Format(time.RFC3339)
 		entry.LastSyncAt = now.Format(time.RFC3339)
 		entry.LastError = ""
 		res.Skipped = true
@@ -572,9 +568,6 @@ func (m *Manager) SyncOne(ctx context.Context, st *state.State, tag string, opts
 	if entry.SourceType == "local" && entry.Mode == "reference" {
 		// reference 模式由外部续期工具维护磁盘文件，同步仅校验并更新状态元数据。
 		entry.CAIssued = !info.IsSelfSigned
-		if strings.TrimSpace(entry.Domain) == "" {
-			entry.Domain = FirstNonWildcardDNSName(info.DNSNames)
-		}
 		entry.SHA256 = info.CertSHA256
 		entry.PubKeySHA256 = info.PubKeySHA256
 		entry.NotAfter = info.NotAfter.UTC().Format(time.RFC3339)
@@ -591,9 +584,6 @@ func (m *Manager) SyncOne(ctx context.Context, st *state.State, tag string, opts
 		entry.CertPath = certPath
 		entry.KeyPath = keyPath
 		entry.CAIssued = !info.IsSelfSigned
-		if strings.TrimSpace(entry.Domain) == "" {
-			entry.Domain = FirstNonWildcardDNSName(info.DNSNames)
-		}
 		entry.ETag = fetchRes.ETag
 		entry.SHA256 = info.CertSHA256
 		entry.PubKeySHA256 = info.PubKeySHA256
@@ -821,7 +811,7 @@ func (m *Manager) existingNotAfter(mc *state.ManagedCert, now time.Time) time.Ti
 	return time.Time{}
 }
 
-func resolveManagedDomain(certPEM []byte, dnsNames []string, explicitDomain string) (string, error) {
+func resolveManagedDomain(certPEM []byte, dnsNames []string, isSelfSigned bool, explicitDomain string) (string, error) {
 	domain := strings.TrimSpace(explicitDomain)
 	if domain != "" {
 		if err := VerifyCertPEMDomain(certPEM, domain); err != nil {
@@ -829,7 +819,12 @@ func resolveManagedDomain(certPEM []byte, dnsNames []string, explicitDomain stri
 		}
 		return domain, nil
 	}
-	return FirstNonWildcardDNSName(dnsNames), nil
+	derived := FirstNonWildcardDNSName(dnsNames)
+	// 外部 CA 通配符证书缺少非通配符 SAN 时必须在导入期显式指定本机域名，禁止留空给渲染层猜测。
+	if !isSelfSigned && derived == "" {
+		return "", app.ValidationError("cert_domain_required", "通配符证书必须通过 --domain 指定本机绑定域名 (SNI)", nil)
+	}
+	return derived, nil
 }
 
 func validateManagedTag(st *state.State, tag string) error {

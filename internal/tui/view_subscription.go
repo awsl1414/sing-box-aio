@@ -203,7 +203,7 @@ func (m *Model) runGitLabPushCmd() tea.Cmd {
 	showQR := m.gitlabShowQR
 	svc := m.svc
 	work := func() tea.Msg {
-		out, err := svc.SubGitLabPushWithOptions(context.Background(), service.GitLabPushOptions{
+		out, err := svc.SubGitLabPush(context.Background(), service.GitLabPushOptions{
 			CommitMessage: "chore: update subscription via sing-box-aio TUI",
 			WithToken:     withToken,
 			ShowQR:        showQR,

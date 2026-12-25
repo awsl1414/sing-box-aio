@@ -288,17 +288,17 @@ func TestMigrate(t *testing.T) {
 	}{
 		{
 			name:    "missing schema_version migrates to 1",
-			input:   `{"server":{"prefer_output_ip":"v4"}}`,
+			input:   `{"server":{"output_ip_mode":"v4"}}`,
 			wantVer: 1,
 		},
 		{
 			name:    "zero schema_version migrates to 1",
-			input:   `{"schema_version":0,"server":{"prefer_output_ip":"v6"}}`,
+			input:   `{"schema_version":0,"server":{"output_ip_mode":"v6"}}`,
 			wantVer: 1,
 		},
 		{
 			name:    "current schema_version passes through",
-			input:   `{"schema_version":1,"server":{"prefer_output_ip":"v4"}}`,
+			input:   `{"schema_version":1,"server":{"output_ip_mode":"v4"}}`,
 			wantVer: 1,
 		},
 		{
@@ -366,10 +366,16 @@ func TestValidateBoundaries(t *testing.T) {
 			errSub:  "schema_version",
 		},
 		{
-			name:    "invalid prefer_output_ip",
-			mutate:  func(s *State) { s.Server.PreferOutputIP = "dual" },
+			name:    "empty output_ip_mode rejected",
+			mutate:  func(s *State) { s.Server.OutputIPMode = "" },
 			wantErr: true,
-			errSub:  "prefer_output_ip",
+			errSub:  "output_ip_mode",
+		},
+		{
+			name:    "invalid output_ip_mode",
+			mutate:  func(s *State) { s.Server.OutputIPMode = "dual" },
+			wantErr: true,
+			errSub:  "output_ip_mode",
 		},
 		{
 			name: "ed25519 cert provider forbidden",

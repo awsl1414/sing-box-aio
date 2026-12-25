@@ -317,7 +317,7 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 			}
 			return ob
 		}
-		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNAddress, ""); len(cdnAddrs) > 0 {
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, ""); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				tag := nodeLabel(st, opts, cdnNodeSuffix("vmess-ws", i, len(cdnAddrs)))
 				appendNode(tag, "", true, makeVMess(tag, addr))
@@ -418,7 +418,7 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 				"tls":         tls,
 			}
 		}
-		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNAddress, ""); len(cdnAddrs) > 0 {
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, ""); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				tag := nodeLabel(st, opts, cdnNodeSuffix("vless-hu-ech", i, len(cdnAddrs)))
 				appendNode(tag, "", true, makeHU(tag, addr))

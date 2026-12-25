@@ -299,7 +299,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 			}
 			return p
 		}
-		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNAddress, ""); len(cdnAddrs) > 0 {
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, ""); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				name := nodeLabel(st, opts, cdnNodeSuffix("vmess-ws", i, len(cdnAddrs)))
 				appendProxy(name, "", true, makeVMess(name, addr))
@@ -373,7 +373,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 			}
 			return p
 		}
-		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNAddress, ""); len(cdnAddrs) > 0 {
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, ""); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				name := nodeLabel(st, opts, cdnNodeSuffix("vless-hu-ech", i, len(cdnAddrs)))
 				appendProxy(name, "", true, makeHU(name, addr))

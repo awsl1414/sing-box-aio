@@ -331,7 +331,7 @@ func newSubGitLabCommand(opts *Options) *cobra.Command {
 		Short: "渲染并推送当前订阅产物至 GitLab 仓库并输出 Raw 订阅直链",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			out, err := opts.service().SubGitLabPushWithOptions(cmd.Context(), service.GitLabPushOptions{
+			out, err := opts.service().SubGitLabPush(cmd.Context(), service.GitLabPushOptions{
 				CommitMessage: commitMsg,
 				WithToken:     withToken,
 				ShowQR:        showQR,

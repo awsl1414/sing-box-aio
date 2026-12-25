@@ -646,11 +646,13 @@ func (m *Model) openCustomRuleAddForm() tea.Cmd {
 }
 
 func (m *Model) openServerNetworkForm() tea.Cmd {
-	outputMode := ""
+	outputMode := "v4"
 	clientIPv6 := true
 	applyNow := false
 	if m.rawState != nil {
-		outputMode = m.rawState.Server.OutputIPMode
+		if m.rawState.Server.OutputIPMode != "" {
+			outputMode = m.rawState.Server.OutputIPMode
+		}
 		if m.rawState.Server.ClientIPv6 != nil {
 			clientIPv6 = *m.rawState.Server.ClientIPv6
 		}
@@ -675,7 +677,6 @@ func (m *Model) openServerNetworkForm() tea.Cmd {
 		},
 		newFormGroup(
 			huh.NewSelect[string]().Title("节点 IP 输出方式").Options(
-				huh.NewOption("跟随系统默认偏好", ""),
 				huh.NewOption("仅 IPv4", "v4"),
 				huh.NewOption("仅 IPv6", "v6"),
 				huh.NewOption("双栈分离（同时生成 v4 与 v6）", "both"),
@@ -958,8 +959,7 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 	domain := ""
 	proto := "auto"
 	pq := true
-	cdnAddr := "cloudflare-ech.com"
-	cdnAddrs := ""
+	cdnAddrs := "cloudflare-ech.com"
 	if m.rawState != nil {
 		cf := m.rawState.Tunnel.Cloudflared
 		enabled = cf.Enabled
@@ -969,10 +969,11 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 			proto = cf.Protocol
 		}
 		pq = cf.PostQuantum
-		if cf.CDNAddress != "" {
-			cdnAddr = cf.CDNAddress
+		if len(cf.CDNAddresses) > 0 {
+			cdnAddrs = strings.Join(cf.CDNAddresses, ",")
+		} else {
+			cdnAddrs = ""
 		}
-		cdnAddrs = strings.Join(cf.CDNAddresses, ",")
 	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
@@ -990,7 +991,6 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 						Domain:       &domain,
 						Protocol:     &proto,
 						PostQuantum:  &pq,
-						CDNAddress:   &cdnAddr,
 						CDNAddresses: &addrList,
 					})
 					return err
@@ -1009,8 +1009,7 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 				huh.NewOption("HTTP/2", "http2"),
 			).Value(&proto),
 			newConfirmField("启用抗量子加密", "开启", "关闭", &pq),
-			huh.NewInput().Title("CDN 优选地址（单地址）").Value(&cdnAddr),
-			huh.NewInput().Title("CDN 多优选地址（逗号分隔，留空清空）").Value(&cdnAddrs),
+			huh.NewInput().Title("CDN 优选地址（逗号分隔，留空清空）").Value(&cdnAddrs),
 		).WithHideFunc(func() bool {
 			return !enabled
 		}),
@@ -1151,13 +1150,7 @@ func (m Model) renderRouteProfile(w, h int) string {
 		ipStrat = orDash(m.rawState.Routing.IPStrategy)
 		nat64On = m.rawState.Server.NAT64Enabled
 		nat64DNS = orDash(m.rawState.Server.NAT64DNS)
-		if m.rawState.Server.OutputIPMode != "" {
-			outputMode = displayIPMode(m.rawState.Server.OutputIPMode)
-		} else if strings.TrimSpace(m.rawState.Server.PreferOutputIP) != "" {
-			outputMode = displayIPMode(m.rawState.Server.PreferOutputIP) + "（跟随默认）"
-		} else {
-			outputMode = "跟随全局"
-		}
+		outputMode = displayIPMode(m.rawState.Server.OutputIPMode)
 		if m.rawState.Server.ClientIPv6 != nil {
 			clientIPv6 = *m.rawState.Server.ClientIPv6
 		}
@@ -1565,8 +1558,7 @@ func (m Model) renderRouteTunnelWARP(w, h int) string {
 			m.theme.kv("状态", boolBadge(m.theme, cf.Enabled, "已启用", "已禁用")),
 			m.theme.kv("绑定域名", orDash(cf.Domain)),
 			m.theme.kv("协议 / 抗量子", fmt.Sprintf("%s / %s", orDash(cf.Protocol), boolLabel(cf.PostQuantum))),
-			m.theme.kv("CDN 优选地址", orDash(cf.CDNAddress)),
-			m.theme.kv("CDN 多优选", orDash(strings.Join(cf.CDNAddresses, ", "))),
+			m.theme.kv("CDN 优选地址", orDash(strings.Join(cf.CDNAddresses, ", "))),
 			m.theme.muted.Render("启停可在「更多操作 a」切换"),
 		}, "\n")
 	}

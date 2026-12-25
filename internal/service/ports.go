@@ -586,7 +586,7 @@ func cdnRecommendedPorts(st *state.State, proto string) ([]int, bool) {
 	switch proto {
 	case "vmess_ws":
 		cfg := st.Protocols.VMessWS
-		if strings.TrimSpace(cfg.CDNHost) == "" && strings.TrimSpace(cfg.CDNAddress) == "" && len(cfg.CDNAddresses) == 0 {
+		if strings.TrimSpace(cfg.CDNHost) == "" && len(cfg.CDNAddresses) == 0 {
 			return nil, false
 		}
 		if cfg.TLS {

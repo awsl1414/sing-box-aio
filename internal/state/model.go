@@ -20,19 +20,18 @@ type State struct {
 }
 
 type ServerConfig struct {
-	IPv4           string `json:"ipv4"`
-	IPv6           string `json:"ipv6"`
-	PreferOutputIP string `json:"prefer_output_ip"`
-	OutputIPMode   string `json:"output_ip_mode,omitempty"`
-	ClientIPv6     *bool  `json:"client_ipv6,omitempty"`
-	HostnameTag    string `json:"hostname_tag"`
-	KTLSEnabled    bool   `json:"ktls_enabled"`
-	GeoCountry     string `json:"geo_country,omitempty"`
-	GeoRegion      string `json:"geo_region,omitempty"`
-	GeoASN         string `json:"geo_asn,omitempty"`
-	GeoOrg         string `json:"geo_org,omitempty"`
-	NAT64Enabled   bool   `json:"nat64_enabled,omitempty"`
-	NAT64DNS       string `json:"nat64_dns,omitempty"`
+	IPv4         string `json:"ipv4"`
+	IPv6         string `json:"ipv6"`
+	OutputIPMode string `json:"output_ip_mode"`
+	ClientIPv6   *bool  `json:"client_ipv6,omitempty"`
+	HostnameTag  string `json:"hostname_tag"`
+	KTLSEnabled  bool   `json:"ktls_enabled"`
+	GeoCountry   string `json:"geo_country,omitempty"`
+	GeoRegion    string `json:"geo_region,omitempty"`
+	GeoASN       string `json:"geo_asn,omitempty"`
+	GeoOrg       string `json:"geo_org,omitempty"`
+	NAT64Enabled bool   `json:"nat64_enabled,omitempty"`
+	NAT64DNS     string `json:"nat64_dns,omitempty"`
 }
 
 type CoreConfig struct {
@@ -188,7 +187,6 @@ type VMessWSConfig struct {
 	TLS          bool     `json:"tls"`
 	CertRef      string   `json:"cert_ref"`
 	CDNHost      string   `json:"cdn_host"`
-	CDNAddress   string   `json:"cdn_address"`
 	CDNAddresses []string `json:"cdn_addresses,omitempty"`
 }
 
@@ -223,7 +221,6 @@ type VLESSHTTPUpgradeECHEntry struct {
 	ECHKey       string   `json:"ech_key,omitempty"`
 	ECHConfig    string   `json:"ech_config,omitempty"`
 	CDNHost      string   `json:"cdn_host"`
-	CDNAddress   string   `json:"cdn_address"`
 	CDNAddresses []string `json:"cdn_addresses,omitempty"`
 }
 
@@ -238,7 +235,6 @@ type CloudflaredConfig struct {
 	Domain       string   `json:"domain"`
 	Protocol     string   `json:"protocol"`
 	PostQuantum  bool     `json:"post_quantum"`
-	CDNAddress   string   `json:"cdn_address"`
 	CDNAddresses []string `json:"cdn_addresses,omitempty"`
 }
 

@@ -29,7 +29,6 @@ func newTunnelCommand(opts *Options) *cobra.Command {
 		domain       string
 		proto        string
 		postQuantum  bool
-		cdnAddress   string
 		cdnAddresses []string
 	)
 	setCmd := &cobra.Command{
@@ -51,9 +50,6 @@ func newTunnelCommand(opts *Options) *cobra.Command {
 			if f.Changed("post-quantum") {
 				req.PostQuantum = &postQuantum
 			}
-			if f.Changed("cdn-address") {
-				req.CDNAddress = &cdnAddress
-			}
 			if f.Changed("cdn-addresses") {
 				addrs := strSliceTrimmed(cdnAddresses)
 				req.CDNAddresses = &addrs
@@ -69,8 +65,7 @@ func newTunnelCommand(opts *Options) *cobra.Command {
 	setCmd.Flags().StringVar(&domain, "domain", "", "隧道绑定域名")
 	setCmd.Flags().StringVar(&proto, "protocol", "", "隧道传输协议（auto / quic / http2）")
 	setCmd.Flags().BoolVar(&postQuantum, "post-quantum", true, "启用抗量子加密")
-	setCmd.Flags().StringVar(&cdnAddress, "cdn-address", "", "优选接入地址")
-	setCmd.Flags().StringSliceVar(&cdnAddresses, "cdn-addresses", nil, "CDN 多优选地址列表（逗号分隔或重复传入，传空清空）")
+	setCmd.Flags().StringSliceVar(&cdnAddresses, "cdn-addresses", nil, "CDN 优选地址列表（逗号分隔或重复传入，传空清空）")
 
 	enableCmd := &cobra.Command{
 		Use:   "enable",
@@ -575,12 +570,8 @@ func newRouteClientOptCommand(opts *Options) *cobra.Command {
 
 			if hasNetwork && !hasProfile {
 				return writeOutput(cmd, opts, netRes, func(w io.Writer) error {
-					mode := netRes.OutputIPMode
-					if mode == "" {
-						mode = netRes.PreferOutputIP + " (default)"
-					}
-					_, err := fmt.Fprintf(w, "客户端网络选项已更新（output_ip_mode=%s, prefer_output_ip=%s, client_ipv6=%v）\n",
-						mode, netRes.PreferOutputIP, netRes.ClientIPv6)
+					_, err := fmt.Fprintf(w, "客户端网络选项已更新（output_ip_mode=%s, client_ipv6=%v）\n",
+						netRes.OutputIPMode, netRes.ClientIPv6)
 					if err != nil {
 						return err
 					}
@@ -606,13 +597,9 @@ func newRouteClientOptCommand(opts *Options) *cobra.Command {
 				Network: netRes,
 			}
 			return writeOutput(cmd, opts, combined, func(w io.Writer) error {
-				mode := netRes.OutputIPMode
-				if mode == "" {
-					mode = netRes.PreferOutputIP + " (default)"
-				}
-				_, err := fmt.Fprintf(w, "客户端选项已更新（preset=%s, block_ads=%v, final=%s, output_ip_mode=%s, prefer_output_ip=%s, client_ipv6=%v）\n",
+				_, err := fmt.Fprintf(w, "客户端选项已更新（preset=%s, block_ads=%v, final=%s, output_ip_mode=%s, client_ipv6=%v）\n",
 					profRes.Profile.Preset, profRes.Profile.BlockAds, profRes.Profile.FinalPolicy,
-					mode, netRes.PreferOutputIP, netRes.ClientIPv6)
+					netRes.OutputIPMode, netRes.ClientIPv6)
 				if err != nil {
 					return err
 				}
@@ -625,7 +612,7 @@ func newRouteClientOptCommand(opts *Options) *cobra.Command {
 	}
 	setCmd.Flags().BoolVar(&blockAds, "block-ads", false, "是否拦截广告")
 	setCmd.Flags().StringVar(&finalPolicy, "final", "", "兜底策略（proxy / direct）")
-	setCmd.Flags().StringVar(&outputIPMode, "output-ip-mode", "", "双栈节点输出模式（空 / v4 / v6 / both）")
+	setCmd.Flags().StringVar(&outputIPMode, "output-ip-mode", "", "双栈节点输出模式（v4 / v6 / both）")
 	setCmd.Flags().BoolVar(&clientIPv6, "client-ipv6", true, "是否开启客户端配置 IPv6（TUN/DNS）")
 	setCmd.Flags().BoolVar(&applyNow, "apply", false, "同时触发服务端原子 Apply")
 	cmd.AddCommand(setCmd)

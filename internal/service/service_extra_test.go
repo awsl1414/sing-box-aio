@@ -73,7 +73,7 @@ func TestApplyEdgeCasesRollback(t *testing.T) {
 			t.Fatalf("expected ExitValidation for nil state, got %d", app.ExitCodeOf(err))
 		}
 		st, _ := env.store.Load()
-		st.Server.PreferOutputIP = "invalid"
+		st.Server.OutputIPMode = "invalid"
 		if _, err := env.svc.Apply(context.Background(), st); app.ExitCodeOf(err) != app.ExitValidation {
 			t.Fatalf("expected ExitValidation for invalid state, got %d", app.ExitCodeOf(err))
 		}
