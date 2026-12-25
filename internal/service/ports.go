@@ -17,9 +17,6 @@ import (
 )
 
 const (
-	randomPortMin = 10000
-	randomPortMax = 60000
-
 	InitPortConflictHostInUse = "host_in_use"
 	InitPortConflictInternal  = "internal_conflict"
 )
@@ -60,10 +57,108 @@ func (s *Service) CheckInitPorts(_ context.Context, opts InitOptions) ([]InitPor
 	if err != nil {
 		return nil, app.SystemError("init_default_state_failed", fmt.Sprintf("生成默认状态失败: %v", err), err)
 	}
-	if err := applyInitPortOptions(st, opts); err != nil {
+	portAvail := s.portAvailableFunc(opts.PortAvailable)
+	if err := resolveInitPorts(st, opts, portAvail); err != nil {
 		return nil, err
 	}
-	return detectInitPortConflicts(st, s.portAvailableFunc(opts.PortAvailable))
+	return detectInitPortConflicts(st, portAvail)
+}
+
+func resolveInitPorts(st *state.State, opts InitOptions, portAvail func(network string, port int) bool) error {
+	if err := applyInitPortOptions(st, opts); err != nil {
+		return err
+	}
+
+	reserved := map[string]map[int]struct{}{
+		"tcp": {},
+		"udp": {},
+	}
+	// VLESS-Reality 默认 443 为固定优先端口，必须纳入保留集合以免其他随机默认端口撞车。
+	if st.Protocols.VLESSReality.Port > 0 {
+		reserved["tcp"][st.Protocols.VLESSReality.Port] = struct{}{}
+	}
+	if opts.HY2Port > 0 {
+		reserved["udp"][opts.HY2Port] = struct{}{}
+	}
+	if opts.AnyTLSPort > 0 {
+		reserved["tcp"][opts.AnyTLSPort] = struct{}{}
+	}
+	subPort := parseListenPort(st.Subscription.Server.Listen)
+	if st.Subscription.Server.Enabled && opts.SubPort > 0 && subPort > 0 {
+		reserved["tcp"][opts.SubPort] = struct{}{}
+	}
+
+	// 未显式指定的随机默认端口在初始化时直接探测并重抽空闲端口，避免无意义的假冲突。
+	ensureAutoPort := func(network string, current int, apply func(int)) {
+		if current > 0 {
+			if _, taken := reserved[network][current]; !taken && portAvail(network, current) {
+				reserved[network][current] = struct{}{}
+				return
+			}
+		}
+		if p := pickRandomFreeHighPort(network, portAvail, reserved[network]); p > 0 {
+			apply(p)
+			reserved[network][p] = struct{}{}
+		}
+	}
+	if opts.HY2Port == 0 {
+		ensureAutoPort("udp", st.Protocols.Hysteria2.Port, func(p int) {
+			st.Protocols.Hysteria2.Port = p
+		})
+	}
+	if opts.AnyTLSPort == 0 {
+		ensureAutoPort("tcp", st.Protocols.AnyTLS.Port, func(p int) {
+			st.Protocols.AnyTLS.Port = p
+		})
+	}
+	if st.Subscription.Server.Enabled && opts.SubPort == 0 {
+		ensureAutoPort("tcp", subPort, func(p int) {
+			st.Subscription.Server.Listen = replaceListenPort(st.Subscription.Server.Listen, p)
+		})
+	}
+	if err := ensureHysteria2HopPortsNoOverlap(st); err != nil {
+		return app.SystemError("init_hop_ports_failed", fmt.Sprintf("生成 Hysteria2 跳跃端口段失败: %v", err), err)
+	}
+	return nil
+}
+
+func parseListenPort(listen string) int {
+	_, portStr, err := net.SplitHostPort(strings.TrimSpace(listen))
+	if err != nil {
+		return 0
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 {
+		return 0
+	}
+	return port
+}
+
+func ensureHysteria2HopPortsNoOverlap(st *state.State) error {
+	if st == nil {
+		return nil
+	}
+	hy2Port := st.Protocols.Hysteria2.Port
+	tuicPort := st.Protocols.TUICv5.Port
+	overlaps := len(st.Protocols.Hysteria2.HopPorts) == 0
+	for _, spec := range st.Protocols.Hysteria2.HopPorts {
+		if from, to, err := sys.ParsePortRange(spec); err == nil {
+			if (hy2Port > 0 && hy2Port >= from && hy2Port <= to) ||
+				(tuicPort > 0 && tuicPort >= from && tuicPort <= to) {
+				overlaps = true
+				break
+			}
+		}
+	}
+	if !overlaps {
+		return nil
+	}
+	hopRange, err := state.RandomHopPortRange(hy2Port, tuicPort)
+	if err != nil {
+		return err
+	}
+	st.Protocols.Hysteria2.HopPorts = []string{hopRange}
+	return nil
 }
 
 func applyInitPortOptions(st *state.State, opts InitOptions) error {
@@ -159,7 +254,7 @@ func detectInitPortConflicts(st *state.State, portAvail func(network string, por
 		if reason == "" {
 			continue
 		}
-		suggested := suggestInitFreePort(c.target, c.network, portAvail, reserved[c.network])
+		suggested := suggestInitFreePort(c.network, portAvail, reserved[c.network])
 		if suggested == 0 {
 			return nil, app.SystemError("no_available_port", fmt.Sprintf("%s 端口 %d/%s 冲突且未找到可用空闲端口", c.displayName, c.port, c.network), nil)
 		}
@@ -176,28 +271,41 @@ func detectInitPortConflicts(st *state.State, portAvail func(network string, por
 	return conflicts, nil
 }
 
-func suggestInitFreePort(target, network string, portAvail func(string, int) bool, reserved map[int]struct{}) int {
-	trySequential := func(start, end int) int {
-		for p := start; p <= end; p++ {
-			if _, skip := reserved[p]; skip {
-				continue
-			}
-			if portAvail(network, p) {
-				return p
-			}
+func pickRandomFreeHighPort(network string, portAvail func(string, int) bool, reserved map[int]struct{}) int {
+	span := state.RandomPortMax - state.RandomPortMin + 1
+	usable := func(p int, skipReserved bool) bool {
+		if _, skip := reserved[p]; skip {
+			return false
 		}
-		return 0
+		if skipReserved && state.IsReservedPort(p) {
+			return false
+		}
+		return portAvail(network, p)
 	}
-	// vless_reality 优先沿用 14443 起的熟知高位段，便于排障与记忆。
-	if target == "vless_reality" && network == "tcp" {
-		if p := trySequential(fallbackVLESSStartPort, 65535); p > 0 {
+	// 先做多轮独立随机采样，避免宿主机存在少量占用段时建议端口向区间边界聚集。
+	for range 64 {
+		p := state.RandomPortMin + cryptoRandIntn(span)
+		if usable(p, true) {
 			return p
 		}
 	}
-	span := randomPortMax - randomPortMin + 1
 	startOffset := cryptoRandIntn(span)
-	for i := 0; i < span; i++ {
-		p := randomPortMin + (startOffset+i)%span
+	for _, skipReserved := range []bool{true, false} {
+		for i := range span {
+			p := state.RandomPortMin + (startOffset+i)%span
+			if usable(p, skipReserved) {
+				return p
+			}
+		}
+	}
+	return 0
+}
+
+func suggestInitFreePort(network string, portAvail func(string, int) bool, reserved map[int]struct{}) int {
+	if p := pickRandomFreeHighPort(network, portAvail, reserved); p > 0 {
+		return p
+	}
+	for p := 1024; p <= 65535; p++ {
 		if _, skip := reserved[p]; skip {
 			continue
 		}
@@ -205,17 +313,19 @@ func suggestInitFreePort(target, network string, portAvail func(string, int) boo
 			return p
 		}
 	}
-	return trySequential(1024, 65535)
+	return 0
 }
 
-func applyInitPortConflictResolutions(st *state.State, conflicts []InitPortConflict) []string {
+func applyInitPortConflictResolutions(st *state.State, conflicts []InitPortConflict) ([]string, error) {
 	var warnings []string
+	hy2Changed := false
 	for _, c := range conflicts {
 		switch c.Target {
 		case "vless_reality":
 			st.Protocols.VLESSReality.Port = c.SuggestedPort
 		case "hysteria2":
 			st.Protocols.Hysteria2.Port = c.SuggestedPort
+			hy2Changed = true
 		case "anytls":
 			st.Protocols.AnyTLS.Port = c.SuggestedPort
 		case "sub-server":
@@ -227,7 +337,12 @@ func applyInitPortConflictResolutions(st *state.State, conflicts []InitPortConfl
 		}
 		warnings = append(warnings, fmt.Sprintf("经你授权，%s (%s) 端口 %d %s，已改用空闲端口 %d", c.DisplayName, c.networkLabel(), c.Port, reasonText, c.SuggestedPort))
 	}
-	return warnings
+	if hy2Changed {
+		if err := ensureHysteria2HopPortsNoOverlap(st); err != nil {
+			return nil, app.SystemError("init_hop_ports_failed", fmt.Sprintf("重算 Hysteria2 跳跃端口段失败: %v", err), err)
+		}
+	}
+	return warnings, nil
 }
 
 func (c InitPortConflict) networkLabel() string {
@@ -540,15 +655,15 @@ func (s *Service) allocateRandomPortForState(st *state.State, proto string, pref
 		}
 	}
 
-	span := randomPortMax - randomPortMin + 1
+	span := state.RandomPortMax - state.RandomPortMin + 1
 	startOffset := cryptoRandIntn(span)
 	for i := 0; i < span; i++ {
-		port := randomPortMin + (startOffset+i)%span
+		port := state.RandomPortMin + (startOffset+i)%span
 		if isFree(port) {
 			return port, nil
 		}
 	}
-	return 0, app.SystemError("no_available_port", fmt.Sprintf("未在 %d..%d 找到可供 %s (%s) 使用的空闲端口", randomPortMin, randomPortMax, proto, strings.Join(nets, "/")), nil)
+	return 0, app.SystemError("no_available_port", fmt.Sprintf("未在 %d..%d 找到可供 %s (%s) 使用的空闲端口", state.RandomPortMin, state.RandomPortMax, proto, strings.Join(nets, "/")), nil)
 }
 
 func cryptoRandIntn(n int) int {

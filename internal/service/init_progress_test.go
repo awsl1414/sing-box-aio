@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -72,12 +73,18 @@ func TestInitProgressEventsAllSixStagesInOrder(t *testing.T) {
 		}
 	}
 
+	st, err := env.store.Load()
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	subPort := parseListenPort(st.Subscription.Server.Listen)
+
 	joined := strings.Join(allMessages, "\n")
 	for _, want := range []string{
 		"443/tcp",
-		"18443/udp",
-		"28443/tcp",
-		"39481/tcp",
+		fmt.Sprintf("%d/udp", st.Protocols.Hysteria2.Port),
+		fmt.Sprintf("%d/tcp", st.Protocols.AnyTLS.Port),
+		fmt.Sprintf("%d/tcp", subPort),
 		"amd64",
 		"nftables",
 		"1.14.11",
@@ -92,10 +99,6 @@ func TestInitProgressEventsAllSixStagesInOrder(t *testing.T) {
 	}
 
 	// 验证不泄露 Reality 私钥。
-	st, err := env.store.Load()
-	if err != nil {
-		t.Fatalf("load state: %v", err)
-	}
 	if st.Protocols.VLESSReality.PrivateKey != "" && strings.Contains(joined, st.Protocols.VLESSReality.PrivateKey) {
 		t.Fatalf("progress events must never leak Reality private key")
 	}

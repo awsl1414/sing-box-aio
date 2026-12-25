@@ -161,13 +161,13 @@ sing-box-aio/
   },
   "protocols": {
     "vless_reality":         { "enabled": true,  "port": 443,   "uuid": "...", "sni": "learn.microsoft.com", "private_key": "...", "public_key": "...", "short_id": "...", "ip_mode": "" },
-    "hysteria2":             { "enabled": true,  "port": 18443, "password": "...", "cert_ref": "self_signed", "obfs": { "type": "", "password": "...", "min_packet_size": 0, "max_packet_size": 0 }, "hop_ports": ["20000:30000"], "hop_interval_max": "60s", "bbr_profile": "standard", "up_mbps": 0, "down_mbps": 0, "ip_mode": "" },
-    "anytls":                { "enabled": true,  "port": 28443, "password": "...", "cert_ref": "self_signed", "ip_mode": "" },
-    "tuic_v5":               { "enabled": false, "port": 38443, "uuid": "...", "password": "...", "cert_ref": "self_signed", "extra_ports": [], "ip_mode": "" },
-    "vmess_ws":              { "enabled": false, "port": 8080,  "uuid": "...", "path": "/ws", "tls": false, "cert_ref": "", "cdn_host": "", "cdn_address": "", "cdn_addresses": [] },
-    "naive":                 { "enabled": false, "port": 48443, "username": "...", "password": "...", "cert_ref": "", "quic": true },
-    "shadowtls_ss2022":      { "enabled": false, "port": 58443, "sni": "www.microsoft.com", "stls_password": "...", "ss_method": "2022-blake3-aes-128-gcm", "ss_password": "...", "ip_mode": "" },
-    "vless_httpupgrade_ech": { "enabled": false, "port": 2053,  "uuid": "...", "path": "/hu", "cert_ref": "", "ech_enabled": false, "ech_key": "", "ech_config": "", "cdn_host": "", "cdn_address": "", "cdn_addresses": [] }
+    "hysteria2":             { "enabled": true,  "port": "<random 10000..60000>", "password": "...", "cert_ref": "self_signed", "obfs": { "type": "", "password": "...", "min_packet_size": 0, "max_packet_size": 0 }, "hop_ports": ["<random start:end>"], "hop_interval_max": "60s", "bbr_profile": "standard", "up_mbps": 0, "down_mbps": 0, "ip_mode": "" },
+    "anytls":                { "enabled": true,  "port": "<random 10000..60000>", "password": "...", "cert_ref": "self_signed", "ip_mode": "" },
+    "tuic_v5":               { "enabled": false, "port": "<random 10000..60000>", "uuid": "...", "password": "...", "cert_ref": "self_signed", "extra_ports": [], "ip_mode": "" },
+    "vmess_ws":              { "enabled": false, "port": "<random CF HTTP>",      "uuid": "...", "path": "/ws", "tls": false, "cert_ref": "", "cdn_host": "", "cdn_address": "", "cdn_addresses": [] },
+    "naive":                 { "enabled": false, "port": "<random 10000..60000>", "username": "...", "password": "...", "cert_ref": "", "quic": true },
+    "shadowtls_ss2022":      { "enabled": false, "port": "<random 10000..60000>", "sni": "www.microsoft.com", "stls_password": "...", "ss_method": "2022-blake3-aes-128-gcm", "ss_password": "...", "ip_mode": "" },
+    "vless_httpupgrade_ech": { "enabled": false, "port": "<random CF HTTPS>",     "uuid": "...", "path": "/hu", "cert_ref": "", "ech_enabled": false, "ech_key": "", "ech_config": "", "cdn_host": "", "cdn_address": "", "cdn_addresses": [] }
   },
   "tunnel": {
     "cloudflared": {
@@ -197,7 +197,7 @@ sing-box-aio/
     "custom_rules": []                  // scope: server | client | both
   },
   "subscription": {
-    "server": { "enabled": true, "listen": "0.0.0.0:39481", "token": "<32-byte-hex>", "tls_mode": "none", "cert_ref": "", "public_url": "" },
+    "server": { "enabled": true, "listen": "0.0.0.0:<random 10000..60000>", "token": "<32-byte-hex>", "tls_mode": "none", "cert_ref": "", "public_url": "" },
     "gitlab":   { "enabled": false, "base_url": "https://gitlab.com", "project_id": "", "branch": "main", "token": "" },
     "telegram": { "enabled": false, "bot_token": "", "chat_id": "" }
   },
@@ -209,7 +209,7 @@ sing-box-aio/
 
 ### 3.2 原子应用流水线与显式端口治理
 
-1. **初始化端口预检（无静默回退）**：`service.CheckInitPorts` 只读扫描拟启用端口（默认 `443` / `18443` / `28443` / `39481`），发现宿主机占用（`host_in_use`）或内部冲突（`internal_conflict`）时返回 `InitPortConflictError`（携带实测空闲 `suggested_port`），交由 CLI/TUI 提示用户显式决策。
+1. **初始化端口预检（真随机高端口 + 无静默回退）**：`VLESS-Reality` 默认优先 `443`；其余直连协议、`Hysteria2` UDP 跳跃区间（宽度 `5000..10000`）、CDN 回源默认端口与内置订阅服务均通过 `crypto/rand` 分配互不冲突的随机端口（`10000..60000` 避开常见保留端口，或 Cloudflare 兼容回源端口池）。`service.CheckInitPorts` 与 `Service.Init` 实时探测未显式指定的随机默认端口并自动避让已被占用端口；一旦 `443` 或任何用户显式指定端口发生宿主机占用（`host_in_use`）或内部冲突（`internal_conflict`），立即返回 `InitPortConflictError`（携带 `crypto/rand` 真随机空闲 `suggested_port`），交由 CLI/TUI 提示用户显式决策。
 2. **渲染与合并**：由 `state.json` 渲染符合 `sing-box >= 1.14` 规范的配置并合并 `custom_override`。
 3. **静态预检**：写入临时文件并执行 `sing-box check -c ...`；失败即中止，不修改线上配置与 `state.json`。
 4. **原子替换与回滚**：备份旧配置 → 原子重命名替换运行配置并落盘 `state.json` → 同步防火墙规则 → 优先 Control API 热重载（失败回退服务 reload/restart）并探活；异常时自动回滚旧配置。

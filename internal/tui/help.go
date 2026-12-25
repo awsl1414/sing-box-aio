@@ -190,7 +190,7 @@ func defaultHelpSpecs() map[string]helpSpec {
 				{Key: "F1", Desc: "随时查看或关闭帮助（保留已填内容）"},
 				{Key: "Esc", Desc: "取消本次自定义部署"},
 			},
-			Tips: []string{"若不确定怎么填，按 Esc 返回选择「★ 一键极速部署（推荐）」即可；如遇端口占用，系统会弹窗由你决定后续操作。"},
+			Tips: []string{"若不确定怎么填，按 Esc 返回选择「★ 一键极速部署（推荐）」即可；VLESS-Reality 默认优先 443，其余端口留空将自动分配随机高端口。如遇端口占用，系统会弹窗由你决定后续操作。"},
 		},
 		{
 			ID:       helpFormProtocol,

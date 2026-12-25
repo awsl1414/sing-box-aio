@@ -116,7 +116,7 @@ func TestRandomPortAllocationAndCDNWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AllocateRandomPort: %v", err)
 	}
-	if p < randomPortMin || p > randomPortMax || p == 12345 {
+	if p < state.RandomPortMin || p > state.RandomPortMax || p == 12345 {
 		t.Fatalf("unexpected random port %d", p)
 	}
 
