@@ -168,6 +168,34 @@ func (a *activeForm) viewStandard(theme uiTheme, zones *hitRegistry, innerWidth 
 	return body + "\n\n" + theme.renderDivider(innerWidth) + "\n" + a.modalChromeButtons(theme, zones)
 }
 
+// invokeModalCallback 解决 Bubble Tea 值接收者 Update 复制 Model 后，菜单/表单闭包捕获旧指针
+// 导致嵌套弹窗（如停服/删除二次确认框）和 busy 状态写入过期副本的问题。
+func (m *Model) invokeModalCallback(owner *Model, fn func() tea.Cmd) tea.Cmd {
+	if fn == nil {
+		return nil
+	}
+	if owner == nil || owner == m {
+		return fn()
+	}
+	owner.form = nil
+	prevBusy := owner.busy
+	cmd := fn()
+	if owner.form != nil {
+		m.form = owner.form
+		owner.form = nil
+	}
+	if !prevBusy && owner.busy && !m.busy {
+		m.busy = owner.busy
+		m.busyWrite = owner.busyWrite
+		m.busyLabel = owner.busyLabel
+		m.busySteps = owner.busySteps
+		m.busyStartedAt = owner.busyStartedAt
+		owner.busy = false
+		owner.busyWrite = false
+	}
+	return cmd
+}
+
 func (m *Model) executeActionMenuItem(idx int) tea.Cmd {
 	af := m.form
 	if af == nil || idx < 0 || idx >= len(af.menuItems) {
@@ -179,12 +207,15 @@ func (m *Model) executeActionMenuItem(idx int) tea.Cmd {
 	}
 	af.menuCursor = idx
 	val := af.menuItems[idx].Value
+	owner := af.owner
 	onSelect := af.menuSelect
 	m.form = nil
 	if onSelect == nil {
 		return nil
 	}
-	return onSelect(val)
+	return m.invokeModalCallback(owner, func() tea.Cmd {
+		return onSelect(val)
+	})
 }
 
 func (m *Model) executeConfirmYes() tea.Cmd {
@@ -196,12 +227,13 @@ func (m *Model) executeConfirmYes() tea.Cmd {
 		m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 		return m.clearNoticeLater()
 	}
+	owner := af.owner
 	onConfirm := af.confirmAction
 	m.form = nil
 	if onConfirm == nil {
 		return nil
 	}
-	return onConfirm()
+	return m.invokeModalCallback(owner, onConfirm)
 }
 
 func (m *Model) updateActionMenuKey(kp tea.KeyPressMsg) tea.Cmd {

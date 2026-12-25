@@ -35,17 +35,52 @@ func (m Model) updateCerts(key string) (tea.Model, tea.Cmd) {
 	}
 }
 
+func (m *Model) openCertAddMenu() tea.Cmd {
+	return m.openActionMenu(
+		"导入 / 签发证书",
+		"选择新增证书的方式（ECDSA P-256 / RSA）",
+		helpCerts,
+		[]actionItem{
+			{Label: "添加自动签发服务商 (ACME / Origin CA)", Desc: "申请并自动续期真实域名证书", Value: "provider_add"},
+			{Label: "导入本地证书文件", Desc: "支持托管复制或原地引用", Value: "import_local"},
+			{Label: "导入远端托管证书", Desc: "支持 HTTP / WebDAV / S3", Value: "import_remote"},
+			{Label: "重新生成内置安全证书", Desc: "免域名即可使用（ECDSA P-256）", Value: "self_sign"},
+		},
+		func(action string) tea.Cmd {
+			switch action {
+			case "provider_add":
+				return m.openCertProviderAddForm()
+			case "import_local":
+				return m.openCertImportLocalForm()
+			case "import_remote":
+				return m.openCertImportRemoteForm()
+			case "self_sign":
+				return m.openSelfSignForm()
+			default:
+				return nil
+			}
+		},
+	)
+}
+
+func (m *Model) selectedCertTags() (selectedTag, managedTag string) {
+	selectedTag = "self_signed"
+	if len(m.certs) > 0 {
+		sel := m.certs[safeIndex(m.certCursor, len(m.certs))]
+		selectedTag = sel.Tag
+		if sel.Kind == "managed" {
+			managedTag = sel.Tag
+		}
+	}
+	return selectedTag, managedTag
+}
+
 func (m *Model) openCertActionMenu() tea.Cmd {
-	selectedTag := "self_signed"
-	managedTag := ""
+	selectedTag, managedTag := m.selectedCertTags()
 	hasSelected := len(m.certs) > 0
 	var selCert cert.CertStatus
 	if hasSelected {
 		selCert = m.certs[safeIndex(m.certCursor, len(m.certs))]
-		selectedTag = selCert.Tag
-		if selCert.Kind == "managed" {
-			managedTag = selCert.Tag
-		}
 	}
 
 	items := []actionItem{
@@ -533,12 +568,17 @@ func (m Model) renderCerts(w int) string {
 		schedLines = append(schedLines, m.theme.muted.Render("未加载调度配置，按 r 刷新"))
 	}
 
-	certBtns := renderToolbar(m.zones.mark("cert:menu", m.theme.btnPrimary("证书操作 a")))
+	certBtns := renderToolbarWrap(leftInnerW,
+		m.zones.mark("cert:add", m.theme.btnPrimary("导入 / 签发证书")),
+		m.zones.mark("cert:bind", m.theme.btnSecondary("绑定服务")),
+		m.zones.mark("cert:sync", m.theme.btnSecondary("立即同步")),
+		m.zones.mark("cert:menu", m.theme.btnSecondary("更多操作 a")),
+	)
 
 	// 左栏：证书列表 + 自动签发服务商摘要 + 底部操作栏。
 	var listLines []string
 	if len(m.certs) == 0 {
-		listLines = append(listLines, m.theme.muted.Render("暂无证书记录 — 点击「证书操作」或按 a 添加。"))
+		listLines = append(listLines, m.theme.muted.Render("暂无证书记录 — 点击「导入 / 签发证书」或按 a 添加。"))
 	} else {
 		tagColW := 14
 		kindColW := 12
@@ -616,14 +656,14 @@ func (m Model) renderCerts(w int) string {
 	listLines = append(listLines, "", m.theme.renderDivider(max(leftInnerW, 18)))
 	listLines = append(listLines, m.theme.tableHead.Render(fmt.Sprintf("自动签发服务商 (Providers · %d)", len(m.providers))))
 	if len(m.providers) == 0 {
-		listLines = append(listLines, m.theme.muted.Render("暂无自动签发服务商（可通过「证书操作」添加 ACME / Origin CA）"))
+		listLines = append(listLines, m.theme.muted.Render("暂无自动签发服务商（点击「导入 / 签发证书」添加 ACME / Origin CA）"))
 	} else {
 		for _, p := range m.providers {
 			doms := orDash(strings.Join(p.Domains, ", "))
 			listLines = append(listLines, fmt.Sprintf("  • %s  (%s)  %s", p.Tag, p.Type, wrapTextVisual(doms, max(leftInnerW-24, 16))))
 		}
 	}
-	footerBlock := strings.Join([]string{certBtns, m.theme.muted.Render("提示：单击选中 · 双击打开证书操作 · Del 安全删除")}, "\n")
+	footerBlock := strings.Join([]string{certBtns, m.theme.muted.Render("提示：单击选中 · 双击打开更多操作 · Del 安全删除")}, "\n")
 	leftBody := strings.Join(listLines, "\n")
 	if w >= wideBreakpoint {
 		leftBody = pinBottomInCard(leftBody, footerBlock, ctx.bodyH, true)

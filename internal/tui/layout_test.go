@@ -480,6 +480,141 @@ func TestLocalizedLabelsAcrossViews(t *testing.T) {
 	}
 }
 
+func TestToolbarWrapPrimitive(t *testing.T) {
+	reg := newHitRegistry()
+	th := newTheme(true)
+
+	b1 := reg.mark("btn:1", th.btnPrimary("复制订阅链接 c"))
+	b2 := reg.mark("btn:2", th.btnSecondary("切换分流档位"))
+	b3 := reg.mark("btn:3", th.btnSecondary("更多操作 a"))
+
+	wrapped := renderToolbarWrap(30, "", b1, "  ", b2, b3)
+	lines := strings.Split(wrapped, "\n")
+	if len(lines) < 2 {
+		t.Fatalf("expected renderToolbarWrap to wrap at maxW=30, got %d line(s)", len(lines))
+	}
+	clean := reg.scanAndStrip(wrapped)
+	assertNoHitMarkerResidue(t, "renderToolbarWrap", clean)
+	for _, want := range []string{"复制订阅链接 c", "切换分流档位", "更多操作 a"} {
+		if !strings.Contains(clean, want) {
+			t.Errorf("wrapped toolbar truncated or dropped button %q:\n%s", want, clean)
+		}
+	}
+	for _, id := range []string{"btn:1", "btn:2", "btn:3"} {
+		if _, ok := reg.rectFor(id); !ok {
+			t.Errorf("missing hit rect after renderToolbarWrap for %s", id)
+		}
+	}
+	if got := renderToolbarWrap(30, "", "   "); got != "" {
+		t.Errorf("empty buttons should return empty string, got %q", got)
+	}
+	single := renderToolbarWrap(0, b1, b2)
+	if strings.Contains(single, "\n") {
+		t.Errorf("maxW<=0 should keep buttons on a single line: %q", single)
+	}
+}
+
+func TestFeatureHierarchyVisibilityAndNarrowWrap(t *testing.T) {
+	statePath, svc, _, _ := newTestFixture(t, true)
+	m := NewModel(Options{StatePath: statePath, Service: svc})
+	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 120, Height: 36})
+	m = loadSnapshot(t, m)
+
+	// 1. 仪表盘直显分流档位与订阅链接。
+	m.activeTab = viewDashboard
+	dashOut := stripDesignANSI(m.View().Content)
+	if !strings.Contains(dashOut, "分流档位") || !strings.Contains(dashOut, "均衡推荐 (balanced)") {
+		t.Errorf("dashboard should display active routing tier:\n%s", dashOut)
+	}
+	if !strings.Contains(dashOut, "通用链接:") {
+		t.Errorf("dashboard should display universal subscription URL label:\n%s", dashOut)
+	}
+
+	// 2. 协议页动态主按钮文案（已启用/可启用 vs 待配置）。
+	m.activeTab = viewProtocols
+	m.protoCursor = 0
+	if m.protocols[0].Enabled || m.protocols[0].Ready {
+		out := stripDesignANSI(m.View().Content)
+		if !strings.Contains(out, "启停切换 Space") {
+			t.Errorf("enabled/ready protocol should show '启停切换 Space':\n%s", out)
+		}
+	}
+	unconfiguredIdx := -1
+	for i, p := range m.protocols {
+		if !p.Enabled && !p.Ready {
+			unconfiguredIdx = i
+			break
+		}
+	}
+	if unconfiguredIdx >= 0 {
+		m.protoCursor = unconfiguredIdx
+		out := stripDesignANSI(m.View().Content)
+		if !strings.Contains(out, "配置并启用 Space") {
+			t.Errorf("unconfigured protocol should show '配置并启用 Space':\n%s", out)
+		}
+	}
+
+	// 3. 分流导航首项已更名为「分流档位」，不再出现「分流预设」。
+	m.activeTab = viewRouting
+	routeOut := stripDesignANSI(m.View().Content)
+	if !strings.Contains(routeOut, "分流档位") || strings.Contains(routeOut, "分流预设") {
+		t.Errorf("routing sidebar should rename '分流预设' to '分流档位':\n%s", routeOut)
+	}
+
+	// 4. 订阅页直显分流档位，且仅在启用 GitLab/Telegram 时展示 sub:push。
+	m.activeTab = viewSubscription
+	m.syncViewports()
+	subOut := stripDesignANSI(m.View().Content)
+	if !strings.Contains(subOut, "分流档位") || !strings.Contains(subOut, "均衡推荐 (balanced)") {
+		t.Errorf("subscription view should display active routing tier:\n%s", subOut)
+	}
+	if _, ok := m.zones.rectFor("sub:push"); ok {
+		t.Errorf("sub:push should stay hidden when neither GitLab nor Telegram is enabled")
+	}
+	m.status.Subscription.TelegramEnabled = true
+	if m.rawState != nil {
+		m.rawState.Subscription.Telegram.Enabled = true
+	}
+	_ = m.View()
+	if _, ok := m.zones.rectFor("sub:push"); !ok {
+		t.Errorf("sub:push should appear when Telegram push is enabled")
+	}
+
+	// 5. 80x24 窄屏下全部新增 L1 按钮自动折行不溢出且底栏可见。
+	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	for _, tc := range []struct {
+		name string
+		tab  viewTab
+		rsub routeSubTab
+		csub coreSubTab
+	}{
+		{"dashboard", viewDashboard, 0, 0},
+		{"protocols", viewProtocols, 0, 0},
+		{"certs", viewCerts, 0, 0},
+		{"routing/profile", viewRouting, routeSubProfile, 0},
+		{"routing/rulesets", viewRouting, routeSubRulesets, 0},
+		{"routing/warp", viewRouting, routeSubTunnelWARP, 0},
+		{"subscription", viewSubscription, 0, 0},
+		{"core/service", viewCore, 0, coreSubService},
+		{"core/logs", viewCore, 0, coreSubLogs},
+	} {
+		m.activeTab = tc.tab
+		m.routeSub = tc.rsub
+		m.coreSub = tc.csub
+		m.syncViewports()
+		v := m.View()
+		assertNoHitMarkerResidue(t, "narrow/"+tc.name, v.Content)
+		lines := strings.Split(stripDesignANSI(v.Content), "\n")
+		if len(lines) != 24 {
+			t.Errorf("%s @ 80x24: lines=%d want 24", tc.name, len(lines))
+		}
+		last := lines[len(lines)-1]
+		if !strings.Contains(last, "帮助") {
+			t.Errorf("%s @ 80x24: footer missing: %q", tc.name, last)
+		}
+	}
+}
+
 func TestPrintViewportSnapshots(t *testing.T) {
 	if os.Getenv("SBAIO_PRINT_SNAPSHOTS") != "1" {
 		t.Skip("set SBAIO_PRINT_SNAPSHOTS=1 to dump visual frames")

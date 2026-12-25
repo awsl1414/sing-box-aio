@@ -66,6 +66,9 @@ type activeForm struct {
 	// 共享极性指针供 huh.ThemeFunc 动态读取，规避 Confirm.WithTheme 仅首次生效限制。
 	themeDark *bool
 
+	// 打开该弹窗时的 Model 指针，用于在值接收者 Update 复制后回收闭包内写入的新弹窗与 busy 状态。
+	owner *Model
+
 	triggerKey    string
 	openedAt      time.Time
 	sawNonTrigger bool
@@ -166,6 +169,7 @@ func (m *Model) openFormFromKey(af *activeForm, triggerKey string) tea.Cmd {
 	af.setDarkBg(m.hasDarkBg)
 	af.setWidth(m.width)
 	af.setHeight(m.height)
+	af.owner = m
 	af.triggerKey = triggerKey
 	af.openedAt = time.Now()
 	af.sawNonTrigger = false
@@ -297,10 +301,11 @@ func (m *Model) updateForm(msg tea.Msg) tea.Cmd {
 	}
 	switch m.form.form.State {
 	case huh.StateCompleted:
+		owner := m.form.owner
 		submit := m.form.onSubmit
 		m.form = nil
 		if submit != nil {
-			return submit()
+			return m.invokeModalCallback(owner, submit)
 		}
 		return cmd
 	case huh.StateAborted:

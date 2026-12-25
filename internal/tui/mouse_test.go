@@ -581,3 +581,231 @@ func TestOSC52ClipboardCopy(t *testing.T) {
 		t.Fatalf("expected content copy notice on URI format, clip=%v notice=%q", cmdProducesClipboard(cmd), m.notice.text)
 	}
 }
+
+func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
+	statePath, svc, _, _ := newTestFixture(t, true)
+
+	for _, sz := range []struct{ w, h int }{{120, 36}, {220, 52}} {
+		m := NewModel(Options{StatePath: statePath, Service: svc})
+		m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		m = loadSnapshot(t, m)
+
+		assertZonesPresent := func(label string, ids ...string) {
+			t.Helper()
+			v := m.View()
+			assertNoHitMarkerResidue(t, fmt.Sprintf("%s@%dx%d", label, sz.w, sz.h), v.Content)
+			for _, id := range ids {
+				rect, ok := m.zones.rectFor(id)
+				if !ok {
+					t.Errorf("%s @ %dx%d missing L1 zone %q", label, sz.w, sz.h, id)
+					continue
+				}
+				if rect.maxX >= sz.w || rect.maxY >= sz.h {
+					t.Errorf("%s @ %dx%d zone %q out of bounds: %+v", label, sz.w, sz.h, id, rect)
+				}
+			}
+		}
+
+		// 1. 仪表盘。
+		m.activeTab = viewDashboard
+		assertZonesPresent("dashboard", "dash:copy", "dash:sub", "dash:preset", "dash:reload", "dash:doctor", "dash:menu")
+		var cmd tea.Cmd
+		m, cmd = clickZoneCenter(t, m, "dash:copy")
+		if !cmdProducesClipboard(cmd) {
+			t.Errorf("dash:copy @ %dx%d must trigger OSC 52 clipboard", sz.w, sz.h)
+		}
+		m, _ = clickZoneCenter(t, m, "dash:preset")
+		if m.form == nil || m.form.kind != formKindActionMenu || !strings.Contains(m.form.title, "分流档位") {
+			t.Errorf("dash:preset @ %dx%d should open preset menu, form=%v", sz.w, sz.h, m.form)
+		}
+		m.form = nil
+		m, cmd = clickZoneCenter(t, m, "dash:reload")
+		if cmd == nil || !m.busy {
+			t.Errorf("dash:reload @ %dx%d should trigger reload action", sz.w, sz.h)
+		}
+		m.finishBusy()
+
+		// 确认快捷键 d 与 c 在已初始化仪表盘同样可用。
+		m, cmd = updateWithCmd(m, keyMsg("c"))
+		if !cmdProducesClipboard(cmd) {
+			t.Errorf("key 'c' on dashboard @ %dx%d should copy link", sz.w, sz.h)
+		}
+		m, cmd = updateWithCmd(m, keyMsg("d"))
+		if cmd == nil || !m.busy {
+			t.Errorf("key 'd' on dashboard @ %dx%d should trigger doctor", sz.w, sz.h)
+		}
+		m.finishBusy()
+
+		// 2. 协议与端口。
+		m.activeTab = viewProtocols
+		assertZonesPresent("protocols", "proto:toggle", "proto:edit", "proto:randport", "proto:menu")
+		m, _ = clickZoneCenter(t, m, "proto:edit")
+		if m.form == nil || m.form.kind != formKindStandard {
+			t.Errorf("proto:edit @ %dx%d should open protocol edit form", sz.w, sz.h)
+		}
+		m.form = nil
+		m, cmd = clickZoneCenter(t, m, "proto:randport")
+		if cmd == nil || !m.busy {
+			t.Errorf("proto:randport @ %dx%d should trigger random port action", sz.w, sz.h)
+		}
+		m.finishBusy()
+
+		// 3. 证书中心。
+		m.activeTab = viewCerts
+		assertZonesPresent("certs", "cert:add", "cert:bind", "cert:sync", "cert:menu")
+		m, _ = clickZoneCenter(t, m, "cert:add")
+		if m.form == nil || m.form.kind != formKindActionMenu || !strings.Contains(m.form.title, "导入 / 签发证书") {
+			t.Errorf("cert:add @ %dx%d should open add submenu", sz.w, sz.h)
+		}
+		m.form = nil
+		m, _ = clickZoneCenter(t, m, "cert:bind")
+		if m.form == nil || m.form.kind != formKindStandard {
+			t.Errorf("cert:bind @ %dx%d should open bind form", sz.w, sz.h)
+		}
+		m.form = nil
+		m, _ = clickZoneCenter(t, m, "cert:sync")
+		if m.form == nil || m.form.kind != formKindStandard {
+			t.Errorf("cert:sync @ %dx%d should open sync form", sz.w, sz.h)
+		}
+		m.form = nil
+
+		// 4. 分流与隧道。
+		m.activeTab = viewRouting
+		m.routeSub = routeSubProfile
+		assertZonesPresent("routing/profile", "route:adblock", "route:final", "route:ipmode", "route:menu")
+		m, cmd = clickZoneCenter(t, m, "route:adblock")
+		if cmd == nil || !m.busy {
+			t.Errorf("route:adblock @ %dx%d should toggle adblock", sz.w, sz.h)
+		}
+		m.finishBusy()
+		m, cmd = clickZoneCenter(t, m, "route:final")
+		if cmd == nil || !m.busy {
+			t.Errorf("route:final @ %dx%d should toggle final policy", sz.w, sz.h)
+		}
+		m.finishBusy()
+		m, _ = clickZoneCenter(t, m, "route:ipmode")
+		if m.form == nil || m.form.kind != formKindStandard {
+			t.Errorf("route:ipmode @ %dx%d should open IP mode form", sz.w, sz.h)
+		}
+		m.form = nil
+
+		m.routeSub = routeSubRulesets
+		assertZonesPresent("routing/rulesets", "route:rs:sync", "route:rs:source", "route:menu")
+		m, cmd = clickZoneCenter(t, m, "route:rs:sync")
+		if cmd == nil || !m.busy {
+			t.Errorf("route:rs:sync @ %dx%d should sync rulesets", sz.w, sz.h)
+		}
+		m.finishBusy()
+		m, _ = clickZoneCenter(t, m, "route:rs:source")
+		if m.form == nil || m.form.kind != formKindStandard {
+			t.Errorf("route:rs:source @ %dx%d should open source form", sz.w, sz.h)
+		}
+		m.form = nil
+
+		for _, sub := range []routeSubTab{routeSubServerRules, routeSubCustomRules, routeSubOutbounds} {
+			m.routeSub = sub
+			assertZonesPresent(fmt.Sprintf("routing/sub:%d", sub), "route:add", "route:menu")
+			m, _ = clickZoneCenter(t, m, "route:add")
+			if m.form == nil || m.form.kind != formKindStandard {
+				t.Errorf("route:add on sub %d @ %dx%d should open add form", sub, sz.w, sz.h)
+			}
+			m.form = nil
+		}
+
+		m.routeSub = routeSubTunnelWARP
+		assertZonesPresent("routing/warp", "route:warp", "route:tunnel", "route:menu")
+		m, _ = clickZoneCenter(t, m, "route:warp")
+		if m.form == nil || m.form.kind != formKindStandard {
+			t.Errorf("route:warp @ %dx%d should open WARP form", sz.w, sz.h)
+		}
+		m.form = nil
+		m, _ = clickZoneCenter(t, m, "route:tunnel")
+		if m.form == nil || m.form.kind != formKindStandard {
+			t.Errorf("route:tunnel @ %dx%d should open tunnel form", sz.w, sz.h)
+		}
+		m.form = nil
+
+		// 5. 订阅与通知：点击 sub:preset 弹出三档选择，切换后刷新预览。
+		m.activeTab = viewSubscription
+		m.syncViewports()
+		assertZonesPresent("subscription", "sub:copy", "sub:preset", "sub:menu")
+		m, _ = clickZoneCenter(t, m, "sub:preset")
+		if m.form == nil || m.form.kind != formKindActionMenu || len(m.form.menuItems) != 3 {
+			t.Fatalf("sub:preset @ %dx%d should open 3-tier preset menu, form=%v", sz.w, sz.h, m.form)
+		}
+		m, cmd = clickZoneCenter(t, m, "modal:menu:0")
+		m = drainCmds(m, cmd, 8)
+		if m.rawState == nil || m.rawState.Routing.ClientProfile.Preset != "minimal" {
+			t.Errorf("selecting minimal tier via sub:preset @ %dx%d did not persist preset", sz.w, sz.h)
+		}
+
+		// 6. 内核与维护：按子页直出安全 L1，停服/卸载留 L3 二次确认。
+		m.activeTab = viewCore
+		m.coreSub = coreSubService
+		assertZonesPresent("core/service", "core:reload", "core:restart", "core:check", "core:upgrade", "core:menu")
+		for _, zid := range []string{"core:reload", "core:restart", "core:check"} {
+			m, cmd = clickZoneCenter(t, m, zid)
+			if cmd == nil || !m.busy {
+				t.Errorf("%s @ %dx%d should trigger action", zid, sz.w, sz.h)
+			}
+			m.finishBusy()
+		}
+		m, _ = clickZoneCenter(t, m, "core:upgrade")
+		if m.form == nil || m.form.kind != formKindStandard {
+			t.Errorf("core:upgrade @ %dx%d should open install/upgrade form", sz.w, sz.h)
+		}
+		m.form = nil
+
+		m.coreSub = coreSubLogs
+		m.syncViewports()
+		assertZonesPresent("core/logs", "core:logs", "core:menu")
+		m, cmd = clickZoneCenter(t, m, "core:logs")
+		if cmd == nil || !m.busy {
+			t.Errorf("core:logs @ %dx%d should fetch logs", sz.w, sz.h)
+		}
+		m.finishBusy()
+
+		m.coreSub = coreSubAPI
+		assertZonesPresent("core/api", "core:api", "core:menu")
+		m, _ = clickZoneCenter(t, m, "core:api")
+		if m.form == nil || m.form.kind != formKindStandard {
+			t.Errorf("core:api @ %dx%d should open API form", sz.w, sz.h)
+		}
+		m.form = nil
+
+		m.coreSub = coreSubState
+		m.syncViewports()
+		assertZonesPresent("core/state", "core:export", "core:override", "core:menu")
+		m, _ = clickZoneCenter(t, m, "core:export")
+		if m.form == nil || m.form.kind != formKindStandard {
+			t.Errorf("core:export @ %dx%d should open export form", sz.w, sz.h)
+		}
+		m.form = nil
+		m, _ = clickZoneCenter(t, m, "core:override")
+		if m.form == nil || m.form.kind != formKindStandard {
+			t.Errorf("core:override @ %dx%d should open override form", sz.w, sz.h)
+		}
+		m.form = nil
+
+		// 确认 L3 停服操作必须弹出默认取消的二次确认框，绝不绕过。
+		m, _ = clickZoneCenter(t, m, "core:menu")
+		if m.form == nil || m.form.kind != formKindActionMenu {
+			t.Fatalf("core:menu @ %dx%d should open core menu", sz.w, sz.h)
+		}
+		stopIdx := -1
+		for i, it := range m.form.menuItems {
+			if it.Value == "stop" {
+				stopIdx = i
+				break
+			}
+		}
+		if stopIdx < 0 {
+			t.Fatalf("core menu missing 'stop' action")
+		}
+		m, _ = clickZoneCenter(t, m, fmt.Sprintf("modal:menu:%d", stopIdx))
+		if m.form == nil || m.form.kind != formKindConfirm || m.form.confirmValue {
+			t.Fatalf("stopping service must show default-cancel confirm dialog, form=%+v", m.form)
+		}
+		m.form = nil
+	}
+}

@@ -88,6 +88,21 @@ func (m *Model) openProtocolReadinessGuide(p service.ProtocolSummary) tea.Cmd {
 	return m.openProtoEditFormWithMode(p, true)
 }
 
+func (m *Model) randomPortSelectedProtocol(p service.ProtocolSummary) tea.Cmd {
+	preferCDN := m.isCDNProtocol(p.Name)
+	return m.runActionMsg("正在为 "+p.DisplayName+" 分配随机空闲端口...", true, func(ctx context.Context) (string, noticeKind, error) {
+		res, err := m.svc.PortSetRandom(ctx, p.Name, preferCDN)
+		if err != nil {
+			return "随机分配端口", noticeErr, err
+		}
+		summary := fmt.Sprintf("已为 %s 分配随机空闲端口 %d", p.DisplayName, res.Port)
+		if len(res.Warnings) > 0 {
+			return summary + " · " + strings.Join(res.Warnings, "; "), noticeWarn, nil
+		}
+		return summary, noticeOK, nil
+	})
+}
+
 func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 	toggleLabel := "启用该协议"
 	toggleDesc := "启动监听并自动放行防火墙端口"
@@ -115,8 +130,8 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 		)
 	}
 	return m.openActionMenu(
-		"协议操作 · "+p.DisplayName,
-		"选择要对当前协议执行的操作",
+		"更多操作 · "+p.DisplayName,
+		"包含中低频调优与高危凭据重置（常用操作已直出）",
 		helpProtocols,
 		items,
 		func(action string) tea.Cmd {
@@ -131,18 +146,7 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 			case "edit":
 				return m.openProtoEditForm(p)
 			case "random_port":
-				preferCDN := m.isCDNProtocol(p.Name)
-				return m.runActionMsg("正在为 "+p.DisplayName+" 分配随机空闲端口...", true, func(ctx context.Context) (string, noticeKind, error) {
-					res, err := m.svc.PortSetRandom(ctx, p.Name, preferCDN)
-					if err != nil {
-						return "随机分配端口", noticeErr, err
-					}
-					summary := fmt.Sprintf("已为 %s 分配随机空闲端口 %d", p.DisplayName, res.Port)
-					if len(res.Warnings) > 0 {
-						return summary + " · " + strings.Join(res.Warnings, "; "), noticeWarn, nil
-					}
-					return summary, noticeOK, nil
-				})
+				return m.randomPortSelectedProtocol(p)
 			case "reset_cred":
 				return m.openConfirmDialog(
 					"确认重置 "+p.DisplayName+" 连接凭据？",
@@ -656,19 +660,24 @@ func (m Model) renderProtocols(w int) string {
 		lines = append(lines, m.zones.mark(fmt.Sprintf("proto:row:%d", i), styled))
 	}
 
-	protoBtns := renderToolbar(
-		m.zones.mark("proto:toggle", m.theme.btnPrimary("启停/配置启用 Space")),
-		m.zones.mark("proto:menu", m.theme.btnSecondary("快捷操作 a")),
+	sel := m.protocols[safeIndex(m.protoCursor, len(m.protocols))]
+	toggleLabel := "启停切换 Space"
+	if !sel.Enabled && !sel.Ready {
+		toggleLabel = "配置并启用 Space"
+	}
+	protoBtns := renderToolbarWrap(tableInnerW,
+		m.zones.mark("proto:toggle", m.theme.btnPrimary(toggleLabel)),
+		m.zones.mark("proto:edit", m.theme.btnSecondary("编辑参数 e")),
+		m.zones.mark("proto:randport", m.theme.btnSecondary("换随机端口")),
+		m.zones.mark("proto:menu", m.theme.btnSecondary("更多操作 a")),
 	)
-	footerBlock := strings.Join([]string{protoBtns, m.theme.muted.Render("提示：单击选中行 · 双击打开操作菜单 · e 编辑参数")}, "\n")
+	footerBlock := strings.Join([]string{protoBtns, m.theme.muted.Render("提示：单击选中行 · 双击更多操作 · e 编辑参数 · Space 启停/配置")}, "\n")
 	leftBody := strings.Join(lines, "\n")
 	if w >= wideBreakpoint {
 		leftBody = pinBottomInCard(leftBody, footerBlock, ctx.bodyH, true)
 	} else {
 		leftBody = leftBody + "\n\n" + footerBlock
 	}
-
-	sel := m.protocols[safeIndex(m.protoCursor, len(m.protocols))]
 	detailLines := []string{
 		m.theme.kv("当前状态", protocolStatusBadge(m.theme, sel)),
 		m.theme.kv("协议分组", displayProtocolGroup(sel.Group)),
