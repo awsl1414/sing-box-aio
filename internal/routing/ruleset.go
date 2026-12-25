@@ -342,16 +342,18 @@ func PresetRules(preset string, blockAds bool) []PresetGroup {
 	switch p {
 	case PresetMinimal:
 		groups = append(groups,
-			PresetGroup{Name: "cn", Outbound: OutboundDirect, RuleSets: []string{"cn", "cnip"}, Action: "route"},
+			PresetGroup{Name: "cn", Outbound: OutboundDirect, RuleSets: []string{"cn"}, Action: "route"},
 			PresetGroup{Name: "proxy", Outbound: OutboundProxy, RuleSets: []string{"proxy"}, Action: "route"},
+			PresetGroup{Name: "cnip", Outbound: OutboundDirect, RuleSets: []string{"cnip"}, Action: "route"},
 		)
 	case PresetBalanced:
 		groups = append(groups,
 			PresetGroup{Name: "ai", Outbound: "ai", RuleSets: []string{"ai"}, Action: "route"},
 			PresetGroup{Name: "media", Outbound: "media", RuleSets: []string{"media"}, Action: "route"},
 			PresetGroup{Name: "telegram", Outbound: "telegram", RuleSets: []string{"telegramip"}, Action: "route"},
-			PresetGroup{Name: "cn", Outbound: OutboundDirect, RuleSets: []string{"cn", "cnip"}, Action: "route"},
+			PresetGroup{Name: "cn", Outbound: OutboundDirect, RuleSets: []string{"cn"}, Action: "route"},
 			PresetGroup{Name: "proxy", Outbound: OutboundProxy, RuleSets: []string{"proxy"}, Action: "route"},
+			PresetGroup{Name: "cnip", Outbound: OutboundDirect, RuleSets: []string{"cnip"}, Action: "route"},
 		)
 	case PresetFull:
 		groups = append(groups,
@@ -365,8 +367,9 @@ func PresetRules(preset string, blockAds bool) []PresetGroup {
 			PresetGroup{Name: "apple", Outbound: OutboundDirect, RuleSets: []string{"apple"}, Action: "route"},
 			PresetGroup{Name: "microsoft", Outbound: OutboundDirect, RuleSets: []string{"microsoft"}, Action: "route"},
 			PresetGroup{Name: "google", Outbound: OutboundDirect, RuleSets: []string{"google"}, Action: "route"},
-			PresetGroup{Name: "cn", Outbound: OutboundDirect, RuleSets: []string{"cn", "cnip"}, Action: "route"},
+			PresetGroup{Name: "cn", Outbound: OutboundDirect, RuleSets: []string{"cn"}, Action: "route"},
 			PresetGroup{Name: "proxy", Outbound: OutboundProxy, RuleSets: []string{"proxy"}, Action: "route"},
+			PresetGroup{Name: "cnip", Outbound: OutboundDirect, RuleSets: []string{"cnip"}, Action: "route"},
 		)
 	default:
 		return nil

@@ -3,6 +3,7 @@ package render
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/awsl1414/sing-box-aio/internal/routing"
@@ -36,8 +37,8 @@ func RenderClientSingBox(st *state.State, opts ClientRenderOptions) ([]byte, err
 		"dns": buildClientSingBoxDNS(st),
 		"http_clients": []map[string]any{
 			{
-				"tag":    DefaultHTTPClientTag,
-				"detour": ClientGroupDirect,
+				// sing-box 1.14.11 run 拒绝指向空 direct 出站的 detour，省略即走默认直连拨号。
+				"tag": DefaultHTTPClientTag,
 			},
 			{
 				"tag":    DefaultProxyHTTPClientTag,
@@ -105,12 +106,21 @@ func buildClientSingBoxDNS(st *state.State) map[string]any {
 	if ipv6Enabled {
 		fakeIPQueryTypes = []string{"A", "AAAA"}
 	}
+	rules = append(rules, map[string]any{
+		"rule_set": []string{"cn"},
+		"action":   "route",
+		"server":   "dns-local",
+	})
+	// 已知海外域名规则集直接返回 FakeIP，避免先发往国内本地 DNS 造成泄漏与额外延迟。
+	if proxyDomainSets := collectClientProxyDomainRuleSets(st); len(proxyDomainSets) > 0 {
+		rules = append(rules, map[string]any{
+			"rule_set":   proxyDomainSets,
+			"query_type": fakeIPQueryTypes,
+			"action":     "route",
+			"server":     "dns-fakeip",
+		})
+	}
 	rules = append(rules,
-		map[string]any{
-			"rule_set": []string{"cn"},
-			"action":   "route",
-			"server":   "dns-local",
-		},
 		map[string]any{
 			"action": "evaluate",
 			"server": "dns-local",
@@ -581,6 +591,43 @@ func clientSingBoxOutbound(outbound string) string {
 	return clientGroupTarget(outbound)
 }
 
+// collectClientProxyDomainRuleSets 从当前生效客户端规则派生需前置走 FakeIP 的海外域名规则集，
+// 排除直连/拦截出站（含 full 预设的 apple/microsoft/google 国内子集）、内置保留集与 IP 规则集。
+func collectClientProxyDomainRuleSets(st *state.State) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, r := range routing.EffectiveClientRules(st) {
+		if r.Final {
+			continue
+		}
+		ob := strings.ToLower(strings.TrimSpace(r.Outbound))
+		if ob == routing.OutboundDirect || ob == routing.OutboundReject || ob == routing.OutboundBlock {
+			continue
+		}
+		for _, tag := range r.RuleSets {
+			t := strings.TrimSpace(tag)
+			if t == "" || t == "private" || t == "cn" || t == "ads" || t == ClientFakeIPRulesetTag || isIPRuleset(t) {
+				continue
+			}
+			if _, ok := seen[t]; ok {
+				continue
+			}
+			seen[t] = struct{}{}
+			out = append(out, t)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// clientSingBoxDefaultHTTPClient 在自托管镜像时直连用户海外 VPS，其余镜像经代理拉取避免国内冷启动卡死。
+func clientSingBoxDefaultHTTPClient(st *state.State) string {
+	if strings.EqualFold(strings.TrimSpace(st.Routing.Ruleset.Mirror), routing.MirrorSelfHosted) {
+		return DefaultHTTPClientTag
+	}
+	return DefaultProxyHTTPClientTag
+}
+
 func buildClientSingBoxRoute(st *state.State, resolvedSets []routing.ResolvedRuleset) map[string]any {
 	rules := []map[string]any{
 		{"action": "sniff"},
@@ -590,6 +637,14 @@ func buildClientSingBoxRoute(st *state.State, resolvedSets []routing.ResolvedRul
 	for _, r := range routing.EffectiveClientRules(st) {
 		if r.Final {
 			continue
+		}
+		// 仅在预设 cnip 兜底规则前本地解析：已知国内外域名已在前序匹配完，
+		// 可确保 HTTP/SOCKS/Mixed 代理模式下冷门国内站与 TUN 模式一致命中 cnip 直连。
+		if r.Source == routing.SourcePreset && slices.Contains(r.RuleSets, "cnip") {
+			rules = append(rules, map[string]any{
+				"action": "resolve",
+				"server": "dns-local",
+			})
 		}
 		if rule, ok := buildMatchRule(r.RuleSets, r.Domains, r.IPCIDRs, clientSingBoxOutbound(r.Outbound)); ok {
 			rules = append(rules, rule)
@@ -610,7 +665,7 @@ func buildClientSingBoxRoute(st *state.State, resolvedSets []routing.ResolvedRul
 		"default_domain_resolver": map[string]any{
 			"server": "dns-local",
 		},
-		"default_http_client":   DefaultHTTPClientTag,
+		"default_http_client":   clientSingBoxDefaultHTTPClient(st),
 		"auto_detect_interface": true,
 		"rules":                 rules,
 		"rule_set":              ruleSets,

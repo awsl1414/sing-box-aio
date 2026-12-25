@@ -456,7 +456,7 @@ func EffectiveServerRules(st *state.State) []RuleSpec {
 }
 
 // EffectiveClientRules 输出严格排序后的客户端生效规则链：
-// private/privateip 保护 -> 已启用的 custom_rules(client/both) -> 客户端预设规则集 -> final。
+// private/privateip -> 已启用的 custom_rules(client/both) -> 预设规则组（cn 在 proxy 前，cnip 在 proxy 后）-> final。
 // fakeip-filter 仅用于 DNS 层过滤，不进入数据面路由规则链。
 func EffectiveClientRules(st *state.State) []RuleSpec {
 	if st == nil {

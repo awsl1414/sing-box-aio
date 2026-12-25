@@ -175,8 +175,8 @@ func RenderServerConfig(st *state.State, opts ServerRenderOptions) ([]byte, erro
 		},
 		"http_clients": []map[string]any{
 			{
-				"tag":    DefaultHTTPClientTag,
-				"detour": "direct",
+				// sing-box 1.14.11 run 拒绝指向空 direct 出站的 detour，省略即走默认直连拨号。
+				"tag": DefaultHTTPClientTag,
 			},
 		},
 		"inbounds":     inbounds,

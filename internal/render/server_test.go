@@ -153,6 +153,21 @@ func TestRenderServerConfigPrimaryDefaults(t *testing.T) {
 	if route["default_http_client"] != DefaultHTTPClientTag {
 		t.Fatalf("route.default_http_client = %v, want %q", route["default_http_client"], DefaultHTTPClientTag)
 	}
+	// sing-box 1.14.11 run 会因空 direct detour 致命崩溃，http-client-direct 严禁含 detour。
+	httpClients := doc["http_clients"].([]any)
+	var sawDirectHC bool
+	for _, item := range httpClients {
+		m := item.(map[string]any)
+		if m["tag"] == DefaultHTTPClientTag {
+			sawDirectHC = true
+			if _, hasDetour := m["detour"]; hasDetour {
+				t.Fatalf("server http_client %q must omit detour, got %+v", DefaultHTTPClientTag, m)
+			}
+		}
+	}
+	if !sawDirectHC {
+		t.Fatalf("server http_clients missing %q: %+v", DefaultHTTPClientTag, httpClients)
+	}
 	rules := route["rules"].([]any)
 	if first := rules[0].(map[string]any); first["action"] != "sniff" {
 		t.Fatalf("first route rule must be action=sniff, got %+v", first)

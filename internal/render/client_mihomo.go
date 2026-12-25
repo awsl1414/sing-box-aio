@@ -32,9 +32,11 @@ type mihomoDNS struct {
 	EnhancedMode          string              `yaml:"enhanced-mode"`
 	FakeIPRange           string              `yaml:"fake-ip-range"`
 	FakeIPFilter          []string            `yaml:"fake-ip-filter"`
+	RespectRules          bool                `yaml:"respect-rules,omitempty"`
 	DefaultNameserver     []string            `yaml:"default-nameserver"`
-	Nameserver            []string            `yaml:"nameserver"`
 	ProxyServerNameserver []string            `yaml:"proxy-server-nameserver"`
+	DirectNameserver      []string            `yaml:"direct-nameserver,omitempty"`
+	Nameserver            []string            `yaml:"nameserver"`
 	NameserverPolicy      map[string][]string `yaml:"nameserver-policy"`
 }
 
@@ -53,6 +55,7 @@ type mihomoRuleProvider struct {
 	Format   string `yaml:"format"`
 	URL      string `yaml:"url"`
 	Path     string `yaml:"path"`
+	Proxy    string `yaml:"proxy,omitempty"`
 	Interval int    `yaml:"interval"`
 }
 
@@ -73,6 +76,11 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 		return nil, err
 	}
 
+	// 非自托管规则集经代理拉取，避免 final_policy=direct 时在国内直连 GitHub 冷启动卡死。
+	providerProxy := ""
+	if !strings.EqualFold(strings.TrimSpace(st.Routing.Ruleset.Mirror), routing.MirrorSelfHosted) {
+		providerProxy = ClientGroupProxy
+	}
 	providers := make(map[string]mihomoRuleProvider, len(resolvedSets))
 	for _, rs := range resolvedSets {
 		behavior := "domain"
@@ -85,6 +93,7 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 			Format:   routing.FormatMRS,
 			URL:      rs.MRSURL,
 			Path:     fmt.Sprintf("./ruleset/%s.%s", rs.LogicalName, routing.FormatMRS),
+			Proxy:    providerProxy,
 			Interval: 86400,
 		}
 	}
@@ -104,11 +113,16 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 			EnhancedMode:          "fake-ip",
 			FakeIPRange:           "198.18.0.0/15",
 			FakeIPFilter:          []string{"+.lan", "+.local", "rule-set:" + ClientFakeIPRulesetTag},
+			RespectRules:          true,
 			DefaultNameserver:     []string{"223.5.5.5", "119.29.29.29"},
-			Nameserver:            []string{"https://1.1.1.1/dns-query", "https://dns.google/dns-query"},
-			ProxyServerNameserver: []string{"https://223.5.5.5/dns-query"},
+			ProxyServerNameserver: []string{"https://223.5.5.5/dns-query", "https://doh.pub/dns-query"},
+			DirectNameserver:      []string{"https://223.5.5.5/dns-query", "https://doh.pub/dns-query"},
+			Nameserver: []string{
+				"https://1.1.1.1/dns-query#" + ClientGroupProxy,
+				"https://dns.google/dns-query#" + ClientGroupProxy,
+			},
 			NameserverPolicy: map[string][]string{
-				"rule-set:private,cn": {"https://223.5.5.5/dns-query"},
+				"rule-set:private,cn": {"https://223.5.5.5/dns-query", "https://doh.pub/dns-query"},
 			},
 		},
 		Proxies:       proxies,
@@ -570,7 +584,8 @@ func buildMihomoRules(st *state.State) []string {
 			continue
 		}
 		for _, tag := range r.RuleSets {
-			if isIPRuleset(tag) {
+			// cnip 排在 proxy 之后，省略 no-resolve 以便冷门国内域名解析后精准直连并由 direct-nameserver 获取国内 CDN IP。
+			if isIPRuleset(tag) && tag != "cnip" {
 				rules = append(rules, fmt.Sprintf("RULE-SET,%s,%s,no-resolve", tag, target))
 			} else {
 				rules = append(rules, fmt.Sprintf("RULE-SET,%s,%s", tag, target))

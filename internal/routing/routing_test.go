@@ -800,7 +800,7 @@ func TestRulesCRUDMoveAndPriority(t *testing.T) {
 		t.Fatalf("unexpected final server rule: %+v", effSrv[len(effSrv)-1])
 	}
 
-	// 客户端规则优先级契约：private -> custom(client/both) -> preset(跳过 private/fakeip-filter) -> final。
+	// 客户端规则优先级契约：private -> custom(client/both) -> preset(ads -> 服务组 -> cn -> proxy -> cnip) -> final。
 	st.Routing.ClientProfile.Preset = PresetBalanced
 	st.Routing.ClientProfile.BlockAds = true
 	st.Routing.ClientProfile.FinalPolicy = OutboundDirect
@@ -815,6 +815,7 @@ func TestRulesCRUDMoveAndPriority(t *testing.T) {
 		"preset-telegram",
 		"preset-cn",
 		"preset-proxy",
+		"preset-cnip",
 		"builtin-final",
 	}
 	gotCliIDs := make([]string, len(effCli))
@@ -826,6 +827,58 @@ func TestRulesCRUDMoveAndPriority(t *testing.T) {
 	}
 	if effCli[len(effCli)-1].Outbound != OutboundDirect || !effCli[len(effCli)-1].Final {
 		t.Fatalf("unexpected final client rule: %+v", effCli[len(effCli)-1])
+	}
+
+	// 验证全部三档预设均将 cn 与 cnip 拆分为独立规则组，且 cn 在 proxy 前、cnip 在 proxy 后。
+	presetOrderCases := []struct {
+		preset  string
+		wantIDs []string
+	}{
+		{
+			preset: PresetMinimal,
+			wantIDs: []string{
+				"builtin-private", "cr-both", "cr-cli",
+				"preset-ads", "preset-cn", "preset-proxy", "preset-cnip",
+				"builtin-final",
+			},
+		},
+		{
+			preset: PresetBalanced,
+			wantIDs: []string{
+				"builtin-private", "cr-both", "cr-cli",
+				"preset-ads", "preset-ai", "preset-media", "preset-telegram",
+				"preset-cn", "preset-proxy", "preset-cnip",
+				"builtin-final",
+			},
+		},
+		{
+			preset: PresetFull,
+			wantIDs: []string{
+				"builtin-private", "cr-both", "cr-cli",
+				"preset-ads", "preset-ai", "preset-netflix", "preset-disney", "preset-youtube",
+				"preset-media", "preset-telegram", "preset-games",
+				"preset-apple", "preset-microsoft", "preset-google",
+				"preset-cn", "preset-proxy", "preset-cnip",
+				"builtin-final",
+			},
+		},
+	}
+	for _, tc := range presetOrderCases {
+		st.Routing.ClientProfile.Preset = tc.preset
+		rules := EffectiveClientRules(st)
+		gotIDs := make([]string, len(rules))
+		for i, r := range rules {
+			gotIDs[i] = r.ID
+			if r.ID == "preset-cn" && !reflect.DeepEqual(r.RuleSets, []string{"cn"}) {
+				t.Fatalf("preset %s: preset-cn RuleSets=%v, want [cn]", tc.preset, r.RuleSets)
+			}
+			if r.ID == "preset-cnip" && !reflect.DeepEqual(r.RuleSets, []string{"cnip"}) {
+				t.Fatalf("preset %s: preset-cnip RuleSets=%v, want [cnip]", tc.preset, r.RuleSets)
+			}
+		}
+		if !reflect.DeepEqual(gotIDs, tc.wantIDs) {
+			t.Fatalf("preset %s: EffectiveClientRules order=%v, want %v", tc.preset, gotIDs, tc.wantIDs)
+		}
 	}
 
 	// 幂等删除与释放引用后可删除外部出口。

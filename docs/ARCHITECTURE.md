@@ -325,6 +325,8 @@ sbaio                                   # TTY 进入 TUI；非 TTY 输出帮助�
 
 ### 5.6 双端分流规则、同源规则集与无环出口（`internal/routing/` & `internal/state/validate.go`）
 - 以逻辑规则名对称映射 `dustinwin`（默认）/ `metacubex`（缺失条目如 `fakeip-filter` 显式回退至 `dustinwin` 防静默 404）/ `custom` 的 `.srs` 与 `.mrs` 地址。
+- 客户端三档预设统一拆分 `cn`（域名）与 `cnip`（IP）为独立规则组，生效链严格为：`private/privateip` → `custom_rules` → `ads`（若开启）→ 专有服务与国内子集 → `cn` → `proxy` → `cnip` → `final`。
+- 双核客户端 DNS 与规则集引导：`sing-box 1.14+` 省略 `http-client-direct` 的 `detour`（规避空 `direct` detour 运行时崩溃），非 `self-hosted` 镜像默认经 `http-client-proxy` 下载 `.srs`，并在 `eval-local` 前将海外域名规则集直走 `dns-fakeip`、在预设 `cnip` 前插入 `action: resolve, server: dns-local`；`Mihomo` 采用无 `fallback-filter` / 无 MMDB 的 DNS 架构（`respect-rules: true` + `direct-nameserver` / `proxy-server-nameserver` + 带 `#🚀 节点选择` 的海外 DoH），非 `self-hosted` 规则集设置 `proxy: "🚀 节点选择"`，且仅 `cnip` 省略 `,no-resolve`。
 - 客户端策略分组通过 `internal/render/client_common.go` 的 `ClientGroup*` 常量作为单一事实源，保证 Sing-box 与 Mihomo 展示名称一致。
 - 外部出口 `detour` 链经 `ValidateExternalOutboundDetours` 执行存在性检查与三色 DFS 环路检测，严禁自引用、引用未启用的 `warp` 或任意长度循环。
 
