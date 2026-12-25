@@ -133,7 +133,7 @@ func TestRemainingRoutesCoreSubAndDefaultService(t *testing.T) {
 		t.Fatalf("expected Applied=false when server has no ruleset rules, res=%+v err=%v", rsRes, err)
 	}
 
-	// Ruleset provider & custom rules CRUD/Move
+	// 规则集源切换与自定义规则增删改移动
 	provider := routing.ProviderMetaCubeX
 	mirror := routing.MirrorJSDelivr
 	if _, err := env.svc.RouteRulesetSetProvider(ctx, RulesetProviderOptions{Provider: &provider, Mirror: &mirror}); err != nil {
@@ -155,7 +155,7 @@ func TestRemainingRoutesCoreSubAndDefaultService(t *testing.T) {
 		t.Fatalf("RouteCustomRuleDel: %v", err)
 	}
 
-	// WARP register / disable / enable
+	// WARP 注册、禁用与重新启用
 	priv, _, _ := routing.GenerateWARPKeyPair()
 	env.svc.deps.RegisterWARP = func(_ context.Context, _ routing.WARPRegisterOptions) (state.WARPConfig, error) {
 		return state.WARPConfig{
@@ -192,7 +192,7 @@ func TestRemainingRoutesCoreSubAndDefaultService(t *testing.T) {
 		t.Fatalf("CoreAPIDisable: %v", err)
 	}
 
-	// SubServer / GitLab / Telegram Disable
+	// SubServer / GitLab / Telegram 禁用
 	if _, err := env.svc.SubServerDisable(ctx); err != nil {
 		t.Fatalf("SubServerDisable: %v", err)
 	}
@@ -262,7 +262,7 @@ func (f *fakeECHCore) GenerateECHKeypair(_ context.Context, serverName ...string
 
 func TestBatch5BServiceRegressions(t *testing.T) {
 	t.Run("Init rejects occupied or colliding ports without side effects and honors explicit AutoResolvePorts", func(t *testing.T) {
-		// 1. 默认 AutoResolvePorts=false 且 443 被占用：返回 port_in_use + *InitPortConflictError，且不写 state.json。
+		// 默认 AutoResolvePorts=false 且 443 被占用：返回 port_in_use + *InitPortConflictError，且不写 state.json。
 		env := newTestEnv(t, false)
 		portAvail := func(network string, port int) bool {
 			return !(network == "tcp" && (port == 443 || port == 14443))
@@ -300,7 +300,7 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 			t.Fatalf("expected state.json NOT to be created on conflict, statErr=%v", statErr)
 		}
 
-		// 2. 任意拟启用端口（hysteria2 / anytls / sub-server）被占用也必须拦截。
+		// 任意拟启用端口（hysteria2 / anytls / sub-server）被占用也必须拦截。
 		envMulti := newTestEnv(t, false)
 		_, err = envMulti.svc.Init(context.Background(), InitOptions{
 			ConfigPath:      envMulti.configPath,
@@ -323,7 +323,7 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 			t.Fatalf("expected state.json NOT to be created on multi-port conflict, statErr=%v", statErr)
 		}
 
-		// 3. 内部同传输层互撞（VLESSPort == AnyTLSPort）必须标记 internal_conflict 并给出互不重叠的建议端口。
+		// 内部同传输层互撞（VLESSPort == AnyTLSPort）必须标记 internal_conflict 并给出互不重叠的建议端口。
 		envCollide := newTestEnv(t, false)
 		_, err = envCollide.svc.Init(context.Background(), InitOptions{
 			ConfigPath:      envCollide.configPath,
@@ -340,7 +340,7 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 			t.Fatalf("expected distinct free SuggestedPort, got %+v", collideErr.Conflicts[0])
 		}
 
-		// 4. 显式传入被占用端口且 AutoResolvePorts=false 同样拦截。
+		// 显式传入被占用端口且 AutoResolvePorts=false 同样拦截。
 		envBusyExplicit := newTestEnv(t, false)
 		if _, err := envBusyExplicit.svc.Init(context.Background(), InitOptions{
 			ConfigPath:      envBusyExplicit.configPath,
@@ -351,7 +351,7 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 			t.Fatalf("expected occupied explicit VLESSPort to fail, got %v", err)
 		}
 
-		// 5. 显式授权 AutoResolvePorts=true 时按建议端口成功初始化并记录 Warnings。
+		// 显式授权 AutoResolvePorts=true 时按建议端口成功初始化并记录 Warnings。
 		res, err := env.svc.Init(context.Background(), InitOptions{
 			ConfigPath:       env.configPath,
 			SelfSignSNI:      "init.example.com",
@@ -376,7 +376,7 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 			t.Fatalf("expected explicit port adjustment warning, got %v", res.Warnings)
 		}
 
-		// 6. 显式指定全部空闲端口直接成功且无冲突警告。
+		// 显式指定全部空闲端口直接成功且无冲突警告。
 		env2 := newTestEnv(t, false)
 		res2, err := env2.svc.Init(context.Background(), InitOptions{
 			ConfigPath:      env2.configPath,

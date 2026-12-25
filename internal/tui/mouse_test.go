@@ -58,7 +58,7 @@ func cmdProducesClipboard(cmd tea.Cmd) bool {
 }
 
 func TestHitRegistryWidthStripNestingAndNilSafe(t *testing.T) {
-	// 1. nil-safe。
+	// nil-safe 检查。
 	var nilReg *hitRegistry
 	if got := nilReg.mark("a", "中文"); got != "中文" {
 		t.Fatalf("nil mark = %q, want 中文", got)
@@ -73,7 +73,7 @@ func TestHitRegistryWidthStripNestingAndNilSafe(t *testing.T) {
 		t.Fatal("nil rectFor should return false")
 	}
 
-	// 2. 零显示宽度断言（含 CJK 与 ANSI 样式）。
+	// 零显示宽度断言（含 CJK 与 ANSI 样式）。
 	reg := newHitRegistry()
 	styled := lipgloss.NewStyle().Bold(true).Render("中文按钮")
 	marked := reg.mark("btn", styled)
@@ -84,7 +84,7 @@ func TestHitRegistryWidthStripNestingAndNilSafe(t *testing.T) {
 		t.Fatalf("lipgloss.Width(mark(中文按钮)) = %d, want %d", got, want)
 	}
 
-	// 3. CJK 坐标、居中放置、并排卡片不串区、截断行无残留且安全闭合。
+	// CJK 坐标、居中放置、并排卡片不串区、截断行无残留且安全闭合。
 	leftCard := reg.mark("card:left", "左卡AB")
 	rightCard := reg.mark("card:right", "右卡CD")
 	joined := lipgloss.JoinHorizontal(lipgloss.Top, leftCard, "  ", rightCard)
@@ -126,7 +126,7 @@ func TestHitRegistryWidthStripNestingAndNilSafe(t *testing.T) {
 		t.Fatal("truncated row should auto-close and record its hitbox")
 	}
 
-	// 4. 并发 -race 安全验证。
+	// 并发 -race 安全验证。
 	var wg sync.WaitGroup
 	for g := range 8 {
 		wg.Add(1)
@@ -199,7 +199,7 @@ func TestMouseModeToggleAndFormDraftPreservation(t *testing.T) {
 }
 
 func TestGlobalViewsMouseClickDoubleClickAndWheel(t *testing.T) {
-	// A. 未初始化欢迎页：滚轮、单击医生/菜单/自定义/极速部署、屏蔽 tab:1。
+	// 未初始化欢迎页：滚轮、单击医生/菜单/自定义/极速部署、屏蔽 tab:1。
 	uninitPath, uninitSvc, _, _ := newTestFixture(t, false)
 	mu := NewModel(Options{StatePath: uninitPath, Service: uninitSvc})
 	mu, _ = updateWithCmd(mu, tea.WindowSizeMsg{Width: 100, Height: 34})
@@ -235,7 +235,7 @@ func TestGlobalViewsMouseClickDoubleClickAndWheel(t *testing.T) {
 	}
 	mu.finishBusy()
 
-	// B. 已初始化全 6 视图。
+	// 已初始化全 6 视图。
 	statePath, svc, _, _ := newTestFixture(t, true)
 	m := NewModel(Options{StatePath: statePath, Service: svc})
 	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 120, Height: 36})
@@ -314,7 +314,7 @@ func TestGlobalViewsMouseClickDoubleClickAndWheel(t *testing.T) {
 	}
 	m.form = nil
 
-	// 订阅页：5 个格式标签 + 滚轮滚动 viewport + 菜单按钮。
+	// 订阅页：5 个格式标签 + 滚轮滚动视口 + 菜单按钮。
 	m, _ = clickZoneCenter(t, m, "tab:4")
 	if m.activeTab != viewSubscription {
 		t.Fatalf("tab:4 should switch to subscription, got %d", m.activeTab)
@@ -404,7 +404,7 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 100, Height: 34})
 	m = loadSnapshot(t, m)
 
-	// 1. 动作菜单：长菜单滚轮、单击执行、点外部关闭、帮助零丢失、主题切换。
+	// 动作菜单：长菜单滚轮、单击执行、点外部关闭、帮助零丢失、主题切换。
 	longItems := make([]actionItem, 14)
 	for i := range longItems {
 		longItems[i] = actionItem{Label: fmt.Sprintf("操作 %d", i+1), Desc: "描述文案", Value: fmt.Sprintf("act_%d", i+1)}
@@ -450,7 +450,7 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 		t.Fatal("clicking outside modal:box should close action menu")
 	}
 
-	// 2. 安全确认框：左对齐双按钮、高危默认取消、busyWrite 写锁防连点重复触发。
+	// 安全确认框：左对齐双按钮、高危默认取消、busyWrite 写锁防连点重复触发。
 	confirmed := 0
 	m.openConfirmDialog("高危操作确认", "此操作不可撤销", "确认删除", "取消", "", false, func() tea.Cmd {
 		confirmed++
@@ -482,7 +482,7 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 		t.Fatalf("modal:confirm:no must not execute callback: confirmed=%d", confirmed)
 	}
 
-	// 3. 标准 huh 表单：点内部不误关，末字段滚轮下不误提交。
+	// 标准 huh 表单：点内部不误关，末字段滚轮下不误提交。
 	submitted := false
 	fieldVal := "abc"
 	af := newActiveFormWithOptions(activeFormOptions{
@@ -507,7 +507,7 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 		t.Fatal("modal:cancel on standard form should dismiss without submitting")
 	}
 
-	// 4. 分步部署进度卡片期间阻断 tab 点击与滚轮，仅放行底栏工具胶囊。
+	// 分步部署进度卡片期间阻断 tab 点击与滚轮，仅放行底栏工具胶囊。
 	m.beginBusy("正在部署…", []string{"步骤 1", "步骤 2"})
 	m, _ = clickZoneCenter(t, m, "tab:3")
 	if m.activeTab != viewDashboard {
@@ -519,7 +519,7 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 	}
 	m.finishBusy()
 
-	// 5. busyWrite（无步骤）期间也必须屏蔽顶栏 tab 点击。
+	// busyWrite（无步骤）期间也必须屏蔽顶栏 tab 点击。
 	m.busy = true
 	m.busyWrite = true
 	m, _ = clickZoneCenter(t, m, "tab:2")
@@ -535,7 +535,7 @@ func TestOSC52ClipboardCopy(t *testing.T) {
 	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 110, Height: 36})
 	m = loadSnapshot(t, m)
 
-	// 1. 部署成功卡片：点击复制与按 c。
+	// 部署成功卡片：点击复制与按 c。
 	m.initSuccess = &initSuccessMsg{
 		Result: &service.InitResult{EnabledProtocols: []string{"vless_reality"}},
 		SubURL: "https://example.com/sub/test-token",
@@ -563,7 +563,7 @@ func TestOSC52ClipboardCopy(t *testing.T) {
 		t.Fatalf("success:sub should switch to subscription view, initSuccess=%v tab=%d", m.initSuccess, m.activeTab)
 	}
 
-	// 2. 订阅页：JSON 格式下优先复制对外订阅 URL；URI 格式下复制当前内容。
+	// 订阅页：JSON 格式下优先复制对外订阅 URL；URI 格式下复制当前内容。
 	m.subFmt = subFmtSingBox
 	m.refreshSubPreview()
 	m, cmd = clickZoneCenter(t, m, "sub:copy")
@@ -606,7 +606,7 @@ func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
 			}
 		}
 
-		// 1. 仪表盘。
+		// 仪表盘。
 		m.activeTab = viewDashboard
 		assertZonesPresent("dashboard", "dash:copy", "dash:sub", "dash:preset", "dash:reload", "dash:doctor", "dash:menu")
 		var cmd tea.Cmd
@@ -636,7 +636,7 @@ func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
 		}
 		m.finishBusy()
 
-		// 2. 协议与端口。
+		// 协议与端口。
 		m.activeTab = viewProtocols
 		assertZonesPresent("protocols", "proto:toggle", "proto:edit", "proto:randport", "proto:menu")
 		m, _ = clickZoneCenter(t, m, "proto:edit")
@@ -650,7 +650,7 @@ func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
 		}
 		m.finishBusy()
 
-		// 3. 证书中心。
+		// 证书中心。
 		m.activeTab = viewCerts
 		assertZonesPresent("certs", "cert:add", "cert:bind", "cert:sync", "cert:menu")
 		m, _ = clickZoneCenter(t, m, "cert:add")
@@ -669,7 +669,7 @@ func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
 		}
 		m.form = nil
 
-		// 4. 分流与隧道。
+		// 分流与隧道。
 		m.activeTab = viewRouting
 		m.routeSub = routeSubProfile
 		assertZonesPresent("routing/profile", "route:adblock", "route:final", "route:ipmode", "route:menu")
@@ -725,7 +725,7 @@ func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
 		}
 		m.form = nil
 
-		// 5. 订阅与通知：点击 sub:preset 弹出三档选择，切换后刷新预览。
+		// 订阅与通知：点击 sub:preset 弹出三档选择，切换后刷新预览。
 		m.activeTab = viewSubscription
 		m.syncViewports()
 		assertZonesPresent("subscription", "sub:copy", "sub:preset", "sub:menu")
@@ -739,7 +739,7 @@ func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
 			t.Errorf("selecting minimal tier via sub:preset @ %dx%d did not persist preset", sz.w, sz.h)
 		}
 
-		// 6. 内核与维护：按子页直出安全 L1，停服/卸载留 L3 二次确认。
+		// 内核与维护：按子页直出安全 L1，停服/卸载留 L3 二次确认。
 		m.activeTab = viewCore
 		m.coreSub = coreSubService
 		assertZonesPresent("core/service", "core:reload", "core:restart", "core:check", "core:upgrade", "core:menu")

@@ -717,7 +717,7 @@ func (m Model) renderProtocols(w int) string {
 			certColW = cw
 		}
 	}
-	const fixedCols = 2 + 8 + 1 + 1 + 4 + 1 + 5 + 1 + 7 + 1 // prefix + badge + group(4) + port(5) + transport(7) + gaps
+	const fixedCols = 2 + 8 + 1 + 1 + 4 + 1 + 5 + 1 + 7 + 1 // 前缀 + 徽章 + 分组(4) + 端口(5) + 传输层(7) + 列间距
 	availFlex := max(tableInnerW-fixedCols, 18)
 	if nameColW+certColW > availFlex {
 		certColW = min(certColW, max(availFlex/3, 8))

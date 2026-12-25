@@ -28,9 +28,7 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
 
-// ============================================================
-// Fake 依赖实现（完全离线）
-// ============================================================
+// 离线替身依赖实现
 
 type fakeCore struct {
 	mu           sync.Mutex
@@ -337,9 +335,7 @@ func (t *fakeTelegram) SendDocument(_ context.Context, filename string, _ []byte
 	return nil
 }
 
-// ============================================================
 // 测试夹具
-// ============================================================
 
 type testEnv struct {
 	dir        string
@@ -536,9 +532,7 @@ func makeEd25519CertFiles(t *testing.T, dir string, now time.Time) (certPath, ke
 	return certPath, keyPath
 }
 
-// ============================================================
 // Apply 流水线与回滚测试
-// ============================================================
 
 func TestApplyPipelineSuccess(t *testing.T) {
 	env := newTestEnv(t, true)
@@ -690,9 +684,7 @@ func TestApplySubRefresherFailureIsNonFatal(t *testing.T) {
 	}
 }
 
-// ============================================================
 // Init 与 Status 测试
-// ============================================================
 
 func TestInitAndStatus(t *testing.T) {
 	env := newTestEnv(t, false)
@@ -757,9 +749,7 @@ func TestInitAndStatus(t *testing.T) {
 	}
 }
 
-// ============================================================
 // 协议与端口跳跃测试
-// ============================================================
 
 func TestProtocolAndPortHopOperations(t *testing.T) {
 	env := newTestEnv(t, true)
@@ -826,9 +816,7 @@ func TestProtocolAndPortHopOperations(t *testing.T) {
 	}
 }
 
-// ============================================================
 // 证书管理中心、同步与 Telegram 告警测试
-// ============================================================
 
 func TestCertLifecycleSyncAndTelegramAlerts(t *testing.T) {
 	env := newTestEnv(t, true)
@@ -972,15 +960,13 @@ func TestCertLifecycleSyncAndTelegramAlerts(t *testing.T) {
 	}
 }
 
-// ============================================================
 // 分流、规则集同步、WARP、外部出口与隧道测试
-// ============================================================
 
 func TestRoutingWARPOutboundsAndTunnel(t *testing.T) {
 	env := newTestEnv(t, true)
 	ctx := context.Background()
 
-	// Tunnel
+	// Cloudflared 固定隧道
 	tok := "cf-token-123"
 	dom := "cf.example.com"
 	if _, err := env.svc.TunnelCloudflaredSet(ctx, CloudflaredSetOptions{Token: &tok, Domain: &dom}); err != nil {
@@ -993,7 +979,7 @@ func TestRoutingWARPOutboundsAndTunnel(t *testing.T) {
 		t.Fatalf("TunnelCloudflaredDisable: %v", err)
 	}
 
-	// Preset & client opts
+	// 客户端分流预设与独立开关
 	if len(env.svc.RoutePresetList()) != 3 {
 		t.Fatalf("expected 3 route presets")
 	}
@@ -1068,7 +1054,7 @@ func TestRoutingWARPOutboundsAndTunnel(t *testing.T) {
 		t.Fatalf("RouteIPStrategySet: %v", err)
 	}
 
-	// Ruleset sync（注入 fake，因服务端规则引用 ai，Updated>0 时应触发 Apply）。
+	// 规则集同步（注入替身；因服务端规则引用 ai，Updated>0 时应触发 Apply）。
 	env.svc.deps.SyncRulesets = func(_ context.Context, _ *state.State, _ routing.SyncOptions) (*routing.SyncReport, error) {
 		return &routing.SyncReport{CacheDir: env.cacheDir, Total: 2, Updated: 1, NotModified: 1}, nil
 	}
@@ -1093,9 +1079,7 @@ func TestRoutingWARPOutboundsAndTunnel(t *testing.T) {
 	}
 }
 
-// ============================================================
 // 内核控制、订阅服务与推送测试
-// ============================================================
 
 func TestCoreAndSubscriptionPush(t *testing.T) {
 	env := newTestEnv(t, true)
@@ -1164,9 +1148,7 @@ func TestCoreAndSubscriptionPush(t *testing.T) {
 	}
 }
 
-// ============================================================
 // Uninstall 测试（保留 vs Purge）
-// ============================================================
 
 func TestUninstallPreserveAndPurge(t *testing.T) {
 	t.Run("preserve state and certs by default", func(t *testing.T) {

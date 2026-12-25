@@ -37,7 +37,7 @@ const (
 
 	// FormatSRS 为 sing-box 二进制规则集后缀。
 	FormatSRS = "srs"
-	// FormatMRS 为 mihomo 二进制规则集后缀。
+	// FormatMRS 为 Mihomo 二进制规则集后缀。
 	FormatMRS = "mrs"
 
 	// KindDomain 表示域名规则集。

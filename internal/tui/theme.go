@@ -407,7 +407,7 @@ func scanANSISequence(s string, start int) int {
 	}
 	switch s[start+1] {
 	case '[':
-		// CSI: ESC [ [0x20-0x3F]* [0x40-0x7E]
+		// CSI 序列：ESC [ [0x20-0x3F]* [0x40-0x7E]
 		for j := start + 2; j < len(s); j++ {
 			c := s[j]
 			if c >= 0x40 && c <= 0x7E {
@@ -419,7 +419,7 @@ func scanANSISequence(s string, start int) int {
 		}
 		return len(s)
 	case ']':
-		// OSC: ESC ] ... (BEL | ESC \)
+		// OSC 序列：ESC ] ... (BEL | ESC \)
 		for j := start + 2; j < len(s); j++ {
 			if s[j] == '\x07' {
 				return j + 1

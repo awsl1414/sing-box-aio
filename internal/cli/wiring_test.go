@@ -19,7 +19,6 @@ import (
 func TestBatch7BCLIPortRandomCDNAndForce(t *testing.T) {
 	env := newCLITestEnv(t, true)
 
-	// port set --random --cdn-port --json
 	code, out, errOut := env.exec("port", "set", "vless_httpupgrade_ech", "--random", "--cdn-port", "--json")
 	mustOK(t, code, out, errOut, "port set --random --cdn-port")
 	var randResp struct {
@@ -50,7 +49,7 @@ func TestBatch7BCLIPortRandomCDNAndForce(t *testing.T) {
 }
 
 func TestBatch7BCLIGeoNAT64WireGuardAndGitLabLinks(t *testing.T) {
-	// 1. init --nat64-dns + status 人类输出 & --json
+	// init --nat64-dns 与 status 人类输出 / --json
 	env := newCLITestEnv(t, false)
 	env.svc = service.NewService(service.Deps{
 		Store:          state.NewStore(env.statePath),
@@ -111,7 +110,7 @@ func TestBatch7BCLIGeoNAT64WireGuardAndGitLabLinks(t *testing.T) {
 		t.Fatalf("unexpected status json data: %+v", stResp.Data)
 	}
 
-	// route nat64 set --disable / --enable --dns
+	// 运行时启停 NAT64 与冲突参数校验
 	code, out, errOut = env.exec("route", "nat64", "set", "--disable")
 	mustOK(t, code, out, errOut, "route nat64 set --disable")
 	code, out, errOut = env.exec("route", "nat64", "set", "--enable", "--dns", "2a00:1098:2b::1", "--json")
@@ -121,7 +120,7 @@ func TestBatch7BCLIGeoNAT64WireGuardAndGitLabLinks(t *testing.T) {
 		t.Fatalf("expected ExitUsage for conflicting --enable/--disable, got %d", code)
 	}
 
-	// 2. route outbound add --type wireguard ...
+	// route outbound add --type wireguard 渲染至 endpoints
 	code, out, errOut = env.exec(
 		"route", "outbound", "add",
 		"--tag", "wg-cli",
@@ -144,7 +143,7 @@ func TestBatch7BCLIGeoNAT64WireGuardAndGitLabLinks(t *testing.T) {
 		t.Fatalf("expected wg-cli rendered under endpoints:\n%s", string(rawCfg))
 	}
 
-	// 3. sub gitlab push 默认无明文 token；--with-token --qr 输出鉴权直链与二维码
+	// sub gitlab push 默认无明文 token；--with-token --qr 输出鉴权直链与二维码
 	const token = "glpat-cli-secret-999"
 	code, out, errOut = env.exec("sub", "gitlab", "set", "--base-url", "https://gitlab.example.com", "--project-id", "org/subs", "--branch", "main", "--token", token)
 	mustOK(t, code, out, errOut, "sub gitlab set")

@@ -134,7 +134,7 @@ func TestProtoEnablePortInUseHintUsesRandomPort(t *testing.T) {
 		return !(network == "udp" && port == tuicPort) && !(network == "tcp" && port == 19099)
 	}
 
-	// ProtoEnable host occupancy -> must hint --random-port (not plain --random)
+	// ProtoEnable 遇宿主机端口占用时应提示 --random-port（而非 --random）。
 	_, err = env.svc.ProtoEnableWithOptions(ctx, "tuic_v5", ProtoEnableOptions{})
 	if err == nil || app.AsAppError(err).Code != "port_in_use" {
 		t.Fatalf("expected port_in_use, got %v", err)
@@ -143,7 +143,7 @@ func TestProtoEnablePortInUseHintUsesRandomPort(t *testing.T) {
 		t.Fatalf("expected ProtoEnable host conflict error to mention --random-port, got %q", err.Error())
 	}
 
-	// ProtoEnable state conflict -> must hint --random-port
+	// ProtoEnable 遇 state.json 冲突时应提示 --random-port。
 	st.Protocols.AnyTLS.Port = vlessPort
 	if err := env.store.Save(st); err != nil {
 		t.Fatalf("save state: %v", err)
@@ -156,7 +156,7 @@ func TestProtoEnablePortInUseHintUsesRandomPort(t *testing.T) {
 		t.Fatalf("expected ProtoEnable state conflict error to mention --random-port, got %q", err.Error())
 	}
 
-	// PortSet host occupancy -> must hint --random (not --random-port)
+	// PortSet 遇宿主机端口占用时应提示 --random（而非 --random-port）。
 	_, err = env.svc.PortSetWithOptions(ctx, "tuic_v5", 19099, PortSetOptions{})
 	if err != nil && !strings.Contains(err.Error(), "--random") {
 		t.Fatalf("expected PortSet conflict error to mention --random, got %q", err.Error())
@@ -222,7 +222,7 @@ func TestPoorNetProtoAndCloudflaredOptions(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t, true)
 
-	// CDN multi-addresses set & clear
+	// CDN 多地址设置与清空
 	edges := []string{"edge1.example.com", "edge2.example.com"}
 	if _, err := env.svc.ProtoSetExtended(ctx, "vmess_ws", ProtoSetExtendedOptions{
 		ProtoSetOptions: ProtoSetOptions{CDNAddresses: &edges},
@@ -244,7 +244,7 @@ func TestPoorNetProtoAndCloudflaredOptions(t *testing.T) {
 		t.Fatalf("expected cleared vmess_ws cdn_addresses, got %v", st.Protocols.VMessWS.CDNAddresses)
 	}
 
-	// Cloudflared cdn_addresses
+	// Cloudflared CDN 多地址设置
 	cfEdges := []string{"cf1.example.com", "cf2.example.com"}
 	if _, err := env.svc.TunnelCloudflaredSet(ctx, CloudflaredSetOptions{CDNAddresses: &cfEdges}); err != nil {
 		t.Fatalf("TunnelCloudflaredSet cdn_addresses: %v", err)
@@ -254,7 +254,7 @@ func TestPoorNetProtoAndCloudflaredOptions(t *testing.T) {
 		t.Fatalf("expected 2 cloudflared cdn_addresses, got %v", st.Tunnel.Cloudflared.CDNAddresses)
 	}
 
-	// Protocol-level ip_mode override & rejection
+	// 协议级 ip_mode 覆写与非法协议拦截
 	ipBoth := "both"
 	if _, err := env.svc.ProtoSetExtended(ctx, "hysteria2", ProtoSetExtendedOptions{
 		ProtoSetOptions: ProtoSetOptions{IPMode: &ipBoth},
@@ -267,7 +267,7 @@ func TestPoorNetProtoAndCloudflaredOptions(t *testing.T) {
 		t.Fatalf("expected error setting ip_mode on vmess_ws")
 	}
 
-	// Hy2 Brutal bandwidth set (with warning), mismatch reject, disable
+	// Hysteria2 Brutal 带宽设置（含风险警告）、单边清零拦截与关闭
 	up, down := 50, 200
 	res, err := env.svc.ProtoSetExtended(ctx, "hysteria2", ProtoSetExtendedOptions{
 		ProtoSetOptions: ProtoSetOptions{UpMbps: &up, DownMbps: &down},
@@ -296,7 +296,7 @@ func TestPoorNetProtoAndCloudflaredOptions(t *testing.T) {
 			st.Protocols.Hysteria2.UpMbps, st.Protocols.Hysteria2.DownMbps, st.Protocols.Hysteria2.IPMode)
 	}
 
-	// Ensure unused imports aren't triggered if we add a quick doctor TCP dial helper check
+	// 占位引用，避免移除 net 与 time 导入。
 	_ = net.Dialer{Timeout: time.Second}
 }
 

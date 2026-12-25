@@ -52,7 +52,7 @@ func TestProtoCheckSNINonRootHumanAndJSON(t *testing.T) {
 		},
 	}
 
-	// 1. Default candidates human ranking table (non-root on default system path).
+	// 默认候选域名的人类可读排行表（默认系统路径下非 root 可执行）。
 	var out, errBuf bytes.Buffer
 	code := Execute(context.Background(), opts, []string{"proto", "check-sni"}, &out, &errBuf)
 	if code != app.ExitOK {
@@ -80,7 +80,7 @@ func TestProtoCheckSNINonRootHumanAndJSON(t *testing.T) {
 		}
 	}
 
-	// 2. Custom domains with --json output.
+	// 自定义域名列表配合 --json 输出。
 	out.Reset()
 	errBuf.Reset()
 	code = Execute(context.Background(), opts, []string{"proto", "check-sni", "learn.microsoft.com", " apple.com ", "APPLE.COM", "--json"}, &out, &errBuf)

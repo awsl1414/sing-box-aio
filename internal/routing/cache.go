@@ -42,7 +42,7 @@ type SyncOptions struct {
 	Now         func() time.Time
 }
 
-// FileMeta 为规则集缓存对应的 sidecar 元数据（<tag>.<ext>.meta.json）。
+// FileMeta 为规则集缓存对应的附属元数据（<tag>.<ext>.meta.json）。
 type FileMeta struct {
 	Tag       string `json:"tag"`
 	Format    string `json:"format"`
@@ -86,7 +86,7 @@ func LocalMRSPath(cacheDir, tag string) string {
 	return filepath.Join(cacheDir, tag+"."+FormatMRS)
 }
 
-// LocalMetaPath 返回指定规则集缓存对应的 sidecar 元数据路径。
+// LocalMetaPath 返回指定规则集缓存对应的附属元数据路径。
 func LocalMetaPath(cacheDir, tag, ext string) string {
 	return filepath.Join(cacheDir, tag+"."+normalizeExt(ext)+".meta.json")
 }
@@ -165,7 +165,7 @@ func SyncRulesets(ctx context.Context, st *state.State, opts SyncOptions) (*Sync
 		normFormats = append(normFormats, nf)
 	}
 
-	// 本机同步上游时若 mirror 为 self-hosted，改用 github 源避免请求自身 /rules/<token>/ 造成死循环。
+	// 本机同步上游时若 mirror 为 self-hosted，改用 GitHub 源避免请求自身 /rules/<token>/ 造成死循环。
 	syncCfg := st.Routing.Ruleset
 	if normalizeMirror(syncCfg.Mirror) == MirrorSelfHosted {
 		syncCfg.Mirror = MirrorGitHub

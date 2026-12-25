@@ -102,7 +102,7 @@ func TestInitProgressEventsAllSixStagesInOrder(t *testing.T) {
 }
 
 func TestInitProgressReuseExistingCoreAndSkipCoreInstall(t *testing.T) {
-	// 1. 复用已有内核
+	// 复用已有内核
 	envReuse := newTestEnv(t, false)
 	envReuse.core.version = core.SemVer{Major: 1, Minor: 14, Patch: 9}
 	var reuseEvents []ProgressEvent
@@ -122,7 +122,7 @@ func TestInitProgressReuseExistingCoreAndSkipCoreInstall(t *testing.T) {
 		t.Fatalf("expected step 2 reuse message, got %+v", reuseEvents)
 	}
 
-	// 2. 跳过安装（内核缺失）
+	// 跳过安装（内核缺失）
 	envSkip := newTestEnv(t, false)
 	envSkip.core.versionErr = errors.New("not found")
 	var skipEvents []ProgressEvent
@@ -188,7 +188,7 @@ func TestInitProgressPortConflictErrorAndAutoResolve(t *testing.T) {
 		t.Fatalf("expected step 0 error event mentioning 443/tcp, got %+v", conflictEvents)
 	}
 
-	// 显式授权自动调整端口：Step 0 发射 warn，随后完成全部 6 阶段。
+	// 显式授权自动调整端口：阶段 0 发射 warn，随后完成全部 6 阶段。
 	env.svc.deps.HostProber = func(_ context.Context, _ sys.ProbeOptions) (sys.HostInfo, error) {
 		return sys.HostInfo{
 			OSName:         "Ubuntu",

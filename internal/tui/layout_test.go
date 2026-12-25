@@ -200,7 +200,7 @@ func TestFullViewportFlushAndEqualHeightSplits(t *testing.T) {
 func TestSidebarWorkspaceResponsiveAndMouseZones(t *testing.T) {
 	statePath, svc, _, _ := newTestFixture(t, true)
 
-	// 1. 宽屏（100/120/220）呈现左侧竖排侧边栏，所有 route:sub:* / core:sub:* 精准命中。
+	// 宽屏（100/120/220）呈现左侧竖排侧边栏，所有 route:sub:* / core:sub:* 精准命中。
 	for _, sz := range []struct{ w, h int }{{100, 30}, {120, 36}, {220, 52}} {
 		m := NewModel(Options{StatePath: statePath, Service: svc})
 		m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
@@ -250,7 +250,7 @@ func TestSidebarWorkspaceResponsiveAndMouseZones(t *testing.T) {
 		}
 	}
 
-	// 2. 窄屏（80x24）自动切换为顶部横排二级标签条，且所有热区依然 100% 可命中。
+	// 窄屏（80x24）自动切换为顶部横排二级标签条，且所有热区依然 100% 可命中。
 	m := NewModel(Options{StatePath: statePath, Service: svc})
 	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = loadSnapshot(t, m)
@@ -520,7 +520,7 @@ func TestFeatureHierarchyVisibilityAndNarrowWrap(t *testing.T) {
 	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 120, Height: 36})
 	m = loadSnapshot(t, m)
 
-	// 1. 仪表盘直显分流档位与订阅链接。
+	// 仪表盘直显分流档位与订阅链接。
 	m.activeTab = viewDashboard
 	dashOut := stripDesignANSI(m.View().Content)
 	if !strings.Contains(dashOut, "分流档位") || !strings.Contains(dashOut, "均衡推荐 (balanced)") {
@@ -530,7 +530,7 @@ func TestFeatureHierarchyVisibilityAndNarrowWrap(t *testing.T) {
 		t.Errorf("dashboard should display universal subscription URL label:\n%s", dashOut)
 	}
 
-	// 2. 协议页动态主按钮文案（已启用/可启用 vs 待配置）。
+	// 协议页动态主按钮文案（已启用/可启用 vs 待配置）。
 	m.activeTab = viewProtocols
 	m.protoCursor = 0
 	if m.protocols[0].Enabled || m.protocols[0].Ready {
@@ -554,14 +554,14 @@ func TestFeatureHierarchyVisibilityAndNarrowWrap(t *testing.T) {
 		}
 	}
 
-	// 3. 分流导航首项已更名为「分流档位」，不再出现「分流预设」。
+	// 分流导航首项已更名为「分流档位」，不再出现「分流预设」。
 	m.activeTab = viewRouting
 	routeOut := stripDesignANSI(m.View().Content)
 	if !strings.Contains(routeOut, "分流档位") || strings.Contains(routeOut, "分流预设") {
 		t.Errorf("routing sidebar should rename '分流预设' to '分流档位':\n%s", routeOut)
 	}
 
-	// 4. 订阅页直显分流档位，且仅在启用 GitLab/Telegram 时展示 sub:push。
+	// 订阅页直显分流档位，且仅在启用 GitLab/Telegram 时展示 sub:push。
 	m.activeTab = viewSubscription
 	m.syncViewports()
 	subOut := stripDesignANSI(m.View().Content)
@@ -580,7 +580,7 @@ func TestFeatureHierarchyVisibilityAndNarrowWrap(t *testing.T) {
 		t.Errorf("sub:push should appear when Telegram push is enabled")
 	}
 
-	// 5. 80x24 窄屏下全部新增 L1 按钮自动折行不溢出且底栏可见。
+	// 80x24 窄屏下全部新增 L1 按钮自动折行不溢出且底栏可见。
 	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	for _, tc := range []struct {
 		name string

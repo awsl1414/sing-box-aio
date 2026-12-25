@@ -268,11 +268,11 @@ func (m *Model) shouldDropTriggerBleed(kp tea.KeyPressMsg) bool {
 		return false
 	}
 	keyStr := kp.String()
-	// 1. 直接丢弃与触发键相同的自动连发事件（Kitty/macOS/Windows 终端）。
+	// 直接丢弃与触发键相同的自动连发事件（Kitty/macOS/Windows 终端）。
 	if kp.Key().IsRepeat && keyStr == af.triggerKey {
 		return true
 	}
-	// 2. 在无 IsRepeat 的 SSH 终端下，200ms 首帧窗口内仅丢弃一次同触发键可打印文本突刺。
+	// 在无 IsRepeat 的 SSH 终端下，200ms 首帧窗口内仅丢弃一次同触发键可打印文本突刺。
 	if !af.sawNonTrigger {
 		if time.Since(af.openedAt) < triggerBurstWindow && keyStr == af.triggerKey && len(kp.Key().Text) > 0 && !af.burstDropped {
 			af.burstDropped = true

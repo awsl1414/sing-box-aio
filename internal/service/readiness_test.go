@@ -49,7 +49,7 @@ func TestProtocolReadinessGateAndSetEnable(t *testing.T) {
 	env := newTestEnv(t, true)
 	env.svc.deps.PortAvailable = func(string, int) bool { return true }
 
-	// 1. 未配置的 3 个协议直接启用必须返回 protocol_not_ready 且不落盘 enabled=true。
+	// 未配置的 3 个协议直接启用必须返回 protocol_not_ready 且不落盘 enabled=true。
 	for _, name := range []string{"naive", "vmess_ws", "vless_httpupgrade_ech"} {
 		_, err := env.svc.ProtoEnable(ctx, name)
 		if err == nil {
@@ -73,7 +73,7 @@ func TestProtocolReadinessGateAndSetEnable(t *testing.T) {
 		t.Fatalf("failed ProtoEnable must not flip Enabled to true")
 	}
 
-	// 2. ProtoList 返回就绪度与三态信息。
+	// ProtoList 返回就绪度与三态信息。
 	list, err := env.svc.ProtoList(ctx)
 	if err != nil {
 		t.Fatalf("ProtoList: %v", err)
@@ -89,7 +89,7 @@ func TestProtocolReadinessGateAndSetEnable(t *testing.T) {
 		t.Fatalf("naive should be needs_config and needs_domain_cert: %+v", byName["naive"])
 	}
 
-	// 3. ProtoSetExtended 带 Enable=true 但条件仍不满足时拒绝且不保存。
+	// ProtoSetExtended 带 Enable=true 但条件仍不满足时拒绝且不保存。
 	badTLS := true
 	emptyCert := ""
 	if _, err := env.svc.ProtoSetExtended(ctx, "vmess_ws", ProtoSetExtendedOptions{
@@ -99,7 +99,7 @@ func TestProtocolReadinessGateAndSetEnable(t *testing.T) {
 		t.Fatalf("expected ProtoSetExtended(vmess_ws, Enable=true) without cert to return protocol_not_ready, got %v", err)
 	}
 
-	// 4. ProtoSetExtended 一步配置并启用 vmess_ws 成功。
+	// ProtoSetExtended 一步配置并启用 vmess_ws 成功。
 	cdnHost := "example.com"
 	certRef := "self_signed"
 	if _, err := env.svc.ProtoSetExtended(ctx, "vmess_ws", ProtoSetExtendedOptions{

@@ -594,7 +594,7 @@ func (m Model) renderCerts(w int) string {
 				algColW = aw
 			}
 		}
-		const fixedCols = 2 + 7 + 1 + 1 + 1 + 1 + 7 + 1 // prefix + badge + gaps + days
+		const fixedCols = 2 + 7 + 1 + 1 + 1 + 1 + 7 + 1 // 前缀 + 徽章 + 列间距 + 到期天数
 		availFlex := max(leftInnerW-fixedCols, 24)
 		if tagColW+kindColW+algColW > availFlex {
 			tagColW = min(tagColW, max(availFlex/3, 10))

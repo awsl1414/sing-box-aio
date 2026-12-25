@@ -389,7 +389,7 @@ func (m Model) renderHelpOverlay(w int) string {
 	boxWidth := min(max(w-6, 52), 96)
 	innerWidth := max(boxWidth-6, 40)
 
-	// 1. 顶部紧凑上下文页签条（支持直接单击跳转对应帮助页）。
+	// 顶部紧凑上下文页签条（支持直接单击跳转对应帮助页）。
 	order := m.helpBrowseOrder()
 	pills := make([]string, 0, len(order))
 	for idx, id := range order {
@@ -411,7 +411,7 @@ func (m Model) renderHelpOverlay(w int) string {
 		navStrip = truncateVisual(navStrip, innerWidth)
 	}
 
-	// 2. 当前页/表单大白话说明 + 与动作菜单共用的两列对齐原语。
+	// 当前页/表单大白话说明 + 与动作菜单共用的两列对齐原语。
 	keys := make([]string, len(spec.Items))
 	for i, it := range spec.Items {
 		keys[i] = it.Key
@@ -440,7 +440,7 @@ func (m Model) renderHelpOverlay(w int) string {
 		}
 	}
 
-	// 3. 底部可点击翻页/关闭控件 + 精简全局与鼠标操作说明。
+	// 底部可点击翻页/关闭控件 + 精简全局与鼠标操作说明。
 	prevBtn := m.zones.mark("help:prev", m.theme.btnSecondary("← 上一页"))
 	nextBtn := m.zones.mark("help:next", m.theme.btnSecondary("下一页 →"))
 	closeBtn := m.zones.mark("help:close", m.theme.btnPrimary("关闭 Esc"))

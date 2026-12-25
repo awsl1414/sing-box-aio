@@ -221,7 +221,7 @@ func newCertImportCommand(opts *Options) *cobra.Command {
 		Short: "从本地文件或网络源（HTTP/WebDAV/S3）导入托管证书",
 	}
 
-	// local
+	// 本地文件导入
 	{
 		var (
 			certPath string
@@ -257,7 +257,7 @@ func newCertImportCommand(opts *Options) *cobra.Command {
 		cmd.AddCommand(localCmd)
 	}
 
-	// remote sources: http / webdav / s3
+	// 远端导入源：HTTP / WebDAV / S3
 	for _, srcType := range []string{"http", "webdav", "s3"} {
 		st := srcType
 		var (

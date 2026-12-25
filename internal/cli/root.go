@@ -16,7 +16,7 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/state"
 )
 
-// Options 保存根命令全局参数与可注入依赖（便于单元测试与 M5 TUI 集成）。
+// Options 保存根命令全局参数与可注入依赖（便于单元测试与 TUI 集成）。
 type Options struct {
 	BuildInfo      app.BuildInfo
 	StatePath      string

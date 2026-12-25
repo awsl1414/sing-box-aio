@@ -43,7 +43,7 @@ func (cliDoctorFakeRunner) LookPath(file string) (string, error) {
 }
 
 func TestDoctorCLIJSONAndHuman(t *testing.T) {
-	// Uninitialized state path must still work cleanly and stay read-only.
+	// 未初始化状态下 doctor 仍应只读正常工作且不创建 state.json。
 	env := newCLITestEnv(t, false)
 	rootDir := t.TempDir()
 	for rel, content := range map[string]string{
@@ -72,7 +72,7 @@ func TestDoctorCLIJSONAndHuman(t *testing.T) {
 		DoctorDialer: offlineDialer,
 	})
 
-	// --json output
+	// --json 输出
 	code, out, errOut := env.exec("doctor", "--peer", "1.1.1.1", "--port", "443", "--count", "4", "--json")
 	mustOK(t, code, out, errOut, "doctor --json")
 	var resp struct {
@@ -92,7 +92,7 @@ func TestDoctorCLIJSONAndHuman(t *testing.T) {
 		t.Fatalf("expected advices in doctor json")
 	}
 
-	// Human output
+	// 人类可读输出
 	code, out, errOut = env.exec("doctor", "--peer", "1.1.1.1", "--port", "443", "--count", "4")
 	mustOK(t, code, out, errOut, "doctor human")
 	for _, want := range []string{"内核能力", "bbr=false", "kTLS=true", "tcp_brutal=false", "[RECOMMEND]", "[INFO]", "ICMP:", "TCP"} {
@@ -101,7 +101,7 @@ func TestDoctorCLIJSONAndHuman(t *testing.T) {
 		}
 	}
 
-	// Invalid port/count
+	// 非法端口与探测次数
 	code, _, _ = env.exec("doctor", "--port", "70000")
 	if code != app.ExitUsage {
 		t.Fatalf("expected ExitUsage for invalid port, got %d", code)
@@ -120,7 +120,7 @@ func TestPoorNetCLICommandsAndDetourCycle(t *testing.T) {
 	env := newCLITestEnv(t, true)
 	store := state.NewStore(env.statePath)
 
-	// 1. CDN multi-addresses set & clear
+	// CDN 多地址设置与清空
 	code, out, errOut := env.exec("proto", "set", "vmess_ws", "--cdn-addresses", "edge1.example.com,edge2.example.com")
 	mustOK(t, code, out, errOut, "proto set vmess_ws --cdn-addresses")
 	st, _ := store.Load()
@@ -141,7 +141,7 @@ func TestPoorNetCLICommandsAndDetourCycle(t *testing.T) {
 		t.Fatalf("expected 2 cloudflared cdn_addresses, got %v", st.Tunnel.Cloudflared.CDNAddresses)
 	}
 
-	// 2. Dual-stack output_ip_mode=both + client_ipv6=false
+	// 双栈输出模式（output_ip_mode=both 且关闭 client_ipv6）
 	code, out, errOut = env.exec("route", "client-opt", "set", "--output-ip-mode=both", "--client-ipv6=false", "--json")
 	mustOK(t, code, out, errOut, "route client-opt set dual-stack")
 	st, _ = store.Load()
@@ -149,7 +149,7 @@ func TestPoorNetCLICommandsAndDetourCycle(t *testing.T) {
 		t.Fatalf("unexpected server network state: %+v", st.Server)
 	}
 
-	// 3. Hysteria-2 Brutal + ip-mode (human output must print warning)
+	// Hysteria2 Brutal 带宽与 ip-mode（人类输出必须打印警告）
 	code, out, errOut = env.exec("proto", "set", "hysteria2", "--up-mbps", "50", "--down-mbps", "200", "--ip-mode", "both")
 	mustOK(t, code, out, errOut, "proto set hysteria2 brutal")
 	if !strings.Contains(out, "1/(1-p)") || !strings.Contains(out, "瓶颈带宽") {
@@ -160,7 +160,7 @@ func TestPoorNetCLICommandsAndDetourCycle(t *testing.T) {
 		t.Fatalf("unexpected hysteria2 state: %+v", st.Protocols.Hysteria2)
 	}
 
-	// 4. Generalized external outbounds + detour + cycle rejection
+	// 泛化外部出口、detour 链式代理与成环拦截
 	code, out, errOut = env.exec("route", "outbound", "add",
 		"--tag", "hop-hy2", "--type", "hysteria2",
 		"--server", "2.2.2.2", "--port", "443",
@@ -182,7 +182,7 @@ func TestPoorNetCLICommandsAndDetourCycle(t *testing.T) {
 		t.Fatalf("expected DETOUR column in outbound list:\n%s", out)
 	}
 
-	// Self-detour / cycle must be rejected
+	// 拒绝 detour 成环引用
 	code, _, errOut = env.exec("route", "outbound", "add",
 		"--tag", "hop-hy2", "--type", "hysteria2",
 		"--server", "2.2.2.2", "--port", "443",
@@ -191,7 +191,7 @@ func TestPoorNetCLICommandsAndDetourCycle(t *testing.T) {
 		t.Fatalf("expected detour cycle rejection, got code=%d stderr=%q", code, errOut)
 	}
 
-	// 5. proto enable port_in_use must mention --random-port
+	// proto enable 报端口占用时必须提示 --random-port
 	st, _ = store.Load()
 	vlessPort := st.Protocols.VLESSReality.Port
 	st.Protocols.AnyTLS.Port = vlessPort

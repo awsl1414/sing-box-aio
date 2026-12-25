@@ -32,7 +32,7 @@ func TestBusyConsoleProgressUpdatesAndLogCap(t *testing.T) {
 	}
 
 	now := time.Now()
-	// 推送 Step 0 running -> done, Step 1 running, Step 2 warn, Step 3 error。
+	// 推送阶段 0 running -> done、阶段 1 running、阶段 2 warn、阶段 3 error。
 	for _, ev := range []service.ProgressEvent{
 		{StepIndex: 0, StepTotal: 6, StepTitle: service.InitProgressSteps[0], Status: "running", Message: "待检测 443/tcp", Timestamp: now},
 		{StepIndex: 0, StepTotal: 6, StepTitle: service.InitProgressSteps[0], Status: "done", Message: "全部端口可用", Timestamp: now.Add(200 * time.Millisecond)},
