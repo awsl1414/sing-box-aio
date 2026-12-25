@@ -275,7 +275,7 @@ func (m *Model) openCertProviderDelForm() tea.Cmd {
 		},
 		huh.NewGroup(
 			huh.NewSelect[string]().Title("选择要删除的服务商").Options(opts...).Value(&tag),
-			huh.NewConfirm().Title("若仍被引用，是否强制移除？").Affirmative("强制移除").Negative("安全取消").Value(&force),
+			newConfirmField("若仍被引用，是否强制移除？", "强制移除", "安全取消", &force),
 		),
 	)
 	return m.openForm(af)
@@ -316,7 +316,7 @@ func (m *Model) openCertImportLocalForm() tea.Cmd {
 				huh.NewOption("托管复制（推荐）", "copy"),
 				huh.NewOption("原地引用（外部自动续期）", "reference"),
 			).Value(&mode),
-			huh.NewConfirm().Title("若存在同名证书，是否覆盖？").Affirmative("覆盖").Negative("不覆盖").Value(&force),
+			newConfirmField("若存在同名证书，是否覆盖？", "覆盖", "不覆盖", &force),
 		),
 	)
 	return m.openForm(af)
@@ -381,7 +381,7 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 			huh.NewInput().Title("私钥文件路径 / 对象键").Value(&keyKey).Validate(validateNonEmpty("私钥路径")),
 			huh.NewInput().Title("用户名 / AccessKey（选填）").Value(&accessKey),
 			huh.NewInput().Title("密码 / Token / SecretKey（选填）").EchoMode(huh.EchoModePassword).Value(&secretKey),
-			huh.NewConfirm().Title("若存在同名证书，是否覆盖？").Affirmative("覆盖").Negative("不覆盖").Value(&force),
+			newConfirmField("若存在同名证书，是否覆盖？", "覆盖", "不覆盖", &force),
 		).Title("第 2 步 · 路径与凭据"),
 	)
 	return m.openForm(af)
@@ -422,7 +422,7 @@ func (m *Model) openCertSyncForm(defaultTag string) tea.Cmd {
 		},
 		huh.NewGroup(
 			huh.NewInput().Title("指定证书标签（留空同步全部）").Value(&tag),
-			huh.NewConfirm().Title("是否强制重新拉取并覆盖？").Affirmative("强制覆盖").Negative("按需更新").Value(&force),
+			newConfirmField("是否强制重新拉取并覆盖？", "强制覆盖", "按需更新", &force),
 		),
 	)
 	return m.openForm(af)
@@ -464,7 +464,7 @@ func (m *Model) openCertScheduleForm() tea.Cmd {
 			},
 		},
 		huh.NewGroup(
-			huh.NewConfirm().Title("启用证书定时自动同步").Affirmative("开启").Negative("禁用").Value(&enabled),
+			newConfirmField("启用证书定时自动同步", "开启", "禁用", &enabled),
 		),
 		huh.NewGroup(
 			huh.NewInput().Title("同步周期（如 6h / 12h / 1d）").Value(&interval).Validate(validateInterval),

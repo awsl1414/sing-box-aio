@@ -1,7 +1,11 @@
 package tui
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"image/color"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -424,6 +428,261 @@ func TestBusySpinnerOnDemandWriteLockAndInitHook(t *testing.T) {
 	m, _ = updateWithCmd(m, keyMsg("enter"))
 	if m.initSuccess != nil || m.activeTab != viewDashboard {
 		t.Fatalf("expected Enter to dismiss initSuccess card and return to dashboard")
+	}
+}
+
+func TestNoRawHuhConfirmCalls(t *testing.T) {
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read internal/tui: %v", err)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			allowHere := name == "forms.go" && fn.Name != nil && fn.Name.Name == "newConfirmField"
+			if allowHere {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				ident, ok := sel.X.(*ast.Ident)
+				if ok && ident.Name == "huh" && sel.Sel.Name == "NewConfirm" {
+					pos := fset.Position(call.Pos())
+					t.Errorf("%s:%d: raw huh.NewConfirm() call forbidden; use newConfirmField()", pos.Filename, pos.Line)
+				}
+				return true
+			})
+		}
+	}
+}
+
+func leadingVisualColumn(line, target string) int {
+	idx := strings.Index(line, target)
+	if idx < 0 {
+		return -1
+	}
+	return lipgloss.Width(line[:idx])
+}
+
+func TestConfirmButtonsLeftAlignedAcrossVaryingTitleLengths(t *testing.T) {
+	type confirmSpec struct {
+		title string
+		aff   string
+		neg   string
+		val   bool
+	}
+	for _, width := range []int{80, 120} {
+		for _, isDark := range []bool{false, true} {
+			specs := []confirmSpec{
+				{title: "短标题", aff: "安装", neg: "跳过", val: true},
+				{title: "开启手机/电脑订阅链接服务", aff: "开启", neg: "不开启", val: true},
+				{title: "是否调整高级选项？（伪装域名 / 订阅端口 / IPv6 兼容）", aff: "展开高级", neg: "直接开始", val: false},
+			}
+			fields := make([]huh.Field, 0, len(specs))
+			for i := range specs {
+				fields = append(fields, newConfirmField(specs[i].title, specs[i].aff, specs[i].neg, &specs[i].val))
+			}
+			af := newActiveFormWithOptions(activeFormOptions{
+				title:  "对齐测试",
+				width:  width,
+				isDark: isDark,
+			}, huh.NewGroup(fields...))
+			af.init()
+
+			rendered := stripDesignANSI(af.form.View())
+			lines := strings.Split(rendered, "\n")
+
+			var btnCols []int
+			for _, sp := range specs {
+				titleCol := -1
+				btnCol := -1
+				for _, line := range lines {
+					if titleCol < 0 {
+						if c := leadingVisualColumn(line, sp.title); c >= 0 {
+							titleCol = c
+						}
+					}
+					if btnCol < 0 {
+						if strings.Contains(line, sp.aff) && strings.Contains(line, sp.neg) {
+							btnCol = leadingVisualColumn(line, sp.aff)
+						}
+					}
+				}
+				if titleCol < 0 {
+					t.Fatalf("width=%d dark=%v: title %q not found in:\n%s", width, isDark, sp.title, rendered)
+				}
+				if btnCol < 0 {
+					t.Fatalf("width=%d dark=%v: buttons %q/%q wrapped or missing in:\n%s", width, isDark, sp.aff, sp.neg, rendered)
+				}
+				// button style has Padding(0, 2), so text starts at titleCol + 2 while capsule box starts at titleCol.
+				if btnCol != titleCol+2 {
+					t.Errorf("width=%d dark=%v: title=%q titleCol=%d btnTextCol=%d (want %d)\n%s", width, isDark, sp.title, titleCol, btnCol, titleCol+2, rendered)
+				}
+				btnCols = append(btnCols, btnCol)
+			}
+			for i := 1; i < len(btnCols); i++ {
+				if btnCols[i] != btnCols[0] {
+					t.Errorf("width=%d dark=%v: button columns misaligned: %v\n%s", width, isDark, btnCols, rendered)
+				}
+			}
+		}
+	}
+}
+
+func TestHuhThemeFocusedVsBlurredButtonHierarchy(t *testing.T) {
+	cases := []struct {
+		isDark          bool
+		focusedActiveBg string
+		focusedActiveFg string
+		focusedIdleBg   string
+		focusedIdleFg   string
+		blurredActiveBg string
+		blurredActiveFg string
+		blurredIdleBg   string
+		blurredIdleFg   string
+	}{
+		{
+			isDark:          false,
+			focusedActiveBg: "#0e7490",
+			focusedActiveFg: "#ffffff",
+			focusedIdleBg:   "#e2e8f0",
+			focusedIdleFg:   "#0f172a",
+			blurredActiveBg: "#cffafe",
+			blurredActiveFg: "#0e7490",
+			blurredIdleBg:   "#f1f5f9",
+			blurredIdleFg:   "#64748b",
+		},
+		{
+			isDark:          true,
+			focusedActiveBg: "#22d3ee",
+			focusedActiveFg: "#0f172a",
+			focusedIdleBg:   "#334155",
+			focusedIdleFg:   "#e2e8f0",
+			blurredActiveBg: "#164e63",
+			blurredActiveFg: "#67e8f9",
+			blurredIdleBg:   "#1e293b",
+			blurredIdleFg:   "#94a3b8",
+		},
+	}
+
+	for _, tc := range cases {
+		ht := newHuhTheme(tc.isDark)
+		checkStyle := func(name string, st lipgloss.Style, wantBg, wantFg string, wantBold bool) {
+			if got := colorToHex(st.GetBackground()); got != wantBg {
+				t.Errorf("dark=%v %s bg = %s, want %s", tc.isDark, name, got, wantBg)
+			}
+			if got := colorToHex(st.GetForeground()); got != wantFg {
+				t.Errorf("dark=%v %s fg = %s, want %s", tc.isDark, name, got, wantFg)
+			}
+			if got := st.GetBold(); got != wantBold {
+				t.Errorf("dark=%v %s bold = %v, want %v", tc.isDark, name, got, wantBold)
+			}
+			if got := st.GetMarginRight(); got != 2 {
+				t.Errorf("dark=%v %s marginRight = %d, want 2", tc.isDark, name, got)
+			}
+			if got := st.GetPaddingLeft(); got != 2 {
+				t.Errorf("dark=%v %s paddingLeft = %d, want 2", tc.isDark, name, got)
+			}
+			if got := st.GetPaddingRight(); got != 2 {
+				t.Errorf("dark=%v %s paddingRight = %d, want 2", tc.isDark, name, got)
+			}
+			if got := st.GetWidth(); got != 0 {
+				t.Errorf("dark=%v %s width = %d, want 0 (no hardcoded width)", tc.isDark, name, got)
+			}
+			rendered := st.Render("确认")
+			if strings.Contains(rendered, "247;128;226") || strings.Contains(strings.ToUpper(rendered), "F780E2") {
+				t.Errorf("dark=%v %s leaked fuchsia color: %q", tc.isDark, name, rendered)
+			}
+		}
+
+		checkStyle("Focused.FocusedButton", ht.Focused.FocusedButton, tc.focusedActiveBg, tc.focusedActiveFg, true)
+		checkStyle("Focused.Next", ht.Focused.Next, tc.focusedActiveBg, tc.focusedActiveFg, true)
+		checkStyle("Focused.BlurredButton", ht.Focused.BlurredButton, tc.focusedIdleBg, tc.focusedIdleFg, false)
+		checkStyle("Blurred.FocusedButton", ht.Blurred.FocusedButton, tc.blurredActiveBg, tc.blurredActiveFg, true)
+		checkStyle("Blurred.Next", ht.Blurred.Next, tc.blurredActiveBg, tc.blurredActiveFg, true)
+		checkStyle("Blurred.BlurredButton", ht.Blurred.BlurredButton, tc.blurredIdleBg, tc.blurredIdleFg, false)
+
+		if colorToHex(ht.Focused.FocusedButton.GetBackground()) == colorToHex(ht.Blurred.FocusedButton.GetBackground()) {
+			t.Errorf("dark=%v focused and blurred selected buttons must have distinct backgrounds", tc.isDark)
+		}
+	}
+}
+
+func TestWelcomeOptionAlignmentAndActiveFormResize(t *testing.T) {
+	statePath, svc, _, _ := newTestFixture(t, false)
+	m := NewModel(Options{StatePath: statePath, Service: svc})
+	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = loadSnapshot(t, m)
+
+	findOptionLine := func(view, needle string) string {
+		for _, line := range strings.Split(stripDesignANSI(view), "\n") {
+			if strings.Contains(line, needle) {
+				return line
+			}
+		}
+		return ""
+	}
+
+	for _, w := range []int{80, 120} {
+		m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: w, Height: 40})
+		m.welcomeCursor = 0
+		view0 := m.renderWelcomeOnboarding(w)
+		l0a := findOptionLine(view0, "一键极速部署")
+		l0b := findOptionLine(view0, "自定义参数部署")
+		if l0a == "" || l0b == "" {
+			t.Fatalf("w=%d: welcome options missing", w)
+		}
+		if lipgloss.Width(l0a) != lipgloss.Width(l0b) {
+			t.Errorf("w=%d: welcome option line widths differ: %d vs %d", w, lipgloss.Width(l0a), lipgloss.Width(l0b))
+		}
+		col0a := leadingVisualColumn(l0a, "一键极速部署")
+		col0b := leadingVisualColumn(l0b, "自定义参数部署")
+
+		m.welcomeCursor = 1
+		view1 := m.renderWelcomeOnboarding(w)
+		l1a := findOptionLine(view1, "一键极速部署")
+		l1b := findOptionLine(view1, "自定义参数部署")
+		if leadingVisualColumn(l1a, "一键极速部署") != col0a || leadingVisualColumn(l1b, "自定义参数部署") != col0b {
+			t.Errorf("w=%d: welcome option text shifted on cursor toggle: (%d,%d) vs (%d,%d)", w,
+				leadingVisualColumn(l1a, "一键极速部署"), leadingVisualColumn(l1b, "自定义参数部署"), col0a, col0b)
+		}
+	}
+
+	// 验证 activeForm 在 WindowSizeMsg 缩放时同步更新内部表单宽度。
+	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.openInitForm()
+	if m.form == nil {
+		t.Fatal("expected init form open")
+	}
+	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 80, Height: 30})
+	for i, line := range strings.Split(stripDesignANSI(m.form.form.View()), "\n") {
+		if lw := lipgloss.Width(line); lw > formWidthForWindow(80)+2 {
+			t.Errorf("resized form line %d width=%d exceeds target %d: %q", i, lw, formWidthForWindow(80), line)
+		}
+	}
+	// 确认新表单在窄至 80 列时仍将按钮保持单行且完整。
+	formView80 := stripDesignANSI(m.View().Content)
+	if !strings.Contains(formView80, "安装") || !strings.Contains(formView80, "跳过") {
+		t.Fatalf("resized form missing confirm buttons:\n%s", formView80)
 	}
 }
 

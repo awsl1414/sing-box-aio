@@ -415,7 +415,7 @@ func (m *Model) openRulesetScheduleForm() tea.Cmd {
 			},
 		},
 		huh.NewGroup(
-			huh.NewConfirm().Title("启用规则集自动刷新").Affirmative("开启").Negative("禁用").Value(&enabled),
+			newConfirmField("启用规则集自动刷新", "开启", "禁用", &enabled),
 		),
 		huh.NewGroup(
 			huh.NewInput().Title("刷新周期（如 12h / 24h / 7d）").Value(&interval).Validate(validateInterval),
@@ -486,7 +486,7 @@ func (m *Model) openNAT64Form() tea.Cmd {
 			},
 		},
 		huh.NewGroup(
-			huh.NewConfirm().Title("开启纯 IPv6 兼容模式 (NAT64)").Affirmative("开启").Negative("关闭").Value(&enabled),
+			newConfirmField("开启纯 IPv6 兼容模式 (NAT64)", "开启", "关闭", &enabled),
 		),
 		huh.NewGroup(
 			huh.NewInput().Title("自定义 DNS64 地址（留空使用默认 2a00:1098:2b::1）").Value(&dns),
@@ -623,8 +623,8 @@ func (m *Model) openServerNetworkForm() tea.Cmd {
 				huh.NewOption("仅 IPv6", "v6"),
 				huh.NewOption("双栈分离（同时生成 v4 与 v6）", "both"),
 			).Value(&outputMode),
-			huh.NewConfirm().Title("客户端启用 IPv6").Affirmative("启用").Negative("禁用").Value(&clientIPv6),
-			huh.NewConfirm().Title("保存后立即重载服务端配置？").Affirmative("立即重载").Negative("稍后生效").Value(&applyNow),
+			newConfirmField("客户端启用 IPv6", "启用", "禁用", &clientIPv6),
+			newConfirmField("保存后立即重载服务端配置？", "立即重载", "稍后生效", &applyNow),
 		),
 	)
 	return m.openForm(af)
@@ -789,7 +789,7 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 			huh.NewInput().Title("用户 ID (UUID)").Value(&uuid),
 			huh.NewInput().Title("流控 Flow（选填，如 xtls-rprx-vision）").Value(&flow),
 			huh.NewInput().Title("TLS 域名 (SNI)").Value(&sni),
-			huh.NewConfirm().Title("验证 TLS 证书").Affirmative("验证").Negative("跳过校验").Value(&verifyTLS),
+			newConfirmField("验证 TLS 证书", "验证", "跳过校验", &verifyTLS),
 			huh.NewInput().Title("Reality 公钥（选填）").Value(&publicKey),
 			huh.NewInput().Title("Reality Short ID（选填）").Value(&shortID),
 		).Title("第 2 步 · VLESS 参数").WithHideFunc(func() bool {
@@ -798,7 +798,7 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 		huh.NewGroup(
 			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&pass),
 			huh.NewInput().Title("TLS 域名 (SNI)").Value(&sni),
-			huh.NewConfirm().Title("验证 TLS 证书").Affirmative("验证").Negative("跳过校验").Value(&verifyTLS),
+			newConfirmField("验证 TLS 证书", "验证", "跳过校验", &verifyTLS),
 			huh.NewInput().Title("混淆类型（选填）").Value(&obfsType),
 			huh.NewInput().Title("混淆密码（选填）").EchoMode(huh.EchoModePassword).Value(&obfsPass),
 		).Title("第 2 步 · Hysteria-2 参数").WithHideFunc(func() bool {
@@ -807,7 +807,7 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 		huh.NewGroup(
 			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&pass),
 			huh.NewInput().Title("TLS 域名 (SNI)").Value(&sni),
-			huh.NewConfirm().Title("验证 TLS 证书").Affirmative("验证").Negative("跳过校验").Value(&verifyTLS),
+			newConfirmField("验证 TLS 证书", "验证", "跳过校验", &verifyTLS),
 		).Title("第 2 步 · AnyTLS 参数").WithHideFunc(func() bool {
 			return obType != "anytls"
 		}),
@@ -941,7 +941,7 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 			},
 		},
 		huh.NewGroup(
-			huh.NewConfirm().Title("启用 Cloudflare 固定隧道").Affirmative("开启").Negative("关闭").Value(&enabled),
+			newConfirmField("启用 Cloudflare 固定隧道", "开启", "关闭", &enabled),
 		),
 		huh.NewGroup(
 			huh.NewInput().Title("隧道令牌 (Tunnel Token)").EchoMode(huh.EchoModePassword).Value(&token),
@@ -951,7 +951,7 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 				huh.NewOption("QUIC", "quic"),
 				huh.NewOption("HTTP/2", "http2"),
 			).Value(&proto),
-			huh.NewConfirm().Title("启用抗量子加密").Affirmative("开启").Negative("关闭").Value(&pq),
+			newConfirmField("启用抗量子加密", "开启", "关闭", &pq),
 			huh.NewInput().Title("CDN 优选地址（单地址）").Value(&cdnAddr),
 			huh.NewInput().Title("CDN 多优选地址（逗号分隔，留空清空）").Value(&cdnAddrs),
 		).WithHideFunc(func() bool {
@@ -1023,7 +1023,7 @@ func (m Model) renderRouting(w int) string {
 			tabs = append(tabs, m.theme.subIdle.Render(routeSubLabels[i]))
 		}
 	}
-	subBar := strings.Join(tabs, " ")
+	subBar := truncateVisual(strings.Join(tabs, " "), w)
 
 	var body string
 	switch m.routeSub {

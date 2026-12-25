@@ -169,6 +169,10 @@ func newHuhTheme(isDark bool) *huh.Styles {
 	surface := lightDark(lipgloss.Color("#E2E8F0"), lipgloss.Color("#334155"))
 	okColor := lightDark(lipgloss.Color("#047857"), lipgloss.Color("#34D399"))
 	errColor := lightDark(lipgloss.Color("#B91C1C"), lipgloss.Color("#F87171"))
+	blurredSelectedBg := lightDark(lipgloss.Color("#CFFAFE"), lipgloss.Color("#164E63"))
+	blurredSelectedFg := lightDark(lipgloss.Color("#0E7490"), lipgloss.Color("#67E8F9"))
+	blurredIdleBg := lightDark(lipgloss.Color("#F1F5F9"), lipgloss.Color("#1E293B"))
+	blurredIdleFg := lightDark(lipgloss.Color("#64748B"), lipgloss.Color("#94A3B8"))
 
 	s.Focused.Base = s.Focused.Base.BorderForeground(accent)
 	s.Focused.Card = s.Focused.Base
@@ -189,7 +193,7 @@ func newHuhTheme(isDark bool) *huh.Styles {
 	s.Focused.UnselectedOption = lipgloss.NewStyle().Foreground(fg)
 	s.Focused.UnselectedPrefix = lipgloss.NewStyle().Foreground(muted).SetString("• ")
 
-	btnBase := lipgloss.NewStyle().Padding(0, 2).MarginRight(1)
+	btnBase := lipgloss.NewStyle().Padding(0, 2).MarginRight(2)
 	s.Focused.FocusedButton = btnBase.Foreground(accentFg).Background(accent).Bold(true)
 	s.Focused.Next = s.Focused.FocusedButton
 	s.Focused.BlurredButton = btnBase.Foreground(fg).Background(surface)
@@ -204,6 +208,10 @@ func newHuhTheme(isDark bool) *huh.Styles {
 	s.Blurred.Base = s.Focused.Base.BorderStyle(lipgloss.HiddenBorder())
 	s.Blurred.Card = s.Blurred.Base
 	s.Blurred.Title = lipgloss.NewStyle().Foreground(muted)
+	// 失焦确认框仅以克制浅青标记当前已选值，避免与当前焦点字段争夺视觉重心。
+	s.Blurred.FocusedButton = btnBase.Foreground(blurredSelectedFg).Background(blurredSelectedBg).Bold(true)
+	s.Blurred.BlurredButton = btnBase.Foreground(blurredIdleFg).Background(blurredIdleBg)
+	s.Blurred.Next = s.Blurred.FocusedButton
 	s.Blurred.NextIndicator = lipgloss.NewStyle()
 	s.Blurred.PrevIndicator = lipgloss.NewStyle()
 
