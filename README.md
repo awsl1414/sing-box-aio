@@ -18,7 +18,7 @@
   </p>
 
   <p>
-    面向<strong>「海外 VPS 建梯 + 国内日常使用」</strong>的 <strong>Go 单二进制</strong> <code>sing-box 1.14+</code>（前瞻兼容 <code>1.15</code>）一键安装与管理面板，<br />
+    面向 <strong>Linux VPS 多协议代理部署与复杂网络分流</strong>场景的 <strong>Go 单二进制</strong> <code>sing-box 1.14+</code>（前瞻兼容 <code>1.15</code>）管理套件，<br />
     集成 VLESS-Reality / Hysteria2 / AnyTLS / TUIC-v5 / NaiveProxy 多协议共存、自托管 Mihomo / sing-box 订阅与双端分流。
   </p>
 </div>

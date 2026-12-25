@@ -54,7 +54,7 @@
     <text x="30" y="21" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="13.5" font-weight="600" fill="#0E7490">sing-box &gt;= 1.14</text>
   </g>
 
-  <text x="192" y="148" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="18.5" font-weight="500" fill="#334155">面向「海外 VPS + 国内日常使用」的 Go 单二进制多协议代理、全本地化订阅与分流套件</text>
+  <text x="192" y="148" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="18.5" font-weight="500" fill="#334155">面向 Linux VPS 的 Go 单二进制多协议代理管理、全本地化订阅与智能分流套件</text>
 
   <g transform="translate(192, 182)" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="500">
     <g transform="translate(0, 0)">
