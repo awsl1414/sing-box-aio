@@ -185,13 +185,27 @@ func assertClientSingBoxZeroDeprecation(t *testing.T, raw []byte) map[string]any
 		t.Errorf("cache_file = %+v, want enabled/store_dns/store_fakeip all true", cf)
 	}
 
-	// 校验顶层 http_clients 与 route.default_http_client / default_domain_resolver。
-	if hc, _ := doc["http_clients"].([]any); len(hc) == 0 {
+	// 校验顶层 http_clients（http-client-direct 严禁含 detour）与 route.default_http_client / default_domain_resolver。
+	hcs, _ := doc["http_clients"].([]any)
+	if len(hcs) == 0 {
 		t.Errorf("top-level http_clients must not be empty")
 	}
+	var sawDirectHC bool
+	for _, item := range hcs {
+		m := item.(map[string]any)
+		if m["tag"] == DefaultHTTPClientTag {
+			sawDirectHC = true
+			if _, hasDetour := m["detour"]; hasDetour {
+				t.Errorf("client http_client %q must omit detour, got %+v", DefaultHTTPClientTag, m)
+			}
+		}
+	}
+	if !sawDirectHC {
+		t.Errorf("client http_clients missing %q: %+v", DefaultHTTPClientTag, hcs)
+	}
 	route, _ := doc["route"].(map[string]any)
-	if route["default_http_client"] != DefaultHTTPClientTag {
-		t.Errorf("route.default_http_client = %v, want %q", route["default_http_client"], DefaultHTTPClientTag)
+	if route["default_http_client"] != DefaultHTTPClientTag && route["default_http_client"] != DefaultProxyHTTPClientTag {
+		t.Errorf("route.default_http_client = %v, want %q or %q", route["default_http_client"], DefaultHTTPClientTag, DefaultProxyHTTPClientTag)
 	}
 	if _, ok := route["default_domain_resolver"].(map[string]any); !ok {
 		t.Errorf("route.default_domain_resolver missing")
@@ -597,14 +611,21 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 				t.Errorf("route.final = %v, want %q", route["final"], wantSBFinal)
 			}
 
-			// 验证 http_clients 与 dns-remote 的 detour 使用统一中文 + Emoji tag。
-			hcByTag := map[string]string{}
+			// 验证 self-hosted 下 default_http_client 为直连且 http-client-direct 无 detour；
+			// http-client-proxy 与 dns-remote 的 detour 使用统一中文 + Emoji tag。
+			if route["default_http_client"] != DefaultHTTPClientTag {
+				t.Errorf("self-hosted route.default_http_client = %v, want %q", route["default_http_client"], DefaultHTTPClientTag)
+			}
+			hcByTag := map[string]map[string]any{}
 			for _, item := range sbDoc["http_clients"].([]any) {
 				m := item.(map[string]any)
-				hcByTag[m["tag"].(string)] = m["detour"].(string)
+				hcByTag[m["tag"].(string)] = m
 			}
-			if hcByTag[DefaultHTTPClientTag] != ClientGroupDirect || hcByTag[DefaultProxyHTTPClientTag] != ClientGroupProxy {
-				t.Errorf("unexpected http_clients detours: %+v", hcByTag)
+			if _, hasDetour := hcByTag[DefaultHTTPClientTag]["detour"]; hasDetour {
+				t.Errorf("%q must omit detour, got %+v", DefaultHTTPClientTag, hcByTag[DefaultHTTPClientTag])
+			}
+			if hcByTag[DefaultProxyHTTPClientTag]["detour"] != ClientGroupProxy {
+				t.Errorf("%q detour = %v, want %q", DefaultProxyHTTPClientTag, hcByTag[DefaultProxyHTTPClientTag]["detour"], ClientGroupProxy)
 			}
 			for _, item := range sbDoc["dns"].(map[string]any)["servers"].([]any) {
 				m := item.(map[string]any)
@@ -624,17 +645,29 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 				}
 			}
 
-			// 验证 custom_rules(client) 优先于预设，且 server-only 规则不泄露到客户端。
+			// 验证 custom_rules(client) 优先于预设，cn 在 proxy 前，cnip 在 proxy 后且正前方为 dns-local 解析，server-only 不泄露。
 			rules := route["rules"].([]any)
-			idxPrivate, idxCustom, idxPreset := -1, -1, -1
+			idxPrivate, idxCustom, idxCN, idxProxy, idxCNIP := -1, -1, -1, -1, -1
 			for i, item := range rules {
 				m := item.(map[string]any)
 				if rs, ok := m["rule_set"].([]any); ok && len(rs) > 0 {
-					if rs[0] == "private" && idxPrivate == -1 {
-						idxPrivate = i
-					}
-					if rs[0] == "cn" && idxPreset == -1 {
-						idxPreset = i
+					switch rs[0] {
+					case "private":
+						if idxPrivate == -1 {
+							idxPrivate = i
+						}
+					case "cn":
+						if idxCN == -1 {
+							idxCN = i
+						}
+					case "proxy":
+						if idxProxy == -1 {
+							idxProxy = i
+						}
+					case "cnip":
+						if idxCNIP == -1 {
+							idxCNIP = i
+						}
 					}
 				}
 				if ds, ok := m["domain_suffix"].([]any); ok && len(ds) > 0 {
@@ -646,8 +679,15 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 					}
 				}
 			}
-			if !(idxPrivate < idxCustom && idxCustom < idxPreset) {
-				t.Errorf("bad rule order: private=%d custom=%d cn_preset=%d", idxPrivate, idxCustom, idxPreset)
+			if !(idxPrivate < idxCustom && idxCustom < idxCN && idxCN < idxProxy && idxProxy < idxCNIP) {
+				t.Errorf("bad rule order: private=%d custom=%d cn=%d proxy=%d cnip=%d", idxPrivate, idxCustom, idxCN, idxProxy, idxCNIP)
+			}
+			if idxCNIP <= 0 {
+				t.Fatalf("missing cnip rule in route.rules")
+			}
+			prevRule := rules[idxCNIP-1].(map[string]any)
+			if prevRule["action"] != "resolve" || prevRule["server"] != "dns-local" {
+				t.Errorf("rule before cnip = %+v, want {action:resolve server:dns-local}", prevRule)
 			}
 
 			// 验证 block_ads，且 sing-box route 中 ads 规则继续使用 action: "reject"。
@@ -704,6 +744,9 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 				if p["format"] != "mrs" {
 					t.Errorf("provider %q format = %v, want mrs", name, p["format"])
 				}
+				if _, hasProxy := p["proxy"]; hasProxy {
+					t.Errorf("self-hosted provider %q must omit proxy, got %+v", name, p)
+				}
 				u := p["url"].(string)
 				if !strings.HasPrefix(u, wantPrefix) || !strings.HasSuffix(u, ".mrs") {
 					t.Errorf("unexpected self-hosted mrs url for %q: %q", name, u)
@@ -724,8 +767,16 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 			iPriv := slices.Index(mhRules, "RULE-SET,private,"+ClientGroupDirect)
 			iCust := slices.Index(mhRules, "DOMAIN-SUFFIX,my.internal,"+ClientGroupDirect)
 			iCN := slices.Index(mhRules, "RULE-SET,cn,"+ClientGroupDirect)
-			if !(iPriv >= 0 && iCust > iPriv && iCN > iCust) {
-				t.Errorf("bad mihomo rule order: priv=%d custom=%d cn=%d rules=%v", iPriv, iCust, iCN, mhRules)
+			iProxy := slices.Index(mhRules, "RULE-SET,proxy,"+ClientGroupProxy)
+			iCNIP := slices.Index(mhRules, "RULE-SET,cnip,"+ClientGroupDirect)
+			if !(iPriv >= 0 && iCust > iPriv && iCN > iCust && iProxy > iCN && iCNIP > iProxy && iCNIP < len(mhRules)-1) {
+				t.Errorf("bad mihomo rule order: priv=%d custom=%d cn=%d proxy=%d cnip=%d final=%d rules=%v", iPriv, iCust, iCN, iProxy, iCNIP, len(mhRules)-1, mhRules)
+			}
+			if !slices.Contains(mhRules, "RULE-SET,privateip,"+ClientGroupDirect+",no-resolve") {
+				t.Errorf("privateip must retain no-resolve in mihomo rules: %v", mhRules)
+			}
+			if tc.preset != "minimal" && !slices.Contains(mhRules, "RULE-SET,telegramip,"+ClientGroupTelegram+",no-resolve") {
+				t.Errorf("telegramip must retain no-resolve in mihomo rules: %v", mhRules)
 			}
 			if tc.blockAds && !slices.Contains(mhRules, "RULE-SET,ads,"+ClientGroupReject) {
 				t.Errorf("expected ads rule targeting %q in mihomo rules: %v", ClientGroupReject, mhRules)
@@ -749,6 +800,229 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 				if _, ok := mhGroups[tc.wantGroup]; !ok {
 					t.Errorf("expected mihomo proxy group %q for preset %q, got groups: %v", tc.wantGroup, tc.preset, mhGroups)
 				}
+			}
+		})
+	}
+}
+
+func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
+	presetCases := []struct {
+		preset          string
+		wantFakeIPSets  []string
+		clientIPv6      bool
+		wantQueryTypes  []string
+		mirror          string
+		wantSBClient    string
+		wantMHProxy     string
+		hasTelegramRule bool
+	}{
+		{
+			preset:         "minimal",
+			wantFakeIPSets: []string{"proxy"},
+			clientIPv6:     true,
+			wantQueryTypes: []string{"A", "AAAA"},
+			mirror:         "github",
+			wantSBClient:   DefaultProxyHTTPClientTag,
+			wantMHProxy:    ClientGroupProxy,
+		},
+		{
+			preset:          "balanced",
+			wantFakeIPSets:  []string{"ai", "media", "proxy"},
+			clientIPv6:      false,
+			wantQueryTypes:  []string{"A"},
+			mirror:          "jsdelivr",
+			wantSBClient:    DefaultProxyHTTPClientTag,
+			wantMHProxy:     ClientGroupProxy,
+			hasTelegramRule: true,
+		},
+		{
+			preset:          "full",
+			wantFakeIPSets:  []string{"ai", "disney", "games", "media", "netflix", "proxy", "youtube"},
+			clientIPv6:      true,
+			wantQueryTypes:  []string{"A", "AAAA"},
+			mirror:          "custom_url",
+			wantSBClient:    DefaultProxyHTTPClientTag,
+			wantMHProxy:     ClientGroupProxy,
+			hasTelegramRule: true,
+		},
+		{
+			preset:          "balanced",
+			wantFakeIPSets:  []string{"ai", "media", "proxy"},
+			clientIPv6:      true,
+			wantQueryTypes:  []string{"A", "AAAA"},
+			mirror:          "self-hosted",
+			wantSBClient:    DefaultHTTPClientTag,
+			wantMHProxy:     "",
+			hasTelegramRule: true,
+		},
+	}
+
+	for _, tc := range presetCases {
+		t.Run(tc.preset+"_"+tc.mirror, func(t *testing.T) {
+			st := makeFullClientTestState(t)
+			v6 := tc.clientIPv6
+			st.Server.ClientIPv6 = &v6
+			st.Routing.ClientProfile.Preset = tc.preset
+			st.Routing.ClientProfile.BlockAds = true
+			st.Routing.ClientProfile.FinalPolicy = "direct"
+			st.Routing.Ruleset.Mirror = tc.mirror
+			if tc.mirror == "custom_url" {
+				st.Routing.Ruleset.CustomMirrorPrefix = "https://ghproxy.example.com"
+			}
+			// 添加引用 cnip 的高优先级自定义规则，确保不会提前触发 dns-local 解析。
+			st.Routing.CustomRules = []state.CustomRule{
+				{ID: "cr-cnip", Name: "early-cnip", Scope: "client", Outbound: "direct", RuleSets: []string{"cnip"}, Enabled: true},
+				{ID: "cr-cidr", Name: "explicit-cidr", Scope: "client", Outbound: "direct", IPCIDRs: []string{"203.0.113.0/24", "2001:db8::/32"}, Enabled: true},
+			}
+
+			opts := ClientRenderOptions{PublicBaseURL: "https://sub.example.com"}
+
+			// 验证 sing-box 1.14+。
+			sbRaw, err := RenderClientSingBox(st, opts)
+			if err != nil {
+				t.Fatalf("RenderClientSingBox: %v", err)
+			}
+			sbDoc := assertClientSingBoxZeroDeprecation(t, sbRaw)
+
+			route := sbDoc["route"].(map[string]any)
+			if route["default_http_client"] != tc.wantSBClient {
+				t.Errorf("route.default_http_client = %v, want %q", route["default_http_client"], tc.wantSBClient)
+			}
+
+			dnsRules := sbDoc["dns"].(map[string]any)["rules"].([]any)
+			idxProxyFakeIP, idxEvalLocal := -1, -1
+			var gotFakeIPSets, gotQueryTypes []string
+			for i, item := range dnsRules {
+				m := item.(map[string]any)
+				if m["tag"] == "eval-local" && m["action"] == "evaluate" {
+					idxEvalLocal = i
+				}
+				if m["server"] == "dns-fakeip" {
+					if rawRS, ok := m["rule_set"].([]any); ok && idxProxyFakeIP == -1 {
+						idxProxyFakeIP = i
+						for _, x := range rawRS {
+							gotFakeIPSets = append(gotFakeIPSets, x.(string))
+						}
+						for _, qt := range m["query_type"].([]any) {
+							gotQueryTypes = append(gotQueryTypes, qt.(string))
+						}
+					}
+				}
+			}
+			if idxEvalLocal == -1 || idxProxyFakeIP == -1 || idxProxyFakeIP >= idxEvalLocal {
+				t.Fatalf("proxy domain fakeip dns rule (%d) must appear before eval-local (%d)", idxProxyFakeIP, idxEvalLocal)
+			}
+			if !slices.Equal(gotFakeIPSets, tc.wantFakeIPSets) {
+				t.Errorf("dns fakeip rule_set = %v, want %v", gotFakeIPSets, tc.wantFakeIPSets)
+			}
+			if !slices.Equal(gotQueryTypes, tc.wantQueryTypes) {
+				t.Errorf("dns fakeip query_type = %v, want %v", gotQueryTypes, tc.wantQueryTypes)
+			}
+
+			// 验证 route.rules 仅在预设 cnip 前插入 action: resolve, server: dns-local，不在自定义规则前提前插入。
+			routeRules := route["rules"].([]any)
+			var resolveCount int
+			for i, item := range routeRules {
+				m := item.(map[string]any)
+				if m["action"] == "resolve" && m["server"] == "dns-local" {
+					resolveCount++
+					if i+1 >= len(routeRules) {
+						t.Fatalf("resolve rule must be followed by preset cnip rule")
+					}
+					next := routeRules[i+1].(map[string]any)
+					rs, _ := next["rule_set"].([]any)
+					if len(rs) != 1 || rs[0] != "cnip" {
+						t.Fatalf("rule after resolve = %+v, want rule_set=[cnip]", next)
+					}
+				}
+			}
+			if resolveCount != 1 {
+				t.Errorf("expected exactly 1 dns-local resolve rule before preset cnip, got %d", resolveCount)
+			}
+
+			// 验证 Mihomo 零 MMDB DNS、规则集 proxy 与精准 no-resolve。
+			mhRaw, err := RenderClientMihomo(st, opts)
+			if err != nil {
+				t.Fatalf("RenderClientMihomo: %v", err)
+			}
+			var mh map[string]any
+			if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
+				t.Fatalf("yaml.Unmarshal mihomo: %v", err)
+			}
+			assertMihomoNoDanglingRefs(t, mh)
+
+			dns := mh["dns"].(map[string]any)
+			if dns["respect-rules"] != true {
+				t.Errorf("mihomo dns.respect-rules = %v, want true", dns["respect-rules"])
+			}
+			if _, hasFF := dns["fallback-filter"]; hasFF {
+				t.Errorf("mihomo dns must not emit fallback-filter: %+v", dns)
+			}
+			if _, hasGeoIP := dns["geoip"]; hasGeoIP {
+				t.Errorf("mihomo dns must not emit geoip: %+v", dns)
+			}
+			wantDomesticDoH := []string{"https://223.5.5.5/dns-query", "https://doh.pub/dns-query"}
+			wantDefaultDNS := []string{"223.5.5.5", "119.29.29.29"}
+			wantOverseasDoH := []string{
+				"https://1.1.1.1/dns-query#" + ClientGroupProxy,
+				"https://dns.google/dns-query#" + ClientGroupProxy,
+			}
+			assertYAMLStringSlice := func(field string, raw any, want []string) {
+				t.Helper()
+				items, ok := raw.([]any)
+				if !ok {
+					t.Errorf("mihomo %s missing or not slice: %+v", field, raw)
+					return
+				}
+				got := make([]string, len(items))
+				for i, item := range items {
+					got[i] = item.(string)
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("mihomo %s = %v, want %v", field, got, want)
+				}
+			}
+			assertYAMLStringSlice("dns.default-nameserver", dns["default-nameserver"], wantDefaultDNS)
+			assertYAMLStringSlice("dns.proxy-server-nameserver", dns["proxy-server-nameserver"], wantDomesticDoH)
+			assertYAMLStringSlice("dns.direct-nameserver", dns["direct-nameserver"], wantDomesticDoH)
+			assertYAMLStringSlice("dns.nameserver", dns["nameserver"], wantOverseasDoH)
+			policy := dns["nameserver-policy"].(map[string]any)
+			assertYAMLStringSlice("dns.nameserver-policy[rule-set:private,cn]", policy["rule-set:private,cn"], wantDomesticDoH)
+
+			providers := mh["rule-providers"].(map[string]any)
+			for name, rawProv := range providers {
+				p := rawProv.(map[string]any)
+				if tc.wantMHProxy == "" {
+					if _, hasProxy := p["proxy"]; hasProxy {
+						t.Errorf("provider %q must omit proxy for self-hosted, got %+v", name, p)
+					}
+				} else if p["proxy"] != tc.wantMHProxy {
+					t.Errorf("provider %q proxy = %v, want %q", name, p["proxy"], tc.wantMHProxy)
+				}
+			}
+
+			mhRulesAny := mh["rules"].([]any)
+			mhRules := make([]string, len(mhRulesAny))
+			for i, r := range mhRulesAny {
+				mhRules[i] = r.(string)
+			}
+			if !slices.Contains(mhRules, "RULE-SET,cnip,"+ClientGroupDirect) {
+				t.Errorf("mihomo rules missing cnip without no-resolve: %v", mhRules)
+			}
+			if slices.Contains(mhRules, "RULE-SET,cnip,"+ClientGroupDirect+",no-resolve") {
+				t.Errorf("mihomo rules must not emit no-resolve on cnip: %v", mhRules)
+			}
+			if !slices.Contains(mhRules, "RULE-SET,privateip,"+ClientGroupDirect+",no-resolve") {
+				t.Errorf("mihomo rules missing privateip with no-resolve: %v", mhRules)
+			}
+			if tc.hasTelegramRule && !slices.Contains(mhRules, "RULE-SET,telegramip,"+ClientGroupTelegram+",no-resolve") {
+				t.Errorf("mihomo rules missing telegramip with no-resolve: %v", mhRules)
+			}
+			if !slices.Contains(mhRules, "IP-CIDR,203.0.113.0/24,"+ClientGroupDirect+",no-resolve") {
+				t.Errorf("mihomo rules missing IP-CIDR with no-resolve: %v", mhRules)
+			}
+			if !slices.Contains(mhRules, "IP-CIDR6,2001:db8::/32,"+ClientGroupDirect+",no-resolve") {
+				t.Errorf("mihomo rules missing IP-CIDR6 with no-resolve: %v", mhRules)
 			}
 		})
 	}
