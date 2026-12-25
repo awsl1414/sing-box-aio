@@ -36,7 +36,7 @@
 | **协议就绪边界与连通性修复** | 已完成 | 5 免域名 + 3 需配置协议前置检查与向导引导；修正 kTLS 默认关闭、Hysteria2 默认无混淆与 TUIC 连通性缺陷 | `protocol-readiness-and-compat` |
 | **全终端满屏布局与排版重构** | 已完成 | 统一布局原语与断点体系、宽窄屏自适应分栏与严格高度预算、宽屏左侧竖排二级导航与居中二维码 | `tui-spatial-layout-overhaul`、`tui-full-viewport-adaptive-layout` |
 | **客户端中文 + Emoji 分组** | 已完成 | 统一 Sing-box 与 Mihomo 客户端策略分组中文 + Emoji 命名（如 `🚀 节点选择`、`🤖 AI 服务`、`🎯 全球直连`） | `chinese-client-proxy-groups` |
-| **功能展示 L1/L2/L3 分级** | 进行中 | 按高频核心 / 常用进阶 / 专业调优收敛 TUI 与入口信息层级，保持专业能力不减、常用路径直达 | 并行推进中（待合入归档） |
+| **功能展示 L1/L2/L3 分级** | 已完成 | 按 L1 高频直出 / L2 更多菜单 / L3 高危隔离重构 6 大视图信息层级，保持专业能力不减、常用路径一键直达 | `2026-12-26-tui-feature-hierarchy-and-quick-actions` |
 
 ---
 
