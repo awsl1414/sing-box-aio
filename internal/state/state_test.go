@@ -337,7 +337,7 @@ func TestValidateBoundaries(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name: "external outbound wireguard forbidden",
+			name: "external outbound wireguard missing required options rejected",
 			mutate: func(s *State) {
 				s.Routing.ExternalOutbounds = []ExternalOutbound{
 					{Tag: "wg-ext", Type: "wireguard"},
@@ -345,6 +345,76 @@ func TestValidateBoundaries(t *testing.T) {
 			},
 			wantErr: true,
 			errSub:  "wireguard",
+		},
+		{
+			name: "external outbound wireguard invalid local_address cidr rejected",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{
+					{
+						Tag:        "wg-ext",
+						Type:       "wireguard",
+						Server:     "198.51.100.20",
+						ServerPort: 51820,
+						Options: map[string]any{
+							"private_key":     "priv-key",
+							"peer_public_key": "pub-key",
+							"local_address":   []string{"10.0.0.2"},
+						},
+					},
+				}
+			},
+			wantErr: true,
+			errSub:  "local_address",
+		},
+		{
+			name: "external outbound wireguard valid options allowed",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{
+					{
+						Tag:        "wg-ext",
+						Type:       "wireguard",
+						Server:     "198.51.100.20",
+						ServerPort: 51820,
+						Options: map[string]any{
+							"private_key":     "priv-key",
+							"peer_public_key": "pub-key",
+							"local_address":   []string{"10.0.0.2/32", "fd00::2/128"},
+						},
+					},
+				}
+			},
+			wantErr: false,
+		},
+		{
+			name: "valid ipv6 nat64_dns allowed",
+			mutate: func(s *State) {
+				s.Server.NAT64Enabled = true
+				s.Server.NAT64DNS = "2a00:1098:2b::1"
+			},
+			wantErr: false,
+		},
+		{
+			name: "valid hostname nat64_dns allowed",
+			mutate: func(s *State) {
+				s.Server.NAT64DNS = "dns64.nat64.net"
+			},
+			wantErr: false,
+		},
+		{
+			name: "invalid nat64_dns rejected",
+			mutate: func(s *State) {
+				s.Server.NAT64DNS = "https://bad/dns"
+			},
+			wantErr: true,
+			errSub:  "nat64_dns",
+		},
+		{
+			name: "invalid ipv4 nat64_dns rejected",
+			mutate: func(s *State) {
+				s.Server.NAT64DNS = "999.999.999.999"
+			},
+			wantErr: true,
+			errSub:  "nat64_dns",
 		},
 		{
 			name: "external outbound dns forbidden",
@@ -461,6 +531,22 @@ func TestRedactedCopyAndExportImport(t *testing.T) {
 	st.Subscription.Telegram.BotToken = "tg-bot-token"
 	st.Routing.ExternalOutbounds = []ExternalOutbound{
 		{Tag: "ext-1", Type: "socks", Server: "1.2.3.4", ServerPort: 1080, Password: "ext-password"},
+		{
+			Tag:        "wg-ext",
+			Type:       "wireguard",
+			Server:     "198.51.100.20",
+			ServerPort: 51820,
+			Options: map[string]any{
+				"private_key":     "wg-priv-secret",
+				"preshared_key":   "wg-psk-secret",
+				"pre_shared_key":  "wg-psk2-secret",
+				"secret":          "opt-secret",
+				"password":        "opt-password",
+				"token":           "opt-token",
+				"peer_public_key": "wg-peer-pub",
+				"local_address":   []string{"10.0.0.2/32"},
+			},
+		},
 	}
 
 	origAPISecret := st.Core.API.Secret
@@ -495,6 +581,12 @@ func TestRedactedCopyAndExportImport(t *testing.T) {
 		"tunnel.cloudflared.token":             redacted.Tunnel.Cloudflared.Token,
 		"routing.warp.private_key":             redacted.Routing.WARP.PrivateKey,
 		"routing.external_outbounds.password":  redacted.Routing.ExternalOutbounds[0].Password,
+		"wg.options.private_key":               redacted.Routing.ExternalOutbounds[1].Options["private_key"].(string),
+		"wg.options.preshared_key":             redacted.Routing.ExternalOutbounds[1].Options["preshared_key"].(string),
+		"wg.options.pre_shared_key":            redacted.Routing.ExternalOutbounds[1].Options["pre_shared_key"].(string),
+		"wg.options.secret":                    redacted.Routing.ExternalOutbounds[1].Options["secret"].(string),
+		"wg.options.password":                  redacted.Routing.ExternalOutbounds[1].Options["password"].(string),
+		"wg.options.token":                     redacted.Routing.ExternalOutbounds[1].Options["token"].(string),
 		"subscription.server.token":            redacted.Subscription.Server.Token,
 		"subscription.gitlab.token":            redacted.Subscription.GitLab.Token,
 		"subscription.telegram.bot_token":      redacted.Subscription.Telegram.BotToken,
@@ -507,8 +599,13 @@ func TestRedactedCopyAndExportImport(t *testing.T) {
 
 	// Verify original state is untouched.
 	if st.Core.API.Secret != origAPISecret || st.Subscription.Server.Token != origSubToken ||
-		st.Certificates.Managed[0].Remote.SecretKey != "sk-secret" {
+		st.Certificates.Managed[0].Remote.SecretKey != "sk-secret" ||
+		st.Routing.ExternalOutbounds[1].Options["private_key"] != "wg-priv-secret" ||
+		st.Routing.ExternalOutbounds[1].Options["preshared_key"] != "wg-psk-secret" {
 		t.Fatalf("RedactedCopy() mutated original state")
+	}
+	if redacted.Routing.ExternalOutbounds[1].Options["peer_public_key"] != "wg-peer-pub" {
+		t.Fatalf("non-sensitive peer_public_key should remain unredacted")
 	}
 
 	// Verify Export and Import round-trip.
@@ -551,5 +648,43 @@ func TestRedactedCopyAndExportImport(t *testing.T) {
 	}
 	if after.Subscription.Server.Token != origSubToken {
 		t.Fatalf("failed Import mutated existing state file")
+	}
+}
+
+func TestServerConfigGeoAndNAT64JSONRoundTrip(t *testing.T) {
+	st, err := DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState() failed: %v", err)
+	}
+	// 默认空值应被 omitempty 省略，保持与旧版 state.json 向后兼容。
+	defaultRaw, err := json.Marshal(st.Server)
+	if err != nil {
+		t.Fatalf("marshal default ServerConfig: %v", err)
+	}
+	for _, key := range []string{"geo_country", "geo_region", "geo_asn", "geo_org", "nat64_enabled", "nat64_dns"} {
+		if strings.Contains(string(defaultRaw), `"`+key+`"`) {
+			t.Errorf("expected empty %s to be omitted from JSON: %s", key, defaultRaw)
+		}
+	}
+
+	st.Server.GeoCountry = "US"
+	st.Server.GeoRegion = "California"
+	st.Server.GeoASN = "AS13335"
+	st.Server.GeoOrg = "Cloudflare, Inc."
+	st.Server.NAT64Enabled = true
+	st.Server.NAT64DNS = "2a00:1098:2b::1"
+	if err := st.Validate(); err != nil {
+		t.Fatalf("Validate() failed: %v", err)
+	}
+	raw, err := json.Marshal(st.Server)
+	if err != nil {
+		t.Fatalf("marshal populated ServerConfig: %v", err)
+	}
+	var decoded ServerConfig
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal ServerConfig: %v", err)
+	}
+	if decoded != st.Server {
+		t.Fatalf("round-trip mismatch: got %+v, want %+v", decoded, st.Server)
 	}
 }

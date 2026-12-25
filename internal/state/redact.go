@@ -3,13 +3,37 @@ package state
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
+
+var sensitiveOptionKeys = map[string]struct{}{
+	"private_key":    {},
+	"preshared_key":  {},
+	"pre_shared_key": {},
+	"secret":         {},
+	"password":       {},
+	"token":          {},
+}
 
 func maskIfSet(val string) string {
 	if val == "" {
 		return ""
 	}
 	return RedactedValue
+}
+
+func redactOptionsMap(m map[string]any) {
+	for k, v := range m {
+		if _, sensitive := sensitiveOptionKeys[strings.ToLower(strings.TrimSpace(k))]; sensitive {
+			if s, ok := v.(string); ok {
+				m[k] = maskIfSet(s)
+			}
+			continue
+		}
+		if nested, ok := v.(map[string]any); ok {
+			redactOptionsMap(nested)
+		}
+	}
 }
 
 // RedactedCopy 返回隐藏所有敏感凭据字段的深拷贝，不会修改原 State 实例。
@@ -68,6 +92,9 @@ func (s *State) RedactedCopy() (*State, error) {
 	cp.Routing.WARP.PrivateKey = maskIfSet(cp.Routing.WARP.PrivateKey)
 	for i := range cp.Routing.ExternalOutbounds {
 		cp.Routing.ExternalOutbounds[i].Password = maskIfSet(cp.Routing.ExternalOutbounds[i].Password)
+		if len(cp.Routing.ExternalOutbounds[i].Options) > 0 {
+			redactOptionsMap(cp.Routing.ExternalOutbounds[i].Options)
+		}
 	}
 
 	cp.Subscription.Server.Token = maskIfSet(cp.Subscription.Server.Token)

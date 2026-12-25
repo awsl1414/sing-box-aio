@@ -103,9 +103,11 @@ func AddExternalOutbound(st *state.State, ob state.ExternalOutbound) error {
 			return fmt.Errorf("%w: %s outbound %q requires server and server_port", ErrInvalidRule, ob.Type, ob.Tag)
 		}
 	case "wireguard":
-		return fmt.Errorf("%w: external outbound %q cannot use type \"wireguard\" (WARP/WireGuard must use top-level endpoints)", ErrInvalidRule, ob.Tag)
+		if err := state.ValidateExternalOutboundWireGuard(ob); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidRule, err)
+		}
 	default:
-		return fmt.Errorf("%w: unsupported external outbound type %q (allowed: socks, http)", ErrInvalidRule, ob.Type)
+		return fmt.Errorf("%w: unsupported external outbound type %q (allowed: socks, http, wireguard)", ErrInvalidRule, ob.Type)
 	}
 
 	for i, existing := range st.Routing.ExternalOutbounds {

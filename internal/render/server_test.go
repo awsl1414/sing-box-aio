@@ -424,6 +424,189 @@ func TestRenderServerConfigRejectsWireguardAndCloudflaredPQConflict(t *testing.T
 	}
 }
 
+func TestRenderServerConfigNAT64DNS(t *testing.T) {
+	tests := []struct {
+		name         string
+		ipv4         string
+		ipv6         string
+		nat64Enabled bool
+		nat64DNS     string
+		wantNAT64    bool
+		wantServer   string
+	}{
+		{
+			name:       "ipv6-only auto enables default dns64",
+			ipv4:       "",
+			ipv6:       "2001:db8::1",
+			wantNAT64:  true,
+			wantServer: "2a00:1098:2b::1",
+		},
+		{
+			name:         "explicit nat64_enabled with custom dns64",
+			ipv4:         "203.0.113.10",
+			ipv6:         "2001:db8::1",
+			nat64Enabled: true,
+			nat64DNS:     "2a01:4f8:c2c:123f::1",
+			wantNAT64:    true,
+			wantServer:   "2a01:4f8:c2c:123f::1",
+		},
+		{
+			name:       "dual stack without nat64 keeps dns-local",
+			ipv4:       "203.0.113.10",
+			ipv6:       "2001:db8::1",
+			wantNAT64:  false,
+			wantServer: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := state.DefaultState()
+			if err != nil {
+				t.Fatalf("DefaultState: %v", err)
+			}
+			st.Server.IPv4 = tc.ipv4
+			st.Server.IPv6 = tc.ipv6
+			st.Server.NAT64Enabled = tc.nat64Enabled
+			st.Server.NAT64DNS = tc.nat64DNS
+
+			raw, err := RenderServerConfig(st, ServerRenderOptions{})
+			if err != nil {
+				t.Fatalf("RenderServerConfig: %v", err)
+			}
+			doc := assertZeroDeprecationCompliance(t, raw)
+
+			dnsObj := doc["dns"].(map[string]any)
+			servers := dnsObj["servers"].([]any)
+			route := doc["route"].(map[string]any)
+			resolver := route["default_domain_resolver"].(map[string]any)
+
+			var nat64Obj map[string]any
+			for _, s := range servers {
+				m := s.(map[string]any)
+				if m["tag"] == "dns-nat64" {
+					nat64Obj = m
+				}
+			}
+			if tc.wantNAT64 {
+				if nat64Obj == nil {
+					t.Fatalf("expected dns-nat64 server in dns.servers, got %+v", servers)
+				}
+				if nat64Obj["type"] != "udp" || nat64Obj["server"] != tc.wantServer {
+					t.Fatalf("unexpected dns-nat64 object: %+v", nat64Obj)
+				}
+				if dnsObj["final"] != "dns-nat64" || resolver["server"] != "dns-nat64" {
+					t.Fatalf("expected dns.final and default_domain_resolver to be dns-nat64, got final=%v resolver=%+v", dnsObj["final"], resolver)
+				}
+			} else {
+				if nat64Obj != nil {
+					t.Fatalf("unexpected dns-nat64 server: %+v", nat64Obj)
+				}
+				if dnsObj["final"] != "dns-local" || resolver["server"] != "dns-local" {
+					t.Fatalf("expected dns.final and default_domain_resolver to be dns-local, got final=%v resolver=%+v", dnsObj["final"], resolver)
+				}
+			}
+		})
+	}
+}
+
+func TestRenderServerConfigExternalWireGuardEndpoint(t *testing.T) {
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Routing.WARP = state.WARPConfig{
+		Enabled:    true,
+		PrivateKey: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+		LocalV4:    "172.16.0.2/32",
+		Endpoint:   "162.159.192.1:2408",
+	}
+	st.Routing.ExternalOutbounds = []state.ExternalOutbound{
+		{
+			Tag:        "ext-socks",
+			Type:       "socks",
+			Server:     "198.51.100.10",
+			ServerPort: 1080,
+		},
+		{
+			Tag:        "wg-home",
+			Type:       "wireguard",
+			Server:     "203.0.113.55",
+			ServerPort: 51820,
+			Options: map[string]any{
+				"private_key":     "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
+				"peer_public_key": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=",
+				"preshared_key":   "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE=",
+				"local_address":   []any{"10.77.0.2/32", "fd77::2/128"},
+				"mtu":             float64(1380),
+				"reserved":        []any{float64(9), float64(8), float64(7)},
+				"allowed_ips":     []any{"0.0.0.0/0"},
+			},
+		},
+	}
+	st.Routing.ServerRules = []state.ServerRule{
+		{ID: "sr-wg-home", Outbound: "wg-home", Domains: []string{"home.internal"}, Enabled: true},
+	}
+
+	raw, err := RenderServerConfig(st, ServerRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderServerConfig: %v", err)
+	}
+	doc := assertZeroDeprecationCompliance(t, raw)
+
+	// WireGuard 必须出现在顶层 endpoints，绝不出现在 outbounds。
+	outbounds := doc["outbounds"].([]any)
+	for _, item := range outbounds {
+		m := item.(map[string]any)
+		if m["type"] == "wireguard" || m["tag"] == "wg-home" {
+			t.Fatalf("external wireguard must not be written to outbounds: %+v", m)
+		}
+	}
+
+	endpoints := doc["endpoints"].([]any)
+	if len(endpoints) != 2 {
+		t.Fatalf("endpoints count = %d, want 2 (warp + wg-home), got %+v", len(endpoints), endpoints)
+	}
+	var wgEP map[string]any
+	for _, item := range endpoints {
+		m := item.(map[string]any)
+		if m["tag"] == "wg-home" {
+			wgEP = m
+		}
+	}
+	if wgEP == nil {
+		t.Fatalf("wg-home endpoint missing from endpoints: %+v", endpoints)
+	}
+	if wgEP["type"] != "wireguard" || wgEP["mtu"] != float64(1380) || wgEP["private_key"] != "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=" {
+		t.Fatalf("unexpected wg-home endpoint: %+v", wgEP)
+	}
+	addrs := wgEP["address"].([]any)
+	if len(addrs) != 2 || addrs[0] != "10.77.0.2/32" || addrs[1] != "fd77::2/128" {
+		t.Fatalf("unexpected wg-home address: %+v", addrs)
+	}
+	peer := wgEP["peers"].([]any)[0].(map[string]any)
+	if peer["tag"] != "wg-home-peer" || peer["address"] != "203.0.113.55" || peer["port"] != float64(51820) ||
+		peer["public_key"] != "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=" ||
+		peer["pre_shared_key"] != "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE=" {
+		t.Fatalf("unexpected wg-home peer: %+v", peer)
+	}
+	if _, hasAllowed := peer["allowed_ips"]; hasAllowed {
+		t.Fatalf("wg-home peer must not contain allowed_ips: %+v", peer)
+	}
+
+	// 验证 server_rules 可直接引用顶层 endpoint tag。
+	var sawRule bool
+	for _, r := range doc["route"].(map[string]any)["rules"].([]any) {
+		rm := r.(map[string]any)
+		if rm["outbound"] == "wg-home" {
+			sawRule = true
+		}
+	}
+	if !sawRule {
+		t.Fatalf("expected server_rules entry routing to wg-home")
+	}
+}
+
 func TestRenderServerConfigMetaCubeXJSDelivrReuse(t *testing.T) {
 	st, err := state.DefaultState()
 	if err != nil {

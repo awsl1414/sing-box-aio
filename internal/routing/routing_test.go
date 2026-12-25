@@ -663,7 +663,45 @@ func TestRulesCRUDMoveAndPriority(t *testing.T) {
 		t.Fatalf("expected socks outbound without server/port to be rejected")
 	}
 	if err := AddExternalOutbound(st, state.ExternalOutbound{Tag: "wg-ext", Type: "wireguard"}); err == nil {
-		t.Fatalf("expected wireguard external outbound to be rejected")
+		t.Fatalf("expected wireguard external outbound without required options to be rejected")
+	}
+	if err := AddExternalOutbound(st, state.ExternalOutbound{
+		Tag:        "wg-bad-cidr",
+		Type:       "wireguard",
+		Server:     "198.51.100.20",
+		ServerPort: 51820,
+		Options: map[string]any{
+			"private_key":     "wg-priv",
+			"peer_public_key": "wg-pub",
+			"local_address":   []string{"10.0.0.2"},
+		},
+	}); err == nil {
+		t.Fatalf("expected wireguard external outbound with non-CIDR local_address to be rejected")
+	}
+	if err := AddExternalOutbound(st, state.ExternalOutbound{
+		Tag:        "wg-ext",
+		Type:       "wireguard",
+		Server:     "198.51.100.20",
+		ServerPort: 51820,
+		Options: map[string]any{
+			"private_key":     "wg-priv",
+			"peer_public_key": "wg-pub",
+			"local_address":   []string{"10.0.0.2/32", "fd00::2/128"},
+		},
+	}); err != nil {
+		t.Fatalf("expected valid wireguard external outbound to succeed, got: %v", err)
+	}
+	if err := AddServerRule(st, state.ServerRule{ID: "sr-wg-ext", Outbound: "wg-ext", Domains: []string{"wg.example"}, Enabled: true}); err != nil {
+		t.Fatalf("expected server rule referencing wg-ext to succeed, got: %v", err)
+	}
+	if err := DeleteExternalOutbound(st, "wg-ext"); err == nil {
+		t.Fatalf("expected deleting referenced wg-ext to fail")
+	}
+	if err := DeleteServerRule(st, "sr-wg-ext"); err != nil {
+		t.Fatalf("delete sr-wg-ext: %v", err)
+	}
+	if err := DeleteExternalOutbound(st, "wg-ext"); err != nil {
+		t.Fatalf("delete unreferenced wg-ext: %v", err)
 	}
 	if err := AddExternalOutbound(st, state.ExternalOutbound{Tag: "other-ext", Type: "vmess", Server: "10.0.0.3", ServerPort: 443}); err == nil {
 		t.Fatalf("expected unsupported external outbound type to be rejected")

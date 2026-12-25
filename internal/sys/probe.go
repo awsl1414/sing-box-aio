@@ -2,6 +2,9 @@ package sys
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -25,8 +28,13 @@ const (
 )
 
 const (
-	defaultProbeTimeout = 4 * time.Second
-	maxIPResponseBytes  = 128
+	// DefaultNAT64DNS 是纯 IPv6 环境下默认使用的公共 DNS64 解析器地址。
+	DefaultNAT64DNS = "2a00:1098:2b::1"
+
+	defaultProbeTimeout    = 4 * time.Second
+	defaultGeoProbeTimeout = 5 * time.Second
+	maxIPResponseBytes     = 128
+	maxGeoResponseBytes    = 16 * 1024
 )
 
 var (
@@ -40,7 +48,22 @@ var (
 		"https://ipv6.icanhazip.com",
 		"https://6.ident.me",
 	}
+	defaultGeoEndpoints = []string{
+		"https://ipinfo.io/json",
+		"https://ipapi.co/json/",
+	}
 )
+
+// GeoInfo 描述公网出口 IP 归属地与自治系统信息。
+type GeoInfo struct {
+	IP          string `json:"ip,omitempty"`
+	Country     string `json:"country,omitempty"`
+	CountryCode string `json:"country_code,omitempty"`
+	Region      string `json:"region,omitempty"`
+	City        string `json:"city,omitempty"`
+	ASN         string `json:"asn,omitempty"`
+	Org         string `json:"org,omitempty"`
+}
 
 // HostInfo 汇总宿主机系统、内核、拥塞控制与公网 IP 探测结果。
 type HostInfo struct {
@@ -56,6 +79,8 @@ type HostInfo struct {
 	PublicIPv4        string     `json:"public_ipv4"`
 	PublicIPv6        string     `json:"public_ipv6"`
 	PreferOutputIP    string     `json:"prefer_output_ip"`
+	IPv6Only          bool       `json:"ipv6_only,omitempty"`
+	Geo               GeoInfo    `json:"geo,omitempty"`
 }
 
 // ProbeOptions 控制环境与公网 IP 探测行为，支持注入测试替身与根目录前缀。
@@ -65,8 +90,10 @@ type ProbeOptions struct {
 	HTTPClient    *http.Client
 	IPv4Endpoints []string
 	IPv6Endpoints []string
+	GeoEndpoints  []string
 	Arch          string
 	SkipPublicIP  bool
+	DetectGeo     bool
 }
 
 // ProbeHost 探测宿主机发行版、架构、Init、内核 kTLS、BBR 及公网双栈地址。
@@ -103,6 +130,13 @@ func ProbeHost(ctx context.Context, opts ProbeOptions) (HostInfo, error) {
 
 	if !opts.SkipPublicIP {
 		info.PublicIPv4, info.PublicIPv6, info.PreferOutputIP = DetectPublicIPs(ctx, opts)
+		info.IPv6Only = IsIPv6Only(info.PublicIPv4, info.PublicIPv6)
+	}
+	if opts.DetectGeo {
+		// 归属地探测仅作为增强信息，网络异常时不阻断初始化流程。
+		if geo, err := DetectPublicGeo(ctx, opts); err == nil {
+			info.Geo = geo
+		}
 	}
 
 	return info, ctx.Err()
@@ -275,12 +309,150 @@ func DetectPublicIPs(ctx context.Context, opts ProbeOptions) (ipv4, ipv6, prefer
 	return ipv4, ipv6, DefaultPreferOutputIP(ipv4, ipv6)
 }
 
+// IsIPv6Only 判断探测结果是否为纯 IPv6 环境。
+func IsIPv6Only(ipv4, ipv6 string) bool {
+	return strings.TrimSpace(ipv4) == "" && strings.TrimSpace(ipv6) != ""
+}
+
 // DefaultPreferOutputIP 根据探测到的地址族给出默认输出优先级：仅 IPv6 可用时选 v6，其余默认 v4。
 func DefaultPreferOutputIP(ipv4, ipv6 string) string {
-	if ipv4 == "" && ipv6 != "" {
+	if IsIPv6Only(ipv4, ipv6) {
 		return "v6"
 	}
 	return "v4"
+}
+
+// DetectPublicGeo 通过多源 JSON 接口探测公网 IP 归属地与 ASN，单源超时 5 秒并支持自动回退。
+func DetectPublicGeo(ctx context.Context, opts ProbeOptions) (GeoInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return GeoInfo{}, err
+	}
+	endpoints := opts.GeoEndpoints
+	if len(endpoints) == 0 {
+		endpoints = defaultGeoEndpoints
+	}
+	client := opts.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: defaultGeoProbeTimeout}
+	}
+
+	var lastErr error
+	for _, endpoint := range endpoints {
+		if err := ctx.Err(); err != nil {
+			return GeoInfo{}, err
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, defaultGeoProbeTimeout)
+		geo, err := fetchSingleGeo(reqCtx, client, endpoint)
+		cancel()
+		if err == nil {
+			return geo, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no geo endpoints configured")
+	}
+	return GeoInfo{}, fmt.Errorf("detect public geo: %w", lastErr)
+}
+
+func fetchSingleGeo(ctx context.Context, client *http.Client, endpoint string) (GeoInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return GeoInfo{}, fmt.Errorf("build request for %s: %w", endpoint, err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "sing-box-aio")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return GeoInfo{}, fmt.Errorf("request %s: %w", endpoint, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return GeoInfo{}, fmt.Errorf("request %s: status %d", endpoint, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGeoResponseBytes))
+	if err != nil {
+		return GeoInfo{}, fmt.Errorf("read %s: %w", endpoint, err)
+	}
+
+	var payload struct {
+		IP          string `json:"ip"`
+		Country     string `json:"country"`
+		CountryName string `json:"country_name"`
+		CountryCode string `json:"country_code"`
+		Region      string `json:"region"`
+		City        string `json:"city"`
+		ASN         string `json:"asn"`
+		Org         string `json:"org"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return GeoInfo{}, fmt.Errorf("decode %s: %w", endpoint, err)
+	}
+
+	geo := GeoInfo{
+		IP:          strings.TrimSpace(payload.IP),
+		Country:     strings.TrimSpace(payload.CountryName),
+		CountryCode: strings.ToUpper(strings.TrimSpace(payload.CountryCode)),
+		Region:      strings.TrimSpace(payload.Region),
+		City:        strings.TrimSpace(payload.City),
+		ASN:         strings.TrimSpace(payload.ASN),
+		Org:         strings.TrimSpace(payload.Org),
+	}
+	if rawCountry := strings.TrimSpace(payload.Country); rawCountry != "" {
+		// ipinfo.io 仅返回两位 ISO 国家码字段 country。
+		if isASCIIAlpha2(rawCountry) {
+			if geo.CountryCode == "" {
+				geo.CountryCode = strings.ToUpper(rawCountry)
+			}
+			if geo.Country == "" {
+				geo.Country = strings.ToUpper(rawCountry)
+			}
+		} else if geo.Country == "" {
+			geo.Country = rawCountry
+		}
+	}
+	// ipinfo.io 将 ASN 与组织合并在 org 字段（例如 "AS13335 Cloudflare, Inc."）。
+	if geo.ASN == "" && geo.Org != "" {
+		if asn, org, ok := splitASNOrg(geo.Org); ok {
+			geo.ASN = asn
+			geo.Org = org
+		}
+	}
+	if geo.IP == "" && geo.CountryCode == "" && geo.Country == "" && geo.ASN == "" && geo.Org == "" {
+		return GeoInfo{}, fmt.Errorf("decode %s: empty geo payload", endpoint)
+	}
+	return geo, nil
+}
+
+func isASCIIAlpha2(s string) bool {
+	if len(s) != 2 {
+		return false
+	}
+	for i := 0; i < 2; i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return false
+		}
+	}
+	return true
+}
+
+func splitASNOrg(raw string) (asn, org string, ok bool) {
+	head, tail, hasSpace := strings.Cut(strings.TrimSpace(raw), " ")
+	if len(head) <= 2 || !strings.HasPrefix(strings.ToUpper(head), "AS") {
+		return "", "", false
+	}
+	for i := 2; i < len(head); i++ {
+		if head[i] < '0' || head[i] > '9' {
+			return "", "", false
+		}
+	}
+	if !hasSpace {
+		return strings.ToUpper(head), "", true
+	}
+	return strings.ToUpper(head), strings.TrimSpace(tail), true
 }
 
 func newStackHTTPClient(network string, timeout time.Duration) *http.Client {
