@@ -87,7 +87,6 @@ func BuildS3ObjectURL(cfg S3Config, key string) (string, error) {
 	return u.String(), nil
 }
 
-// NewS3Request 构造并签名一个 S3 GET 或 HEAD 请求。
 func NewS3Request(ctx context.Context, method string, cfg S3Config, key string, now time.Time, extraHeaders map[string]string) (*http.Request, error) {
 	method = strings.ToUpper(strings.TrimSpace(method))
 	if method != http.MethodGet && method != http.MethodHead {

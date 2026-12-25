@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	// DefaultSNIProbeTimeout 是单次 Reality SNI TLS 握手探测的默认超时时间。
 	DefaultSNIProbeTimeout = 3 * time.Second
 
 	maxSNIProbeConcurrency = 16
@@ -62,7 +61,6 @@ func defaultSNITLSDial(ctx context.Context, network, addr string, cfg *tls.Confi
 	return dialer.DialContext(ctx, network, addr)
 }
 
-// ProbeRealitySNIWithDialer 使用注入的 TLS 拨号函数探测单个候选域名。
 func ProbeRealitySNIWithDialer(ctx context.Context, host string, timeout time.Duration, dial SNITLSDialFunc) SNIProbeResult {
 	rawHost := strings.TrimSpace(host)
 	res := SNIProbeResult{
@@ -151,7 +149,6 @@ func ProbeRealitySNIs(ctx context.Context, hosts []string, timeout time.Duration
 	return ProbeRealitySNIsWithDialer(ctx, hosts, timeout, defaultSNITLSDial)
 }
 
-// ProbeRealitySNIsWithDialer 使用注入的 TLS 拨号函数并发探测多个候选域名并排序返回。
 func ProbeRealitySNIsWithDialer(ctx context.Context, hosts []string, timeout time.Duration, dial SNITLSDialFunc) []SNIProbeResult {
 	cleaned := normalizeSNICandidates(hosts)
 	if len(cleaned) == 0 {

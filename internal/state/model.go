@@ -1,14 +1,9 @@
 package state
 
 const (
-	// DefaultStatePath 是 state.json 的默认落盘路径。
-	DefaultStatePath = "/etc/sing-box-aio/state.json"
-
-	// CurrentSchemaVersion 是当前支持的最新状态 schema 版本。
+	DefaultStatePath     = "/etc/sing-box-aio/state.json"
 	CurrentSchemaVersion = 1
-
-	// RedactedValue 是脱敏输出时替换敏感字段的占位符。
-	RedactedValue = "***REDACTED***"
+	RedactedValue        = "***REDACTED***"
 )
 
 // State 是 sing-box-aio 的单一事实状态模型（对应 docs/ARCHITECTURE.md §3.1）。
@@ -24,7 +19,6 @@ type State struct {
 	CustomOverride map[string]any     `json:"custom_override"`
 }
 
-// ServerConfig 描述宿主机网络与运行环境标识。
 type ServerConfig struct {
 	IPv4           string `json:"ipv4"`
 	IPv6           string `json:"ipv6"`
@@ -41,7 +35,6 @@ type ServerConfig struct {
 	NAT64DNS       string `json:"nat64_dns,omitempty"`
 }
 
-// CoreConfig 描述 sing-box 内核与原生控制 API 配置。
 type CoreConfig struct {
 	Version    string        `json:"version"`
 	BinaryPath string        `json:"binary_path"`
@@ -49,7 +42,6 @@ type CoreConfig struct {
 	API        CoreAPIConfig `json:"api"`
 }
 
-// CoreAPIConfig 描述 sing-box 原生控制 API 与 Dashboard 开关。
 type CoreAPIConfig struct {
 	Enabled          bool   `json:"enabled"`
 	Listen           string `json:"listen"`
@@ -115,14 +107,12 @@ type ManagedCertRemote struct {
 	SecretKey string `json:"secret_key"`
 }
 
-// CertSyncSchedule 描述证书定时同步与到期预警周期。
 type CertSyncSchedule struct {
 	Enabled        bool   `json:"enabled"`
 	Interval       string `json:"interval"`
 	WarnBeforeDays int    `json:"warn_before_days"`
 }
 
-// ProtocolsConfig 涵盖全部 8 个入站代理协议的配置。
 type ProtocolsConfig struct {
 	VLESSReality        VLESSRealityConfig       `json:"vless_reality"`
 	Hysteria2           Hysteria2Config          `json:"hysteria2"`
@@ -146,7 +136,7 @@ type VLESSRealityConfig struct {
 	IPMode     string `json:"ip_mode,omitempty"`
 }
 
-// Hysteria2Config 描述 Hysteria-2 入站配置（含 gecko 混淆、端口跳跃、BBR profile 与可选 Brutal 带宽）。
+// Hysteria2Config 描述 Hysteria2 入站配置（含 gecko 混淆、端口跳跃、BBR profile 与可选 Brutal 带宽）。
 type Hysteria2Config struct {
 	Enabled        bool          `json:"enabled"`
 	Port           int           `json:"port"`
@@ -161,7 +151,6 @@ type Hysteria2Config struct {
 	IPMode         string        `json:"ip_mode,omitempty"`
 }
 
-// Hysteria2Obfs 描述 Hysteria-2 混淆参数。
 type Hysteria2Obfs struct {
 	Type          string `json:"type"`
 	Password      string `json:"password"`
@@ -169,7 +158,6 @@ type Hysteria2Obfs struct {
 	MaxPacketSize int    `json:"max_packet_size"`
 }
 
-// AnyTLSConfig 描述 AnyTLS 入站配置。
 type AnyTLSConfig struct {
 	Enabled  bool   `json:"enabled"`
 	Port     int    `json:"port"`
@@ -178,7 +166,6 @@ type AnyTLSConfig struct {
 	IPMode   string `json:"ip_mode,omitempty"`
 }
 
-// TUICv5Config 描述 TUIC-v5 入站配置。
 type TUICv5Config struct {
 	Enabled    bool   `json:"enabled"`
 	Port       int    `json:"port"`
@@ -189,7 +176,6 @@ type TUICv5Config struct {
 	IPMode     string `json:"ip_mode,omitempty"`
 }
 
-// VMessWSConfig 描述 VMess-WS(TLS) 入站配置。
 type VMessWSConfig struct {
 	Enabled      bool     `json:"enabled"`
 	Port         int      `json:"port"`
@@ -202,7 +188,6 @@ type VMessWSConfig struct {
 	CDNAddresses []string `json:"cdn_addresses,omitempty"`
 }
 
-// NaiveConfig 描述 NaiveProxy 入站配置。
 type NaiveConfig struct {
 	Enabled  bool   `json:"enabled"`
 	Port     int    `json:"port"`
@@ -238,7 +223,6 @@ type VLESSHTTPUpgradeECHEntry struct {
 	CDNAddresses []string `json:"cdn_addresses,omitempty"`
 }
 
-// TunnelConfig 描述内建隧道配置。
 type TunnelConfig struct {
 	Cloudflared CloudflaredConfig `json:"cloudflared"`
 }
@@ -281,7 +265,6 @@ type RulesetTemplates struct {
 	MRS string `json:"mrs"`
 }
 
-// RulesetSchedule 描述规则集自动刷新调度。
 type RulesetSchedule struct {
 	Enabled  bool   `json:"enabled"`
 	Interval string `json:"interval"`
@@ -339,7 +322,6 @@ type CustomRule struct {
 	Enabled  bool     `json:"enabled"`
 }
 
-// SubscriptionConfig 描述本地订阅服务与外部推送通道。
 type SubscriptionConfig struct {
 	Server   SubServerConfig `json:"server"`
 	GitLab   GitLabConfig    `json:"gitlab"`

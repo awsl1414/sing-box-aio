@@ -23,28 +23,17 @@ import (
 )
 
 const (
-	// DefaultSelfSignedValidDays 是内置自签证书的默认有效期（天）。
 	DefaultSelfSignedValidDays = 3650
+	DefaultSelfSignedSNI       = "www.bing.com"
+	DefaultManagedCertDir      = "/etc/sing-box-aio/certs"
+	DefaultWarnBeforeDays      = 14
 
-	// DefaultSelfSignedSNI 是内置自签证书的默认 SNI。
-	DefaultSelfSignedSNI = "www.bing.com"
-
-	// DefaultManagedCertDir 是托管证书的默认落盘根目录。
-	DefaultManagedCertDir = "/etc/sing-box-aio/certs"
-
-	// DefaultWarnBeforeDays 是证书到期预警的默认提前天数。
-	DefaultWarnBeforeDays = 14
-
-	// CertFileMode 与 KeyFileMode 为证书和私钥的强制文件权限。
 	CertFileMode os.FileMode = 0o644
 	KeyFileMode  os.FileMode = 0o600
-
-	// CertDirMode 与 KeyDirMode 为自动创建父目录的默认权限。
-	CertDirMode os.FileMode = 0o755
-	KeyDirMode  os.FileMode = 0o700
+	CertDirMode  os.FileMode = 0o755
+	KeyDirMode   os.FileMode = 0o700
 )
 
-// SelfSignOptions 控制 ECDSA P-256 自签证书的生成与落盘参数。
 type SelfSignOptions struct {
 	SNI       string
 	ValidDays int
@@ -72,7 +61,7 @@ type SelfSignResult struct {
 }
 
 // GenerateSelfSignedPEM 仅在内存中生成 ECDSA P-256 自签证书与 PKCS#8 私钥 PEM。
-// sing-box 1.14 Hysteria-2 默认 Chrome QUIC 拟态下使用 Ed25519 会握手失败，因此固定采用 P-256。
+// sing-box 1.14 Hysteria2 默认 Chrome QUIC 拟态下使用 Ed25519 会握手失败，因此固定采用 P-256。
 func GenerateSelfSignedPEM(sni string, validDays int, now time.Time) (*SelfSignResult, error) {
 	sni = strings.TrimSpace(sni)
 	if sni == "" {

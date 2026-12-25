@@ -13,7 +13,6 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/app"
 )
 
-// DefaultAPITimeout 是原生 Control API 请求的默认超时时间。
 const DefaultAPITimeout = 10 * time.Second
 
 // APIClient 封装 sing-box 原生 Control API（Clash API 兼容端点）。
@@ -23,7 +22,7 @@ type APIClient struct {
 	HTTPClient *http.Client
 }
 
-// NewAPIClient 创建带 Bearer 鉴权与超时的 Control API 客户端。
+// NewAPIClient 构造带 Bearer 鉴权的 Control API 客户端；缺少协议前缀时默认补全 http://，非正超时回退至 DefaultAPITimeout。
 func NewAPIClient(listenOrURL, secret string, timeout time.Duration) *APIClient {
 	base := strings.TrimSpace(listenOrURL)
 	if base != "" && !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
@@ -40,14 +39,12 @@ func NewAPIClient(listenOrURL, secret string, timeout time.Duration) *APIClient 
 	}
 }
 
-// APIVersion 描述 /version 返回的版本信息。
 type APIVersion struct {
 	Version string `json:"version"`
 	Premium bool   `json:"premium,omitempty"`
 	Meta    bool   `json:"meta,omitempty"`
 }
 
-// ConnectionsSnapshot 描述 /connections 返回的活跃连接与流量快照。
 type ConnectionsSnapshot struct {
 	DownloadTotal int64            `json:"downloadTotal"`
 	UploadTotal   int64            `json:"uploadTotal"`
@@ -55,7 +52,6 @@ type ConnectionsSnapshot struct {
 	Memory        int64            `json:"memory,omitempty"`
 }
 
-// ConnectionInfo 描述单条活跃连接。
 type ConnectionInfo struct {
 	ID       string         `json:"id"`
 	Metadata map[string]any `json:"metadata,omitempty"`
@@ -66,12 +62,10 @@ type ConnectionInfo struct {
 	Rule     string         `json:"rule,omitempty"`
 }
 
-// ProxiesSnapshot 描述 /proxies 返回的代理/出站状态快照。
 type ProxiesSnapshot struct {
 	Proxies map[string]ProxyInfo `json:"proxies"`
 }
 
-// ProxyInfo 描述单个代理或策略组状态。
 type ProxyInfo struct {
 	Name    string   `json:"name"`
 	Type    string   `json:"type"`
@@ -81,7 +75,6 @@ type ProxyInfo struct {
 	History []any    `json:"history,omitempty"`
 }
 
-// Version 查询 GET /version。
 func (c *APIClient) Version(ctx context.Context) (*APIVersion, error) {
 	var out APIVersion
 	if err := c.doJSON(ctx, http.MethodGet, "/version", nil, &out); err != nil {
@@ -90,7 +83,6 @@ func (c *APIClient) Version(ctx context.Context) (*APIVersion, error) {
 	return &out, nil
 }
 
-// Connections 查询 GET /connections。
 func (c *APIClient) Connections(ctx context.Context) (*ConnectionsSnapshot, error) {
 	var out ConnectionsSnapshot
 	if err := c.doJSON(ctx, http.MethodGet, "/connections", nil, &out); err != nil {
@@ -105,7 +97,6 @@ func (c *APIClient) ReloadConfigs(ctx context.Context, configPath string) error 
 	return c.doJSON(ctx, http.MethodPut, "/configs?force=true", payload, nil)
 }
 
-// Proxies 查询 GET /proxies。
 func (c *APIClient) Proxies(ctx context.Context) (*ProxiesSnapshot, error) {
 	var out ProxiesSnapshot
 	if err := c.doJSON(ctx, http.MethodGet, "/proxies", nil, &out); err != nil {

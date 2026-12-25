@@ -14,7 +14,6 @@ import (
 )
 
 const (
-	// SelfSignedRef 是内置自签证书的固定引用名。
 	SelfSignedRef = "self_signed"
 )
 
@@ -29,7 +28,6 @@ type Manager struct {
 	Now           func() time.Time
 }
 
-// NewManager 构造带默认配置的证书管理器。
 func NewManager() *Manager {
 	return &Manager{
 		ManagedDir: DefaultManagedCertDir,
@@ -76,7 +74,6 @@ type ResolvedCert struct {
 	Mode         string `json:"mode,omitempty"`
 }
 
-// CertStatus 描述证书看板的单条状态快照。
 type CertStatus struct {
 	Tag            string    `json:"tag"`
 	Kind           string    `json:"kind"` // "self_signed" | "provider" | "managed"
@@ -101,7 +98,6 @@ type CertStatus struct {
 	InspectError   string    `json:"inspect_error,omitempty"`
 }
 
-// ImportLocalOptions 描述本地证书导入参数。
 type ImportLocalOptions struct {
 	Tag      string
 	CertPath string
@@ -110,7 +106,6 @@ type ImportLocalOptions struct {
 	Force    bool
 }
 
-// ImportRemoteOptions 描述远端（http / webdav / s3）证书导入参数。
 type ImportRemoteOptions struct {
 	Tag        string
 	SourceType string
@@ -118,7 +113,6 @@ type ImportRemoteOptions struct {
 	Force      bool
 }
 
-// SyncOptions 控制增量同步行为。
 type SyncOptions struct {
 	Force bool
 }
@@ -207,7 +201,6 @@ func (m *Manager) InspectTag(st *state.State, tag string) (*CertInfo, error) {
 	return info, nil
 }
 
-// WarnBeforeDays 返回生效的到期预警提前天数（默认 14 天）。
 func WarnBeforeDays(st *state.State) int {
 	if st != nil && st.Certificates.SyncSchedule.WarnBeforeDays > 0 {
 		return st.Certificates.SyncSchedule.WarnBeforeDays
@@ -215,7 +208,6 @@ func WarnBeforeDays(st *state.State) int {
 	return DefaultWarnBeforeDays
 }
 
-// ListStatus 返回所有证书（self_signed、providers、managed）的看板状态与到期预警标志。
 func (m *Manager) ListStatus(st *state.State) []CertStatus {
 	if st == nil {
 		return nil
@@ -594,7 +586,7 @@ func (m *Manager) SyncAll(ctx context.Context, st *state.State, opts SyncOptions
 	return results
 }
 
-// IsBoundToHysteria2 判断指定证书 tag 是否被 Hysteria-2 引用（无论当前启用与否，防止后续启用时踩雷）。
+// IsBoundToHysteria2 判断指定证书 tag 是否被 Hysteria2 引用（无论当前启用与否，防止后续启用时踩雷）。
 func (m *Manager) IsBoundToHysteria2(st *state.State, tag string) bool {
 	if st == nil || tag == "" {
 		return false
@@ -634,7 +626,7 @@ func (m *Manager) BoundTargets(st *state.State, tag string) []string {
 	return targets
 }
 
-// Bind 将指定 TLS 协议或 sub-server 绑定到已存在的证书引用；绑定 Hysteria-2 时拦截 Ed25519。
+// Bind 将指定 TLS 协议或 sub-server 绑定到已存在的证书引用；绑定 Hysteria2 时拦截 Ed25519。
 func (m *Manager) Bind(st *state.State, target, tag string) error {
 	if st == nil {
 		return app.ValidationError("state_nil", "状态对象不能为空", nil)

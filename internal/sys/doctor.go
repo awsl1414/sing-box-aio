@@ -37,7 +37,6 @@ var (
 // DialContextFunc 定义可注入的 TCP 拨号函数签名，便于离线确定性测试。
 type DialContextFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
-// KernelNetworkInfo 汇总只读探测到的内核网络参数与模块能力。
 type KernelNetworkInfo struct {
 	KernelVersion       string   `json:"kernel_version,omitempty"`
 	CongestionControl   string   `json:"congestion_control,omitempty"`
@@ -52,7 +51,6 @@ type KernelNetworkInfo struct {
 	AvailableCongestion []string `json:"available_congestion,omitempty"`
 }
 
-// ICMPProbeResult 描述单地址族 ICMP 探测统计结果。
 type ICMPProbeResult struct {
 	Target      string  `json:"target"`
 	Family      string  `json:"family"`
@@ -91,14 +89,12 @@ type StackProbeSummary struct {
 	TCP    TCPProbeResult  `json:"tcp"`
 }
 
-// DoctorAdvice 描述基于实测数据生成的可操作建议。
 type DoctorAdvice struct {
 	Level   string `json:"level"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
 
-// DoctorOptions 控制只读网络体检行为，支持注入测试替身。
 type DoctorOptions struct {
 	RootDir     string
 	Runner      Runner
@@ -115,7 +111,6 @@ type DoctorOptions struct {
 	SkipTCP     bool
 }
 
-// DoctorReport 汇总内核网络状态、双栈探测结果及实证选型建议。
 type DoctorReport struct {
 	Kernel   KernelNetworkInfo  `json:"kernel"`
 	Peer     string             `json:"peer,omitempty"`

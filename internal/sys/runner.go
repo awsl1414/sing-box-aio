@@ -16,7 +16,6 @@ type Runner interface {
 	LookPath(name string) (string, error)
 }
 
-// ExecRunner 是基于 os/exec 的默认宿主机命令执行器。
 type ExecRunner struct{}
 
 // Run 执行命令并返回 stdout；若失败则将 stderr 一并写入错误上下文。
@@ -24,7 +23,6 @@ func (ExecRunner) Run(ctx context.Context, name string, args ...string) (string,
 	return (ExecRunner{}).RunWithStdin(ctx, nil, name, args...)
 }
 
-// RunWithStdin 通过 stdin 向命令传入数据并执行。
 func (ExecRunner) RunWithStdin(ctx context.Context, stdin io.Reader, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin = stdin
@@ -43,7 +41,6 @@ func (ExecRunner) RunWithStdin(ctx context.Context, stdin io.Reader, name string
 	return stdout.String(), nil
 }
 
-// LookPath 在 PATH 中查找可执行文件路径。
 func (ExecRunner) LookPath(name string) (string, error) {
 	return exec.LookPath(name)
 }

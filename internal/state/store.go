@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 )
 
-// ExportOptions 控制 state 导出行为。
 type ExportOptions struct {
 	Redact bool
 }
@@ -27,7 +26,6 @@ func NewStore(path string) *Store {
 	return &Store{path: path}
 }
 
-// Path 返回当前 Store 管理的 state.json 路径。
 func (s *Store) Path() string {
 	return s.path
 }
@@ -44,7 +42,6 @@ func (s *Store) Load() (*State, error) {
 	return ParseAndValidate(raw)
 }
 
-// ParseAndValidate 执行版本迁移、JSON 解析与合规校验。
 func ParseAndValidate(raw []byte) (*State, error) {
 	migrated, err := Migrate(raw)
 	if err != nil {
@@ -114,7 +111,6 @@ func (s *Store) Save(st *State) error {
 	return nil
 }
 
-// Export 读取当前状态并按选项（可选脱敏）以格式化 JSON 输出至 w。
 func (s *Store) Export(w io.Writer, opts ExportOptions) error {
 	st, err := s.Load()
 	if err != nil {
@@ -137,7 +133,6 @@ func (s *Store) Export(w io.Writer, opts ExportOptions) error {
 	return nil
 }
 
-// Import 从 r 读取状态 JSON，经迁移与校验通过后原子保存并返回导入后的 State。
 func (s *Store) Import(r io.Reader) (*State, error) {
 	raw, err := io.ReadAll(r)
 	if err != nil {

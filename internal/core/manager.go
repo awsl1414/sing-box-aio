@@ -30,22 +30,18 @@ import (
 )
 
 const (
-	// DefaultBinaryPath 是 sing-box 内核二进制的默认安装路径。
 	DefaultBinaryPath = "/usr/local/bin/sing-box"
 
-	// DefaultReleasesURL 是 SagerNet/sing-box 官方 GitHub Releases API 地址。
 	DefaultReleasesURL = "https://api.github.com/repos/SagerNet/sing-box/releases"
 
 	// maxExtractedBinaryBytes 限制解压后单个二进制的大小，防止畸形压缩包耗尽磁盘。
 	maxExtractedBinaryBytes = 256 * 1024 * 1024
 )
 
-// MinVersion 定义 sing-box-aio 支持的最低内核版本（1.14.0）。
 var MinVersion = SemVer{Major: 1, Minor: 14, Patch: 0}
 
 var semverPattern = regexp.MustCompile(`v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?`)
 
-// SemVer 表示语义化版本号。
 type SemVer struct {
 	Major      int
 	Minor      int
@@ -63,7 +59,6 @@ func (v SemVer) String() string {
 	return base
 }
 
-// AtLeast 判断当前版本是否大于等于目标最低版本。
 func (v SemVer) AtLeast(min SemVer) bool {
 	return v.Compare(min) >= 0
 }
@@ -155,7 +150,7 @@ func ParseVersion(raw string) (SemVer, error) {
 	}, nil
 }
 
-// CommandRunner 抽象外部命令执行，便于离线单元测试注入 fake 实现。
+// CommandRunner 抽象外部命令执行，便于离线单元测试注入替身实现。
 type CommandRunner interface {
 	Run(ctx context.Context, name string, args ...string) (stdout, stderr []byte, err error)
 }
@@ -181,7 +176,7 @@ type Manager struct {
 	Runner          CommandRunner
 }
 
-// NewManager 构造带默认配置的内核管理器。
+// NewManager 构造内核管理器；binaryPath 为空时回退至 DefaultBinaryPath。
 func NewManager(binaryPath string) *Manager {
 	if strings.TrimSpace(binaryPath) == "" {
 		binaryPath = DefaultBinaryPath
@@ -320,7 +315,6 @@ func findForbiddenDiagnostics(outputs ...[]byte) []string {
 	return matched
 }
 
-// Release 描述 GitHub Releases API 返回的发布对象。
 type Release struct {
 	TagName    string         `json:"tag_name"`
 	Name       string         `json:"name"`
@@ -329,21 +323,18 @@ type Release struct {
 	Assets     []ReleaseAsset `json:"assets"`
 }
 
-// ReleaseAsset 描述单个发布资产。
 type ReleaseAsset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 	Size               int64  `json:"size"`
 }
 
-// InstallOptions 描述内核安装或升级选项。
 type InstallOptions struct {
 	Version string
 	Beta    bool
 	Arch    string
 }
 
-// InstallResult 描述安装完成后的结果元数据。
 type InstallResult struct {
 	Version    string
 	TagName    string
@@ -352,7 +343,6 @@ type InstallResult struct {
 	SHA256     string
 }
 
-// ListReleases 从配置的 GitHub Releases API 获取发布列表。
 func (m *Manager) ListReleases(ctx context.Context) ([]Release, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.releasesBaseURL(), nil)
 	if err != nil {

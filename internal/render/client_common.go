@@ -16,11 +16,8 @@ import (
 )
 
 const (
-	// DefaultClientMixedPort 是客户端本地 mixed 入站的默认监听端口。
 	DefaultClientMixedPort = 7890
-
-	// DefaultURLTestURL 是客户端自动测速组默认探活地址。
-	DefaultURLTestURL = "https://www.gstatic.com/generate_204"
+	DefaultURLTestURL      = "https://www.gstatic.com/generate_204"
 
 	// DefaultProxyHTTPClientTag 是客户端经代理下载远程规则集时的显式 HTTP 客户端标签。
 	DefaultProxyHTTPClientTag = "http-client-proxy"
@@ -315,7 +312,7 @@ func normalizeSHA256Hex(raw string) string {
 	return strings.ToLower(cleaned)
 }
 
-// normalizeHopPortsDash 将 "20000:30000" 形式的端口段统一规范化为 Mihomo / Hy2 URI 要求的连字符形式 "20000-30000"。
+// normalizeHopPortsDash 将 "20000:30000" 形式的端口段统一规范化为 Mihomo / Hysteria2 URI 要求的连字符形式 "20000-30000"。
 func normalizeHopPortsDash(ports []string) []string {
 	if len(ports) == 0 {
 		return nil
@@ -334,7 +331,7 @@ func normalizeHopPortsDash(ports []string) []string {
 	return out
 }
 
-// normalizeHopPortsColon 将 "20000-30000" 形式的端口段统一规范化为 sing-box 1.14+ Hysteria-2 server_ports 要求的冒号形式 "20000:30000"。
+// normalizeHopPortsColon 将 "20000-30000" 形式的端口段统一规范化为 sing-box 1.14+ Hysteria2 server_ports 要求的冒号形式 "20000:30000"。
 func normalizeHopPortsColon(ports []string) []string {
 	if len(ports) == 0 {
 		return nil

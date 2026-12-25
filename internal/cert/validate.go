@@ -19,7 +19,6 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/app"
 )
 
-// CertInfo 保存解析后的叶子证书元信息与合规体检字段。
 type CertInfo struct {
 	Subject       string    `json:"subject"`
 	Issuer        string    `json:"issuer"`
@@ -35,7 +34,6 @@ type CertInfo struct {
 	ChainLength   int       `json:"chain_length"`
 }
 
-// ValidateOptions 控制证书合规校验规则。
 type ValidateOptions struct {
 	Now              time.Time
 	ExistingNotAfter time.Time
@@ -117,7 +115,6 @@ func ExtractPubKeySHA256Base64(certPEM []byte) (string, error) {
 	return sha256Base64(chain[0].RawSubjectPublicKeyInfo), nil
 }
 
-// ParseKeyPairFile 读取并解析磁盘上的证书与私钥文件对。
 func ParseKeyPairFile(certPath, keyPath string, now time.Time) (*CertInfo, []byte, []byte, error) {
 	certPEM, err := os.ReadFile(certPath)
 	if err != nil {
@@ -134,7 +131,7 @@ func ParseKeyPairFile(certPath, keyPath string, now time.Time) (*CertInfo, []byt
 	return info, certPEM, keyPEM, nil
 }
 
-// ValidateCert 按顺序执行过期检测、防降级覆盖检测与 Hysteria-2 禁 Ed25519 校验。
+// ValidateCert 按顺序执行过期检测、防降级覆盖检测与 Hysteria2 禁 Ed25519 校验。
 func ValidateCert(info *CertInfo, opts ValidateOptions) error {
 	if info == nil {
 		return app.ValidationError("cert_info_nil", "证书信息为空", nil)
@@ -206,7 +203,6 @@ func DetectKeyAlgorithm(pub crypto.PublicKey) string {
 	}
 }
 
-// IsEd25519 判断证书公钥算法是否为 Ed25519。
 func IsEd25519(info *CertInfo) bool {
 	if info == nil {
 		return false

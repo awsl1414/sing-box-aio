@@ -486,13 +486,11 @@ BBBB
 		t.Fatalf("unexpected custom args: %v", runner.calls[1])
 	}
 
-	// 缺少 PEM 块时返回校验错误。
 	mgr.Runner = &fakeRunner{stdout: []byte("invalid output")}
 	if _, _, err := mgr.GenerateECHKeypair(context.Background()); app.ExitCodeOf(err) != app.ExitValidation {
 		t.Fatalf("expected ExitValidation for invalid ECH output, got %d (%v)", app.ExitCodeOf(err), err)
 	}
 
-	// 命令执行失败时返回系统错误。
 	mgr.Runner = &fakeRunner{stderr: []byte("boom"), err: errors.New("exit status 1")}
 	if _, _, err := mgr.GenerateECHKeypair(context.Background()); app.ExitCodeOf(err) != app.ExitSystem {
 		t.Fatalf("expected ExitSystem for runner failure, got %d (%v)", app.ExitCodeOf(err), err)

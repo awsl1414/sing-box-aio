@@ -14,15 +14,11 @@ const (
 	// GroupExtension 表示按需启停的扩展 5 协议组。
 	GroupExtension = "extension"
 
-	// TransportTCP 表示仅使用 TCP 传输层。
-	TransportTCP = "tcp"
-	// TransportUDP 表示仅使用 UDP 传输层。
-	TransportUDP = "udp"
-	// TransportBoth 表示同时支持 TCP 与 UDP 传输层。
+	TransportTCP  = "tcp"
+	TransportUDP  = "udp"
 	TransportBoth = "both"
 )
 
-// PortBinding 描述协议需要监听与放行的单个宿主机端口绑定。
 type PortBinding struct {
 	Port     int
 	Protocol string
@@ -37,7 +33,6 @@ type ResolvedCert struct {
 	SNI         string
 }
 
-// IsProvider 判断当前解析结果是否为 certificate_provider 引用模式。
 func (r ResolvedCert) IsProvider() bool {
 	return r.ProviderTag != ""
 }
@@ -47,7 +42,6 @@ type CertResolver interface {
 	Resolve(certRef string) (ResolvedCert, error)
 }
 
-// Descriptor 描述单个入站代理协议的元数据与核心行为契约。
 type Descriptor struct {
 	Name                 string
 	DisplayName          string
@@ -93,18 +87,15 @@ func (r *Registry) Register(d Descriptor) error {
 	return nil
 }
 
-// Get 按协议标识查找描述符。
 func (r *Registry) Get(name string) (Descriptor, bool) {
 	d, ok := r.items[name]
 	return d, ok
 }
 
-// Names 返回按注册顺序排列的协议名列表。
 func (r *Registry) Names() []string {
 	return slices.Clone(r.order)
 }
 
-// List 返回按注册顺序排列的全部协议描述符。
 func (r *Registry) List() []Descriptor {
 	out := make([]Descriptor, 0, len(r.order))
 	for _, name := range r.order {
@@ -113,7 +104,6 @@ func (r *Registry) List() []Descriptor {
 	return out
 }
 
-// ListByGroup 返回指定分组（primary / extension）的协议描述符。
 func (r *Registry) ListByGroup(group string) []Descriptor {
 	var out []Descriptor
 	for _, name := range r.order {

@@ -17,7 +17,6 @@ import (
 )
 
 const (
-	// SingBoxSchemaURL 是 sing-box 官方 JSON Schema 地址。
 	SingBoxSchemaURL = "https://sing-box.sagernet.org/schema.json"
 
 	// DefaultHTTPClientTag 是用于拉取远程 .srs 规则集的显式 HTTP 客户端标签。
@@ -32,7 +31,6 @@ const (
 	// DefaultRulesetCacheDir 是服务端规则集本地缓存目录（用于 rule_set.initial_path）。
 	DefaultRulesetCacheDir = "/var/lib/sing-box-aio/rulesets"
 
-	// DefaultDashboardDir 是内置 Web Dashboard 静态资源目录默认值。
 	DefaultDashboardDir = "/var/lib/sing-box-aio/dashboard"
 )
 
