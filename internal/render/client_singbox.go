@@ -37,11 +37,11 @@ func RenderClientSingBox(st *state.State, opts ClientRenderOptions) ([]byte, err
 		"http_clients": []map[string]any{
 			{
 				"tag":    DefaultHTTPClientTag,
-				"detour": routing.OutboundDirect,
+				"detour": ClientGroupDirect,
 			},
 			{
 				"tag":    DefaultProxyHTTPClientTag,
-				"detour": routing.OutboundProxy,
+				"detour": ClientGroupProxy,
 			},
 		},
 		"inbounds":     buildClientSingBoxInbounds(st),
@@ -147,7 +147,7 @@ func buildClientSingBoxDNS(st *state.State) map[string]any {
 				"type":   "https",
 				"tag":    "dns-remote",
 				"server": "1.1.1.1",
-				"detour": routing.OutboundProxy,
+				"detour": ClientGroupProxy,
 			},
 			fakeIPServer,
 		},
@@ -514,21 +514,21 @@ func buildClientSingBoxOutbounds(st *state.State, nodeOutbounds []map[string]any
 	var autoGroupOutbounds []map[string]any
 	if len(nodeTags) > 0 {
 		if hasDualStack {
-			autoGroupTags = append(autoGroupTags, "Auto-v4", "Auto-v6")
+			autoGroupTags = append(autoGroupTags, ClientGroupAutoV4, ClientGroupAutoV6)
 			autoGroupOutbounds = append(autoGroupOutbounds,
-				makeClientURLTestOutbound("Auto-v4", v4Tags),
-				makeClientURLTestOutbound("Auto-v6", v6Tags),
+				makeClientURLTestOutbound(ClientGroupAutoV4, v4Tags),
+				makeClientURLTestOutbound(ClientGroupAutoV6, v6Tags),
 			)
 			if len(cdnTags) > 0 {
-				autoGroupTags = append(autoGroupTags, "Auto-CDN")
-				autoGroupOutbounds = append(autoGroupOutbounds, makeClientURLTestOutbound("Auto-CDN", cdnTags))
+				autoGroupTags = append(autoGroupTags, ClientGroupAutoCDN)
+				autoGroupOutbounds = append(autoGroupOutbounds, makeClientURLTestOutbound(ClientGroupAutoCDN, cdnTags))
 			}
 		} else {
-			autoGroupTags = append(autoGroupTags, "auto")
-			autoGroupOutbounds = append(autoGroupOutbounds, makeClientURLTestOutbound("auto", nodeTags))
+			autoGroupTags = append(autoGroupTags, ClientGroupAuto)
+			autoGroupOutbounds = append(autoGroupOutbounds, makeClientURLTestOutbound(ClientGroupAuto, nodeTags))
 			if len(cdnTags) > 1 {
-				autoGroupTags = append(autoGroupTags, "Auto-CDN")
-				autoGroupOutbounds = append(autoGroupOutbounds, makeClientURLTestOutbound("Auto-CDN", cdnTags))
+				autoGroupTags = append(autoGroupTags, ClientGroupAutoCDN)
+				autoGroupOutbounds = append(autoGroupOutbounds, makeClientURLTestOutbound(ClientGroupAutoCDN, cdnTags))
 			}
 		}
 	}
@@ -536,15 +536,15 @@ func buildClientSingBoxOutbounds(st *state.State, nodeOutbounds []map[string]any
 	proxyMembers := make([]string, 0, len(autoGroupTags)+len(nodeTags)+1)
 	proxyMembers = append(proxyMembers, autoGroupTags...)
 	proxyMembers = append(proxyMembers, nodeTags...)
-	proxyMembers = append(proxyMembers, routing.OutboundDirect)
+	proxyMembers = append(proxyMembers, ClientGroupDirect)
 
-	proxyDefault := routing.OutboundDirect
+	proxyDefault := ClientGroupDirect
 	if len(autoGroupTags) > 0 {
 		proxyDefault = autoGroupTags[0]
 	}
 	outbounds = append(outbounds, map[string]any{
 		"type":      "selector",
-		"tag":       routing.OutboundProxy,
+		"tag":       ClientGroupProxy,
 		"outbounds": proxyMembers,
 		"default":   proxyDefault,
 	})
@@ -552,24 +552,33 @@ func buildClientSingBoxOutbounds(st *state.State, nodeOutbounds []map[string]any
 
 	for _, groupTag := range presetServiceGroups(st) {
 		members := make([]string, 0, len(autoGroupTags)+len(nodeTags)+2)
-		members = append(members, routing.OutboundProxy)
+		members = append(members, ClientGroupProxy)
 		members = append(members, autoGroupTags...)
 		members = append(members, nodeTags...)
-		members = append(members, routing.OutboundDirect)
+		members = append(members, ClientGroupDirect)
 		outbounds = append(outbounds, map[string]any{
 			"type":      "selector",
-			"tag":       groupTag,
+			"tag":       clientGroupDisplayName(groupTag),
 			"outbounds": members,
-			"default":   routing.OutboundProxy,
+			"default":   ClientGroupProxy,
 		})
 	}
 
 	outbounds = append(outbounds, nodeOutbounds...)
 	outbounds = append(outbounds, map[string]any{
 		"type": "direct",
-		"tag":  routing.OutboundDirect,
+		"tag":  ClientGroupDirect,
 	})
 	return outbounds
+}
+
+// clientSingBoxOutbound 保留 block/reject 逻辑键，使 buildMatchRule 继续输出 sing-box 1.14 action: "reject"。
+func clientSingBoxOutbound(outbound string) string {
+	lower := strings.ToLower(strings.TrimSpace(outbound))
+	if lower == routing.OutboundBlock || lower == routing.OutboundReject {
+		return lower
+	}
+	return clientGroupTarget(outbound)
 }
 
 func buildClientSingBoxRoute(st *state.State, resolvedSets []routing.ResolvedRuleset) map[string]any {
@@ -582,7 +591,7 @@ func buildClientSingBoxRoute(st *state.State, resolvedSets []routing.ResolvedRul
 		if r.Final {
 			continue
 		}
-		if rule, ok := buildMatchRule(r.RuleSets, r.Domains, r.IPCIDRs, r.Outbound); ok {
+		if rule, ok := buildMatchRule(r.RuleSets, r.Domains, r.IPCIDRs, clientSingBoxOutbound(r.Outbound)); ok {
 			rules = append(rules, rule)
 		}
 	}
@@ -605,7 +614,7 @@ func buildClientSingBoxRoute(st *state.State, resolvedSets []routing.ResolvedRul
 		"auto_detect_interface": true,
 		"rules":                 rules,
 		"rule_set":              ruleSets,
-		"final":                 normalizeClientFinalPolicy(st),
+		"final":                 clientGroupTarget(normalizeClientFinalPolicy(st)),
 	}
 }
 

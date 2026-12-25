@@ -201,7 +201,147 @@ func assertClientSingBoxZeroDeprecation(t *testing.T, raw []byte) map[string]any
 		t.Errorf("first route rule must be action=sniff")
 	}
 
+	assertClientSingBoxNoDanglingRefs(t, doc)
 	return doc
+}
+
+func assertClientSingBoxNoDanglingRefs(t *testing.T, doc map[string]any) {
+	t.Helper()
+	tags := map[string]map[string]any{}
+	obs, _ := doc["outbounds"].([]any)
+	for _, item := range obs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		tag, _ := m["tag"].(string)
+		if tag == "" {
+			t.Errorf("outbound missing tag: %+v", m)
+			continue
+		}
+		if _, dup := tags[tag]; dup {
+			t.Errorf("duplicate outbound tag %q", tag)
+		}
+		tags[tag] = m
+	}
+
+	for tag, m := range tags {
+		if members, ok := m["outbounds"].([]any); ok {
+			for _, member := range members {
+				name, _ := member.(string)
+				if _, exists := tags[name]; !exists {
+					t.Errorf("outbound %q references missing member tag %q", tag, name)
+				}
+			}
+		}
+		if def, ok := m["default"].(string); ok && def != "" {
+			if _, exists := tags[def]; !exists {
+				t.Errorf("outbound %q default references missing tag %q", tag, def)
+			}
+		}
+		if detour, ok := m["detour"].(string); ok && detour != "" {
+			if _, exists := tags[detour]; !exists {
+				t.Errorf("outbound %q detour references missing tag %q", tag, detour)
+			}
+		}
+	}
+
+	if hcs, ok := doc["http_clients"].([]any); ok {
+		for _, item := range hcs {
+			m := item.(map[string]any)
+			if detour, ok := m["detour"].(string); ok && detour != "" {
+				if _, exists := tags[detour]; !exists {
+					t.Errorf("http_client %v detour references missing outbound tag %q", m["tag"], detour)
+				}
+			}
+		}
+	}
+
+	if dnsObj, ok := doc["dns"].(map[string]any); ok {
+		if servers, ok := dnsObj["servers"].([]any); ok {
+			for _, item := range servers {
+				m := item.(map[string]any)
+				if detour, ok := m["detour"].(string); ok && detour != "" {
+					if _, exists := tags[detour]; !exists {
+						t.Errorf("dns server %v detour references missing outbound tag %q", m["tag"], detour)
+					}
+				}
+			}
+		}
+	}
+
+	if route, ok := doc["route"].(map[string]any); ok {
+		if finalTag, ok := route["final"].(string); ok && finalTag != "" {
+			if _, exists := tags[finalTag]; !exists {
+				t.Errorf("route.final references missing outbound tag %q", finalTag)
+			}
+		}
+		if rules, ok := route["rules"].([]any); ok {
+			for i, item := range rules {
+				m := item.(map[string]any)
+				if ob, ok := m["outbound"].(string); ok && ob != "" {
+					if _, exists := tags[ob]; !exists {
+						t.Errorf("route.rules[%d] references missing outbound tag %q: %+v", i, ob, m)
+					}
+				}
+			}
+		}
+	}
+}
+
+func assertMihomoNoDanglingRefs(t *testing.T, mh map[string]any) {
+	t.Helper()
+	validTargets := map[string]bool{
+		"DIRECT": true,
+		"REJECT": true,
+	}
+	groupNames := map[string]bool{}
+	for _, rawP := range mh["proxies"].([]any) {
+		pm := rawP.(map[string]any)
+		validTargets[pm["name"].(string)] = true
+	}
+	for _, rawG := range mh["proxy-groups"].([]any) {
+		gm := rawG.(map[string]any)
+		name := gm["name"].(string)
+		if groupNames[name] {
+			t.Errorf("duplicate mihomo proxy group %q", name)
+		}
+		groupNames[name] = true
+		validTargets[name] = true
+	}
+	for _, rawG := range mh["proxy-groups"].([]any) {
+		gm := rawG.(map[string]any)
+		gname := gm["name"].(string)
+		for _, rawMember := range gm["proxies"].([]any) {
+			member := rawMember.(string)
+			if !validTargets[member] {
+				t.Errorf("mihomo proxy group %q references missing member %q", gname, member)
+			}
+		}
+	}
+	for _, rawR := range mh["rules"].([]any) {
+		rule := rawR.(string)
+		parts := strings.Split(rule, ",")
+		if len(parts) < 2 {
+			t.Errorf("invalid mihomo rule %q", rule)
+			continue
+		}
+		target := ""
+		switch parts[0] {
+		case "MATCH":
+			target = parts[1]
+		default:
+			if len(parts) >= 3 {
+				target = parts[2]
+			}
+		}
+		if !validTargets[target] {
+			t.Errorf("mihomo rule %q references missing target %q", rule, target)
+		}
+		if !groupNames[target] && target != "DIRECT" && target != "REJECT" {
+			t.Errorf("mihomo rule %q target %q is not a proxy group or built-in target", rule, target)
+		}
+	}
 }
 
 func TestRenderClientSingBoxPrimaryDefaults(t *testing.T) {
@@ -403,8 +543,8 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 		wantGroup   string
 	}{
 		{"minimal_no_ads_proxy", "minimal", false, "proxy", ""},
-		{"balanced_ads_direct", "balanced", true, "direct", "ai"},
-		{"full_ads_proxy", "full", true, "proxy", "netflix"},
+		{"balanced_ads_direct", "balanced", true, "direct", ClientGroupAI},
+		{"full_ads_proxy", "full", true, "proxy", ClientGroupNetflix},
 	}
 
 	for _, tc := range cases {
@@ -428,8 +568,28 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 			}
 			sbDoc := assertClientSingBoxZeroDeprecation(t, sbRaw)
 			route := sbDoc["route"].(map[string]any)
-			if route["final"] != tc.finalPolicy {
-				t.Errorf("route.final = %v, want %q", route["final"], tc.finalPolicy)
+			wantSBFinal := ClientGroupProxy
+			if tc.finalPolicy == "direct" {
+				wantSBFinal = ClientGroupDirect
+			}
+			if route["final"] != wantSBFinal {
+				t.Errorf("route.final = %v, want %q", route["final"], wantSBFinal)
+			}
+
+			// 验证 http_clients 与 dns-remote 的 detour 使用统一中文 + Emoji tag。
+			hcByTag := map[string]string{}
+			for _, item := range sbDoc["http_clients"].([]any) {
+				m := item.(map[string]any)
+				hcByTag[m["tag"].(string)] = m["detour"].(string)
+			}
+			if hcByTag[DefaultHTTPClientTag] != ClientGroupDirect || hcByTag[DefaultProxyHTTPClientTag] != ClientGroupProxy {
+				t.Errorf("unexpected http_clients detours: %+v", hcByTag)
+			}
+			for _, item := range sbDoc["dns"].(map[string]any)["servers"].([]any) {
+				m := item.(map[string]any)
+				if m["tag"] == "dns-remote" && m["detour"] != ClientGroupProxy {
+					t.Errorf("dns-remote.detour = %v, want %q", m["detour"], ClientGroupProxy)
+				}
 			}
 
 			// 验证 self-hosted 规则集 URL 重写。
@@ -469,14 +629,32 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 				t.Errorf("bad rule order: private=%d custom=%d cn_preset=%d", idxPrivate, idxCustom, idxPreset)
 			}
 
-			// 验证 block_ads。
+			// 验证 block_ads，且 sing-box route 中 ads 规则继续使用 action: "reject"。
 			dnsRaw := string(sbRaw)
 			hasAdsRule := strings.Contains(dnsRaw, `"ads"`)
 			if hasAdsRule != tc.blockAds {
 				t.Errorf("ads ruleset present=%v, want %v", hasAdsRule, tc.blockAds)
 			}
+			if tc.blockAds {
+				var sawAdsReject bool
+				for _, item := range rules {
+					m := item.(map[string]any)
+					if rs, ok := m["rule_set"].([]any); ok && len(rs) > 0 && rs[0] == "ads" {
+						if m["action"] != "reject" {
+							t.Errorf("ads route rule action = %v, want reject", m["action"])
+						}
+						if _, hasOB := m["outbound"]; hasOB {
+							t.Errorf("ads reject rule must not include outbound: %+v", m)
+						}
+						sawAdsReject = true
+					}
+				}
+				if !sawAdsReject {
+					t.Errorf("expected ads action=reject route rule when block_ads=true")
+				}
+			}
 
-			// 验证 Mihomo YAML 合法性、全部 format: mrs、self-hosted URL 与规则优先级。
+			// 验证 Mihomo YAML 合法性、全部 format: mrs、self-hosted URL、规则优先级与零悬空引用。
 			mhRaw, err := RenderClientMihomo(st, ClientRenderOptions{PublicBaseURL: baseURL})
 			if err != nil {
 				t.Fatalf("RenderClientMihomo: %v", err)
@@ -485,6 +663,7 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 			if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
 				t.Fatalf("yaml.Unmarshal mihomo: %v\n%s", err, string(mhRaw))
 			}
+			assertMihomoNoDanglingRefs(t, mh)
 			// Mihomo 不支持 gecko 混淆，必须跳过不兼容的 Hysteria-2 节点且绝不输出 obfs: gecko。
 			for _, rawProxy := range mh["proxies"].([]any) {
 				pm := rawProxy.(map[string]any)
@@ -514,29 +693,40 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 			for i, r := range mhRulesAny {
 				mhRules[i] = r.(string)
 			}
-			wantMatch := "MATCH,Proxy"
+			wantMatch := "MATCH," + ClientGroupProxy
 			if tc.finalPolicy == "direct" {
-				wantMatch = "MATCH,DIRECT"
+				wantMatch = "MATCH," + ClientGroupDirect
 			}
 			if mhRules[len(mhRules)-1] != wantMatch {
 				t.Errorf("mihomo final rule = %q, want %q", mhRules[len(mhRules)-1], wantMatch)
 			}
-			iPriv := slices.Index(mhRules, "RULE-SET,private,DIRECT")
-			iCust := slices.Index(mhRules, "DOMAIN-SUFFIX,my.internal,DIRECT")
-			iCN := slices.Index(mhRules, "RULE-SET,cn,DIRECT")
+			iPriv := slices.Index(mhRules, "RULE-SET,private,"+ClientGroupDirect)
+			iCust := slices.Index(mhRules, "DOMAIN-SUFFIX,my.internal,"+ClientGroupDirect)
+			iCN := slices.Index(mhRules, "RULE-SET,cn,"+ClientGroupDirect)
 			if !(iPriv >= 0 && iCust > iPriv && iCN > iCust) {
 				t.Errorf("bad mihomo rule order: priv=%d custom=%d cn=%d rules=%v", iPriv, iCust, iCN, mhRules)
 			}
-			if tc.wantGroup != "" {
-				foundGroup := false
-				for _, g := range mh["proxy-groups"].([]any) {
-					gm := g.(map[string]any)
-					if strings.EqualFold(gm["name"].(string), tc.wantGroup) {
-						foundGroup = true
-					}
+			if tc.blockAds && !slices.Contains(mhRules, "RULE-SET,ads,"+ClientGroupReject) {
+				t.Errorf("expected ads rule targeting %q in mihomo rules: %v", ClientGroupReject, mhRules)
+			}
+			mhGroups := map[string][]string{}
+			for _, g := range mh["proxy-groups"].([]any) {
+				gm := g.(map[string]any)
+				var members []string
+				for _, m := range gm["proxies"].([]any) {
+					members = append(members, m.(string))
 				}
-				if !foundGroup {
-					t.Errorf("expected mihomo proxy group %q for preset %q", tc.wantGroup, tc.preset)
+				mhGroups[gm["name"].(string)] = members
+			}
+			if !slices.Equal(mhGroups[ClientGroupDirect], []string{"DIRECT", ClientGroupProxy}) {
+				t.Errorf("direct group members = %v, want [DIRECT %s]", mhGroups[ClientGroupDirect], ClientGroupProxy)
+			}
+			if !slices.Equal(mhGroups[ClientGroupReject], []string{"REJECT", "DIRECT"}) {
+				t.Errorf("reject group members = %v, want [REJECT DIRECT]", mhGroups[ClientGroupReject])
+			}
+			if tc.wantGroup != "" {
+				if _, ok := mhGroups[tc.wantGroup]; !ok {
+					t.Errorf("expected mihomo proxy group %q for preset %q, got groups: %v", tc.wantGroup, tc.preset, mhGroups)
 				}
 			}
 		})
@@ -637,20 +827,20 @@ func TestRenderClientCDNMultiAddresses(t *testing.T) {
 		t.Errorf("single-entry cdn_addresses should keep original tag and override legacy cdn_address")
 	}
 
-	// 验证 Auto-CDN 组包含全部 CDN 节点。
-	autoCDN, ok := sbByTag["Auto-CDN"]
+	// 验证 ☁️ CDN 优选 组包含全部 CDN 节点。
+	autoCDN, ok := sbByTag[ClientGroupAutoCDN]
 	if !ok {
-		t.Fatalf("expected Auto-CDN urltest outbound")
+		t.Fatalf("expected %q urltest outbound", ClientGroupAutoCDN)
 	}
 	if autoCDN["type"] != "urltest" || autoCDN["idle_timeout"] != "30m" || autoCDN["tolerance"] != float64(150) {
-		t.Errorf("unexpected Auto-CDN config: %+v", autoCDN)
+		t.Errorf("unexpected %s config: %+v", ClientGroupAutoCDN, autoCDN)
 	}
 	cdnMembers := autoCDN["outbounds"].([]any)
 	if len(cdnMembers) != 5 {
-		t.Errorf("Auto-CDN members count = %d, want 5: %+v", len(cdnMembers), cdnMembers)
+		t.Errorf("%s members count = %d, want 5: %+v", ClientGroupAutoCDN, len(cdnMembers), cdnMembers)
 	}
 
-	// 验证 Mihomo 同样展开。
+	// 验证 Mihomo 同样展开并生成 ☁️ CDN 优选 组且无悬空引用。
 	mhRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
 	if err != nil {
 		t.Fatalf("RenderClientMihomo: %v", err)
@@ -659,6 +849,7 @@ func TestRenderClientCDNMultiAddresses(t *testing.T) {
 	if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
 		t.Fatalf("yaml.Unmarshal mihomo: %v", err)
 	}
+	assertMihomoNoDanglingRefs(t, mh)
 	mhNames := map[string]bool{}
 	for _, rawP := range mh["proxies"].([]any) {
 		pm := rawP.(map[string]any)
@@ -668,6 +859,19 @@ func TestRenderClientCDNMultiAddresses(t *testing.T) {
 		if !mhNames[want] {
 			t.Errorf("missing expanded CDN node %q in mihomo proxies", want)
 		}
+	}
+	var foundMHAutoCDN bool
+	for _, rawG := range mh["proxy-groups"].([]any) {
+		gm := rawG.(map[string]any)
+		if gm["name"] == ClientGroupAutoCDN {
+			foundMHAutoCDN = true
+			if len(gm["proxies"].([]any)) != 5 {
+				t.Errorf("mihomo %s members count = %d, want 5", ClientGroupAutoCDN, len(gm["proxies"].([]any)))
+			}
+		}
+	}
+	if !foundMHAutoCDN {
+		t.Errorf("expected mihomo %q group for multi-CDN nodes", ClientGroupAutoCDN)
 	}
 
 	// 验证分享链接同样展开。
@@ -704,35 +908,40 @@ func TestRenderClientDualStackGroupsAndAntiMisselection(t *testing.T) {
 		byTag[m["tag"].(string)] = m
 	}
 
-	for _, want := range []string{"sg01-vless-reality-v4", "sg01-vless-reality-v6", "sg01-hysteria2-v4", "sg01-hysteria2-v6", "Auto-v4", "Auto-v6", "Auto-CDN"} {
+	for _, want := range []string{
+		"sg01-vless-reality-v4", "sg01-vless-reality-v6",
+		"sg01-hysteria2-v4", "sg01-hysteria2-v6",
+		ClientGroupAutoV4, ClientGroupAutoV6, ClientGroupAutoCDN,
+		ClientGroupProxy, ClientGroupDirect,
+	} {
 		if _, ok := byTag[want]; !ok {
 			t.Errorf("missing expected dual-stack outbound %q", want)
 		}
 	}
 
-	// proxy selector 必须以 Auto-v4、Auto-v6、Auto-CDN 开头，默认 Auto-v4。
-	proxySel := byTag["proxy"]
-	if proxySel["default"] != "Auto-v4" {
-		t.Errorf("proxy default = %v, want Auto-v4", proxySel["default"])
+	// 主 selector 必须以 ⚡ 自动选择 (IPv4)、⚡ 自动选择 (IPv6)、☁️ CDN 优选 开头，默认 IPv4 测速组。
+	proxySel := byTag[ClientGroupProxy]
+	if proxySel["default"] != ClientGroupAutoV4 {
+		t.Errorf("%s default = %v, want %s", ClientGroupProxy, proxySel["default"], ClientGroupAutoV4)
 	}
 	proxyMembers := proxySel["outbounds"].([]any)
-	if len(proxyMembers) < 3 || proxyMembers[0] != "Auto-v4" || proxyMembers[1] != "Auto-v6" || proxyMembers[2] != "Auto-CDN" {
-		t.Errorf("unexpected proxy selector order: %+v", proxyMembers)
+	if len(proxyMembers) < 3 || proxyMembers[0] != ClientGroupAutoV4 || proxyMembers[1] != ClientGroupAutoV6 || proxyMembers[2] != ClientGroupAutoCDN {
+		t.Errorf("unexpected %s selector order: %+v", ClientGroupProxy, proxyMembers)
 	}
 
-	// Auto-v4 仅包含 v4 节点，Auto-v6 仅包含 v6 节点。
-	for _, m := range byTag["Auto-v4"]["outbounds"].([]any) {
+	// IPv4 测速组仅包含 v4 节点，IPv6 测速组仅包含 v6 节点。
+	for _, m := range byTag[ClientGroupAutoV4]["outbounds"].([]any) {
 		if strings.HasSuffix(m.(string), "-v6") {
-			t.Errorf("Auto-v4 leaked v6 node %v", m)
+			t.Errorf("%s leaked v6 node %v", ClientGroupAutoV4, m)
 		}
 	}
-	for _, m := range byTag["Auto-v6"]["outbounds"].([]any) {
+	for _, m := range byTag[ClientGroupAutoV6]["outbounds"].([]any) {
 		if strings.HasSuffix(m.(string), "-v4") {
-			t.Errorf("Auto-v6 leaked v4 node %v", m)
+			t.Errorf("%s leaked v4 node %v", ClientGroupAutoV6, m)
 		}
 	}
 
-	// 验证 Mihomo Fallback 严格满足 v4 -> CDN -> v6 顺序。
+	// 验证 Mihomo 双栈测速组、CDN 优选组与 🔄 故障转移（严格 v4 -> CDN -> v6 顺序）。
 	mhRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
 	if err != nil {
 		t.Fatalf("RenderClientMihomo: %v", err)
@@ -741,13 +950,22 @@ func TestRenderClientDualStackGroupsAndAntiMisselection(t *testing.T) {
 	if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
 		t.Fatalf("yaml.Unmarshal mihomo: %v", err)
 	}
+	assertMihomoNoDanglingRefs(t, mh)
+	mhGroupSet := map[string]bool{}
 	var fbProxies []string
 	for _, rawG := range mh["proxy-groups"].([]any) {
 		gm := rawG.(map[string]any)
-		if gm["name"] == "Fallback" {
+		gname := gm["name"].(string)
+		mhGroupSet[gname] = true
+		if gname == ClientGroupFallback {
 			for _, p := range gm["proxies"].([]any) {
 				fbProxies = append(fbProxies, p.(string))
 			}
+		}
+	}
+	for _, want := range []string{ClientGroupProxy, ClientGroupAutoV4, ClientGroupAutoV6, ClientGroupAutoCDN, ClientGroupFallback, ClientGroupDirect, ClientGroupReject} {
+		if !mhGroupSet[want] {
+			t.Errorf("missing expected dual-stack mihomo group %q", want)
 		}
 	}
 	firstV6 := -1
@@ -758,11 +976,11 @@ func TestRenderClientDualStackGroupsAndAntiMisselection(t *testing.T) {
 		}
 	}
 	if firstV6 <= 0 {
-		t.Fatalf("expected v4/CDN nodes before v6 in Mihomo Fallback, got %v", fbProxies)
+		t.Fatalf("expected v4/CDN nodes before v6 in Mihomo %s, got %v", ClientGroupFallback, fbProxies)
 	}
 	for i := firstV6; i < len(fbProxies); i++ {
 		if !strings.HasSuffix(fbProxies[i], "-v6") {
-			t.Errorf("non-v6 node %q appeared after v6 node in Fallback: %v", fbProxies[i], fbProxies)
+			t.Errorf("non-v6 node %q appeared after v6 node in %s: %v", fbProxies[i], ClientGroupFallback, fbProxies)
 		}
 	}
 
@@ -956,5 +1174,92 @@ func TestRenderClientMihomoDefaultHy2AndGeckoSkip(t *testing.T) {
 	}
 	if strings.Contains(string(mhHURaw), "sample-ech") || strings.Contains(string(mhHURaw), "\n  ech:") {
 		t.Fatalf("mihomo must not emit unsupported ech fields:\n%s", string(mhHURaw))
+	}
+}
+
+func TestClientGroupDisplayNamesAndFullPresetGroups(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"proxy", "🚀 节点选择"},
+		{"auto", "⚡ 自动选择"},
+		{"auto_v4", "⚡ 自动选择 (IPv4)"},
+		{"auto-v4", "⚡ 自动选择 (IPv4)"},
+		{"auto_v6", "⚡ 自动选择 (IPv6)"},
+		{"auto-v6", "⚡ 自动选择 (IPv6)"},
+		{"auto_cdn", "☁️ CDN 优选"},
+		{"auto-cdn", "☁️ CDN 优选"},
+		{"fallback", "🔄 故障转移"},
+		{"ai", "🤖 AI 服务"},
+		{"media", "🎬 流媒体"},
+		{"youtube", "📹 YouTube"},
+		{"netflix", "🎬 Netflix"},
+		{"disney", "🏰 Disney+"},
+		{"telegram", "✈️ Telegram"},
+		{"games", "🎮 游戏平台"},
+		{"direct", "🎯 全球直连"},
+		{"reject", "🛑 广告拦截"},
+		{"block", "🛑 广告拦截"},
+		{"custom-group", "custom-group"},
+	}
+	for _, tc := range cases {
+		if got := clientGroupDisplayName(tc.in); got != tc.want {
+			t.Errorf("clientGroupDisplayName(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if got := clientGroupTarget(""); got != "🚀 节点选择" {
+		t.Errorf("clientGroupTarget(\"\") = %q, want %q", got, "🚀 节点选择")
+	}
+
+	st := makeFullClientTestState(t)
+	st.Routing.ClientProfile = state.ClientProfile{
+		Preset:      "full",
+		BlockAds:    true,
+		FinalPolicy: "proxy",
+	}
+
+	mhRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo full: %v", err)
+	}
+	var mh map[string]any
+	if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
+		t.Fatalf("yaml.Unmarshal mihomo full: %v", err)
+	}
+	assertMihomoNoDanglingRefs(t, mh)
+	var mhGroupNames []string
+	for _, rawG := range mh["proxy-groups"].([]any) {
+		mhGroupNames = append(mhGroupNames, rawG.(map[string]any)["name"].(string))
+	}
+	wantMHGroups := []string{
+		"🚀 节点选择", "⚡ 自动选择", "☁️ CDN 优选", "🔄 故障转移",
+		"🤖 AI 服务", "🎬 Netflix", "🏰 Disney+", "📹 YouTube", "🎬 流媒体", "✈️ Telegram", "🎮 游戏平台",
+		"🎯 全球直连", "🛑 广告拦截",
+	}
+	if !slices.Equal(mhGroupNames, wantMHGroups) {
+		t.Errorf("mihomo full proxy-groups = %v, want %v", mhGroupNames, wantMHGroups)
+	}
+
+	sbRaw, err := RenderClientSingBox(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox full: %v", err)
+	}
+	sbDoc := assertClientSingBoxZeroDeprecation(t, sbRaw)
+	var sbGroupTags []string
+	for _, item := range sbDoc["outbounds"].([]any) {
+		m := item.(map[string]any)
+		typ := m["type"].(string)
+		if typ == "selector" || typ == "urltest" || typ == "direct" {
+			sbGroupTags = append(sbGroupTags, m["tag"].(string))
+		}
+	}
+	wantSBGroups := []string{
+		"🚀 节点选择", "⚡ 自动选择", "☁️ CDN 优选",
+		"🤖 AI 服务", "🎬 Netflix", "🏰 Disney+", "📹 YouTube", "🎬 流媒体", "✈️ Telegram", "🎮 游戏平台",
+		"🎯 全球直连",
+	}
+	if !slices.Equal(sbGroupTags, wantSBGroups) {
+		t.Errorf("sing-box full group/direct tags = %v, want %v", sbGroupTags, wantSBGroups)
 	}
 }

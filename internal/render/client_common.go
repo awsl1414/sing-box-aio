@@ -27,7 +27,73 @@ const (
 
 	// ClientFakeIPRulesetTag 是客户端 DNS 防污染规则集的逻辑名。
 	ClientFakeIPRulesetTag = "fakeip-filter"
+
+	// 客户端策略分组与直连/拦截出站统一展示名称（Mihomo 与 sing-box 单一事实源）。
+	ClientGroupProxy    = "🚀 节点选择"
+	ClientGroupAuto     = "⚡ 自动选择"
+	ClientGroupAutoV4   = "⚡ 自动选择 (IPv4)"
+	ClientGroupAutoV6   = "⚡ 自动选择 (IPv6)"
+	ClientGroupAutoCDN  = "☁️ CDN 优选"
+	ClientGroupFallback = "🔄 故障转移"
+	ClientGroupAI       = "🤖 AI 服务"
+	ClientGroupMedia    = "🎬 流媒体"
+	ClientGroupYouTube  = "📹 YouTube"
+	ClientGroupNetflix  = "🎬 Netflix"
+	ClientGroupDisney   = "🏰 Disney+"
+	ClientGroupTelegram = "✈️ Telegram"
+	ClientGroupGames    = "🎮 游戏平台"
+	ClientGroupDirect   = "🎯 全球直连"
+	ClientGroupReject   = "🛑 广告拦截"
 )
+
+// clientGroupDisplayName 将内部逻辑分组键映射为统一的中文 + Emoji 客户端展示名称。
+// 未知自定义标签原样保留，避免静默丢失显式配置。
+func clientGroupDisplayName(tag string) string {
+	switch strings.ToLower(strings.TrimSpace(tag)) {
+	case routing.OutboundProxy:
+		return ClientGroupProxy
+	case "auto":
+		return ClientGroupAuto
+	case "auto_v4", "auto-v4":
+		return ClientGroupAutoV4
+	case "auto_v6", "auto-v6":
+		return ClientGroupAutoV6
+	case "auto_cdn", "auto-cdn":
+		return ClientGroupAutoCDN
+	case "fallback":
+		return ClientGroupFallback
+	case "ai":
+		return ClientGroupAI
+	case "media":
+		return ClientGroupMedia
+	case "youtube":
+		return ClientGroupYouTube
+	case "netflix":
+		return ClientGroupNetflix
+	case "disney":
+		return ClientGroupDisney
+	case "telegram":
+		return ClientGroupTelegram
+	case "games":
+		return ClientGroupGames
+	case routing.OutboundDirect:
+		return ClientGroupDirect
+	case routing.OutboundReject, routing.OutboundBlock:
+		return ClientGroupReject
+	default:
+		return strings.TrimSpace(tag)
+	}
+}
+
+// clientGroupTarget 将路由逻辑出站键映射为客户端策略分组/出站展示名称。
+// 空值按默认代理入口兜底至 ClientGroupProxy。
+func clientGroupTarget(outbound string) string {
+	trimmed := strings.TrimSpace(outbound)
+	if trimmed == "" {
+		return ClientGroupProxy
+	}
+	return clientGroupDisplayName(trimmed)
+}
 
 // ClientRenderOptions 控制客户端订阅渲染（Sing-box 1.14+ JSON、Mihomo YAML、分享 URI / Base64 / QR）。
 type ClientRenderOptions struct {
