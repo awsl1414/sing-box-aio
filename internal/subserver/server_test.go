@@ -230,6 +230,91 @@ func TestSubServerUANegotiationAndExplicitRoutes(t *testing.T) {
 	}
 }
 
+func TestSubServerQueryFormatAliases(t *testing.T) {
+	st := newTestState(t, t.TempDir())
+	srv, err := New(nil, cert.NewManager(), Options{InitialState: st})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	token := st.Subscription.Server.Token
+
+	cases := []struct {
+		format   string
+		ua       string
+		wantCT   string
+		validate func(t *testing.T, body []byte)
+	}{
+		{"sbox", "curl/8.5.0", contentTypeJSON, func(t *testing.T, b []byte) {
+			if !json.Valid(b) || !strings.Contains(string(b), `"$schema"`) {
+				t.Fatalf("expected sing-box JSON, got: %s", string(b))
+			}
+		}},
+		{"SBOX", "Mozilla/5.0", contentTypeJSON, func(t *testing.T, b []byte) {
+			if !json.Valid(b) {
+				t.Fatalf("expected valid JSON")
+			}
+		}},
+		{"sing-box", "ClashMeta/v1.18", contentTypeJSON, func(t *testing.T, b []byte) {
+			if !json.Valid(b) {
+				t.Fatalf("expected valid JSON")
+			}
+		}},
+		{"singbox", "curl/8.5.0", contentTypeJSON, func(t *testing.T, b []byte) {
+			if !json.Valid(b) {
+				t.Fatalf("expected valid JSON")
+			}
+		}},
+		{"mihomo", "sing-box 1.14", contentTypeYAML, func(t *testing.T, b []byte) {
+			if !strings.Contains(string(b), "rule-providers:") {
+				t.Fatalf("expected mihomo YAML")
+			}
+		}},
+		{"CLASH", "curl/8.5.0", contentTypeYAML, func(t *testing.T, b []byte) {
+			var doc map[string]any
+			if err := yaml.Unmarshal(b, &doc); err != nil || doc["proxies"] == nil {
+				t.Fatalf("expected valid clash/mihomo YAML, err=%v", err)
+			}
+		}},
+		{"uri", "Mozilla/5.0", contentTypeText, func(t *testing.T, b []byte) {
+			if !strings.Contains(string(b), "vless://") {
+				t.Fatalf("expected plain share URIs, got: %s", string(b))
+			}
+		}},
+		{"URI", "ClashMeta/v1.18", contentTypeText, func(t *testing.T, b []byte) {
+			if !strings.Contains(string(b), "vless://") {
+				t.Fatalf("expected plain share URIs")
+			}
+		}},
+		{"base64", "sing-box 1.14", contentTypeText, func(t *testing.T, b []byte) {
+			decoded, err := base64.StdEncoding.DecodeString(string(b))
+			if err != nil || !strings.Contains(string(decoded), "vless://") {
+				t.Fatalf("expected base64 share links, err=%v", err)
+			}
+		}},
+		{"Base64", "ClashMeta/v1.18", contentTypeText, func(t *testing.T, b []byte) {
+			if _, err := base64.StdEncoding.DecodeString(string(b)); err != nil {
+				t.Fatalf("expected valid base64: %v", err)
+			}
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run("format_"+tc.format, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/sub/"+token+"?format="+tc.format, nil)
+			req.Header.Set("User-Agent", tc.ua)
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			if got := rec.Header().Get("Content-Type"); got != tc.wantCT {
+				t.Fatalf("Content-Type = %q, want %q", got, tc.wantCT)
+			}
+			tc.validate(t, rec.Body.Bytes())
+		})
+	}
+}
+
 func TestSubServerRulesSelfHostedAndETag(t *testing.T) {
 	cacheDir := t.TempDir()
 	srsContent := []byte("fake-srs-binary-content")

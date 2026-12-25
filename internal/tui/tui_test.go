@@ -680,6 +680,18 @@ func TestModelRoutingSubscriptionCertsAndCoreMenus(t *testing.T) {
 	for _, r := range "privkey.pem" {
 		mSpy, _ = updateWithCmd(mSpy, keyMsg(string(r)))
 	}
+	if cmd := mSpy.form.form.NextField(); cmd != nil {
+		mSpy, _ = updateWithCmd(mSpy, cmd())
+	}
+	if cmd := mSpy.form.form.NextField(); cmd != nil {
+		mSpy, _ = updateWithCmd(mSpy, cmd())
+	}
+	if cmd := mSpy.form.form.NextField(); cmd != nil {
+		mSpy, _ = updateWithCmd(mSpy, cmd())
+	}
+	for _, r := range "node1.llz.asia" {
+		mSpy, _ = updateWithCmd(mSpy, keyMsg(string(r)))
+	}
 	_ = mSpy.View()
 	_, submitCmd := clickZoneCenter(t, mSpy, "modal:submit")
 	if submitCmd == nil {
@@ -714,6 +726,30 @@ func TestModelRoutingSubscriptionCertsAndCoreMenus(t *testing.T) {
 	if gotRemote.Remote.Endpoint != "http://100.113.199.8:9000" || gotRemote.Remote.Bucket != "certs" {
 		t.Fatalf("unexpected endpoint/bucket forwarded: %+v", gotRemote.Remote)
 	}
+	if gotRemote.Domain != "node1.llz.asia" {
+		t.Fatalf("expected Domain=node1.llz.asia forwarded, got %q", gotRemote.Domain)
+	}
+
+	// 本地导入表单与操作菜单均对等暴露绑定域名 (SNI) 入口。
+	mSpy.form = nil
+	mSpy.openCertImportLocalForm()
+	if !strings.Contains(stripDesignANSI(mSpy.form.form.View()), "绑定域名 (SNI") {
+		t.Fatalf("cert import local form missing Domain input field")
+	}
+	mSpy.form = nil
+	mSpy.certs = []cert.CertStatus{{Tag: "le-managed", Kind: "managed", Domain: "node1.llz.asia", CAIssued: true}}
+	mSpy.certCursor = 0
+	mSpy.openCertActionMenu()
+	if !strings.Contains(stripDesignANSI(mSpy.View().Content), "设置绑定域名 (SNI)") {
+		t.Fatalf("cert action menu missing set-domain entry for managed cert")
+	}
+	mSpy.form = nil
+	mSpy.certs = []cert.CertStatus{{Tag: "self_signed", Kind: "self_signed"}}
+	mSpy.openCertActionMenu()
+	if strings.Contains(stripDesignANSI(mSpy.View().Content), "设置绑定域名 (SNI)") {
+		t.Fatalf("cert action menu must not show set-domain entry for self_signed cert")
+	}
+	mSpy.form = nil
 
 	// 未绑定证书删除仅确认一次且默认取消；绑定证书提示绑定目标。
 	m.confirmCertRemove(cert.CertStatus{Tag: "custom-free", Kind: "managed"})

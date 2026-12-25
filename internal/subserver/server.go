@@ -441,7 +441,14 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request, snap *subSnap
 	format := ""
 	disposition := ""
 	if len(parts) == 1 {
-		format = negotiateFormat(r.Header.Get("User-Agent"))
+		if qFmt := strings.TrimSpace(r.URL.Query().Get("format")); qFmt != "" {
+			if norm, ok := normalizeQueryFormat(qFmt); ok {
+				format = norm
+			}
+		}
+		if format == "" {
+			format = negotiateFormat(r.Header.Get("User-Agent"))
+		}
 	} else {
 		switch parts[1] {
 		case "singbox.json":
@@ -658,6 +665,21 @@ func sanitizeHostHeader(raw string) string {
 		return ""
 	}
 	return u.Host
+}
+
+func normalizeQueryFormat(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "sbox", "sing-box", "singbox":
+		return "singbox", true
+	case "mihomo", "clash":
+		return "mihomo", true
+	case "uri":
+		return "links", true
+	case "base64":
+		return "base64", true
+	default:
+		return "", false
+	}
 }
 
 func negotiateFormat(userAgent string) string {

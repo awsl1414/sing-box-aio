@@ -83,6 +83,8 @@ type CertStatus struct {
 	KeyPath        string    `json:"key_path,omitempty"`
 	ProviderType   string    `json:"provider_type,omitempty"`
 	Domains        []string  `json:"domains,omitempty"`
+	Domain         string    `json:"domain,omitempty"`
+	CAIssued       bool      `json:"ca_issued,omitempty"`
 	KeyAlgorithm   string    `json:"key_algorithm,omitempty"`
 	DNSNames       []string  `json:"dns_names,omitempty"`
 	NotAfter       time.Time `json:"not_after,omitempty"`
@@ -103,6 +105,7 @@ type ImportLocalOptions struct {
 	CertPath string
 	KeyPath  string
 	Mode     string // "copy"（默认）| "reference"
+	Domain   string
 	Force    bool
 }
 
@@ -110,6 +113,7 @@ type ImportRemoteOptions struct {
 	Tag        string
 	SourceType string
 	Remote     state.ManagedCertRemote
+	Domain     string
 	Force      bool
 }
 
@@ -258,6 +262,8 @@ func (m *Manager) ListStatus(st *state.State) []CertStatus {
 			Mode:           mc.Mode,
 			CertPath:       mc.CertPath,
 			KeyPath:        mc.KeyPath,
+			Domain:         mc.Domain,
+			CAIssued:       mc.CAIssued,
 			SHA256:         mc.SHA256,
 			PubKeySHA256:   mc.PubKeySHA256,
 			LastSyncAt:     mc.LastSyncAt,
@@ -344,10 +350,17 @@ func (m *Manager) ImportLocal(st *state.State, opts ImportLocalOptions) (*CertIn
 		return nil, err
 	}
 
+	domain, err := resolveManagedDomain(certPEM, info.DNSNames, opts.Domain)
+	if err != nil {
+		return nil, err
+	}
+
 	entry := state.ManagedCert{
 		Tag:          opts.Tag,
 		SourceType:   "local",
 		Mode:         mode,
+		Domain:       domain,
+		CAIssued:     !info.IsSelfSigned,
 		SHA256:       info.CertSHA256,
 		PubKeySHA256: info.PubKeySHA256,
 		NotAfter:     info.NotAfter.UTC().Format(time.RFC3339),
@@ -430,6 +443,11 @@ func (m *Manager) ImportRemote(ctx context.Context, st *state.State, opts Import
 		return nil, err
 	}
 
+	domain, err := resolveManagedDomain(fetchRes.CertPEM, info.DNSNames, opts.Domain)
+	if err != nil {
+		return nil, err
+	}
+
 	dstCert, dstKey := m.managedCertPaths(opts.Tag)
 	if err := writeCertPairAtomic(dstCert, fetchRes.CertPEM, dstKey, fetchRes.KeyPEM); err != nil {
 		return nil, err
@@ -441,6 +459,8 @@ func (m *Manager) ImportRemote(ctx context.Context, st *state.State, opts Import
 		Mode:         "copy",
 		CertPath:     dstCert,
 		KeyPath:      dstKey,
+		Domain:       domain,
+		CAIssued:     !info.IsSelfSigned,
 		Remote:       &remoteCopy,
 		ETag:         fetchRes.ETag,
 		SHA256:       info.CertSHA256,
@@ -504,6 +524,9 @@ func (m *Manager) SyncOne(ctx context.Context, st *state.State, tag string, opts
 		res.Reason = "etag_unchanged"
 		res.ETag = entry.ETag
 		res.SHA256 = entry.SHA256
+		if t, parseErr := time.Parse(time.RFC3339, entry.NotAfter); parseErr == nil {
+			res.NotAfter = t.UTC()
+		}
 		return res, nil
 	}
 
@@ -519,6 +542,7 @@ func (m *Manager) SyncOne(ctx context.Context, st *state.State, tag string, opts
 		if entry.PubKeySHA256 == "" {
 			entry.PubKeySHA256 = info.PubKeySHA256
 		}
+		entry.CAIssued = !info.IsSelfSigned
 		entry.LastSyncAt = now.Format(time.RFC3339)
 		entry.LastError = ""
 		res.Skipped = true
@@ -539,8 +563,18 @@ func (m *Manager) SyncOne(ctx context.Context, st *state.State, tag string, opts
 		return recordErr(err)
 	}
 
+	if boundDomain := strings.TrimSpace(entry.Domain); boundDomain != "" {
+		if err := VerifyCertPEMDomain(fetchRes.CertPEM, boundDomain); err != nil {
+			return recordErr(err)
+		}
+	}
+
 	if entry.SourceType == "local" && entry.Mode == "reference" {
 		// reference 模式由外部续期工具维护磁盘文件，同步仅校验并更新状态元数据。
+		entry.CAIssued = !info.IsSelfSigned
+		if strings.TrimSpace(entry.Domain) == "" {
+			entry.Domain = FirstNonWildcardDNSName(info.DNSNames)
+		}
 		entry.SHA256 = info.CertSHA256
 		entry.PubKeySHA256 = info.PubKeySHA256
 		entry.NotAfter = info.NotAfter.UTC().Format(time.RFC3339)
@@ -556,6 +590,10 @@ func (m *Manager) SyncOne(ctx context.Context, st *state.State, tag string, opts
 		}
 		entry.CertPath = certPath
 		entry.KeyPath = keyPath
+		entry.CAIssued = !info.IsSelfSigned
+		if strings.TrimSpace(entry.Domain) == "" {
+			entry.Domain = FirstNonWildcardDNSName(info.DNSNames)
+		}
 		entry.ETag = fetchRes.ETag
 		entry.SHA256 = info.CertSHA256
 		entry.PubKeySHA256 = info.PubKeySHA256
@@ -781,6 +819,17 @@ func (m *Manager) existingNotAfter(mc *state.ManagedCert, now time.Time) time.Ti
 		}
 	}
 	return time.Time{}
+}
+
+func resolveManagedDomain(certPEM []byte, dnsNames []string, explicitDomain string) (string, error) {
+	domain := strings.TrimSpace(explicitDomain)
+	if domain != "" {
+		if err := VerifyCertPEMDomain(certPEM, domain); err != nil {
+			return "", err
+		}
+		return domain, nil
+	}
+	return FirstNonWildcardDNSName(dnsNames), nil
 }
 
 func validateManagedTag(st *state.State, tag string) error {

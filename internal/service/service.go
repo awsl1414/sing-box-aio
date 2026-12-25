@@ -2057,6 +2057,45 @@ func (s *Service) CertBind(ctx context.Context, target, tag string) (*ApplyResul
 	return s.Apply(ctx, st)
 }
 
+// CertSetDomain 校验托管证书覆盖指定域名 (SNI) 后更新 state.ManagedCert.Domain，并触发 Apply 刷新订阅缓存。
+func (s *Service) CertSetDomain(ctx context.Context, tag, domain string) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	trimmedTag := strings.TrimSpace(tag)
+	trimmedDomain := strings.TrimSpace(domain)
+	if trimmedTag == "" {
+		return nil, app.ValidationError("cert_tag_empty", "证书标签不能为空", nil)
+	}
+	if trimmedDomain == "" {
+		return nil, app.ValidationError("cert_domain_empty", "绑定域名 (SNI) 不能为空", nil)
+	}
+	var mc *state.ManagedCert
+	for i := range st.Certificates.Managed {
+		if st.Certificates.Managed[i].Tag == trimmedTag {
+			mc = &st.Certificates.Managed[i]
+			break
+		}
+	}
+	if mc == nil {
+		return nil, app.NotFoundError("cert_not_found", fmt.Sprintf("未找到托管证书 %q", trimmedTag), nil)
+	}
+	if strings.TrimSpace(mc.CertPath) == "" {
+		return nil, app.ValidationError("cert_path_empty", fmt.Sprintf("托管证书 %q 缺少本地证书路径，无法校验域名", trimmedTag), nil)
+	}
+	leaf, err := cert.ParseLeafCertFile(mc.CertPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := cert.VerifyCertDomain(leaf, trimmedDomain); err != nil {
+		return nil, err
+	}
+	mc.Domain = trimmedDomain
+	mc.CAIssued = !cert.IsSelfSignedCert(leaf)
+	return s.Apply(ctx, st)
+}
+
 // CertRemove 安全移除托管证书或原生 provider 并原子生效。
 func (s *Service) CertRemove(ctx context.Context, tag string, force bool) (*ApplyResult, error) {
 	st, err := s.loadState()

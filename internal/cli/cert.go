@@ -27,6 +27,7 @@ func newCertCommand(opts *Options) *cobra.Command {
 	cmd.AddCommand(newCertReloadCommand(opts))
 	cmd.AddCommand(newCertScheduleCommand(opts))
 	cmd.AddCommand(newCertBindCommand(opts))
+	cmd.AddCommand(newCertSetDomainCommand(opts))
 	cmd.AddCommand(newCertRmCommand(opts))
 	return cmd
 }
@@ -227,6 +228,7 @@ func newCertImportCommand(opts *Options) *cobra.Command {
 			certPath string
 			keyPath  string
 			mode     string
+			domain   string
 			force    bool
 		)
 		localCmd := &cobra.Command{
@@ -239,6 +241,7 @@ func newCertImportCommand(opts *Options) *cobra.Command {
 					CertPath: certPath,
 					KeyPath:  keyPath,
 					Mode:     mode,
+					Domain:   domain,
 					Force:    force,
 				})
 				if err != nil {
@@ -253,6 +256,7 @@ func newCertImportCommand(opts *Options) *cobra.Command {
 		localCmd.Flags().StringVar(&certPath, "cert", "", "证书 PEM 文件路径")
 		localCmd.Flags().StringVar(&keyPath, "key", "", "私钥 PEM 文件路径")
 		localCmd.Flags().StringVar(&mode, "mode", "copy", "导入模式（copy / reference）")
+		localCmd.Flags().StringVar(&domain, "domain", "", "显式绑定服务域名 (SNI)，通配符证书如 *.example.com 建议填写本机子域名")
 		localCmd.Flags().BoolVar(&force, "force", false, "跳过降级覆盖保护")
 		cmd.AddCommand(localCmd)
 	}
@@ -270,6 +274,7 @@ func newCertImportCommand(opts *Options) *cobra.Command {
 			secretKey     string
 			pathStyle     bool
 			allowInsecure bool
+			domain        string
 			force         bool
 		)
 		rcmd := &cobra.Command{
@@ -291,7 +296,8 @@ func newCertImportCommand(opts *Options) *cobra.Command {
 						PathStyle:     pathStyle,
 						AllowInsecure: allowInsecure,
 					},
-					Force: force,
+					Domain: domain,
+					Force:  force,
 				})
 				if err != nil {
 					return err
@@ -309,6 +315,7 @@ func newCertImportCommand(opts *Options) *cobra.Command {
 		rcmd.Flags().StringVar(&accessKey, "access-key", "", "鉴权用户名 / AccessKey / Token 名称")
 		rcmd.Flags().StringVar(&secretKey, "secret-key", "", "鉴权密码 / SecretKey / Bearer Token")
 		rcmd.Flags().BoolVar(&allowInsecure, "allow-insecure", false, "显式允许明文 HTTP 拉取（仅限 Tailscale/WireGuard 等受信任内网）")
+		rcmd.Flags().StringVar(&domain, "domain", "", "显式绑定服务域名 (SNI)，通配符证书如 *.example.com 建议填写本机子域名")
 		if st == "s3" {
 			rcmd.Flags().StringVar(&bucket, "bucket", "", "S3 存储桶名称")
 			rcmd.Flags().StringVar(&region, "region", "auto", "S3 区域（如 auto / us-east-1）")
@@ -450,6 +457,22 @@ func newCertBindCommand(opts *Options) *cobra.Command {
 			return writeApplyResult(cmd, opts, fmt.Sprintf("绑定证书 %s -> %s", args[0], args[1]), res)
 		},
 	}
+}
+
+func newCertSetDomainCommand(opts *Options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "set-domain <tag> <domain>",
+		Short: "为托管证书绑定服务域名 (SNI) 并刷新订阅缓存",
+		Args:  exactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().CertSetDomain(cmd.Context(), args[0], args[1])
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, fmt.Sprintf("设置托管证书 %s 绑定域名 (SNI) -> %s", args[0], args[1]), res)
+		},
+	}
+	return markPrivilegeSystem(cmd)
 }
 
 func newCertRmCommand(opts *Options) *cobra.Command {

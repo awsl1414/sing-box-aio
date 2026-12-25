@@ -2,12 +2,21 @@ package render
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -1258,5 +1267,263 @@ func TestClientGroupDisplayNamesAndFullPresetGroups(t *testing.T) {
 	}
 	if !slices.Equal(sbGroupTags, wantSBGroups) {
 		t.Errorf("sing-box full group/direct tags = %v, want %v", sbGroupTags, wantSBGroups)
+	}
+}
+
+func TestManagedCertPublicCAZeroPinningAndSNIDerivation(t *testing.T) {
+	const wantSNI = "oracle-micro1.llz.asia"
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Server.IPv4 = "203.0.113.55"
+	st.Server.HostnameTag = "ora1"
+	st.Certificates.SelfSigned.SHA256 = strings.Repeat("aa", 32)
+	st.Certificates.SelfSigned.PubKeySHA256 = testSelfPin
+	st.Certificates.SelfSigned.SNI = "www.bing.com"
+	st.Certificates.Managed = []state.ManagedCert{
+		{
+			Tag:          "le-wildcard",
+			SourceType:   "s3",
+			Mode:         "copy",
+			Domain:       wantSNI,
+			CAIssued:     true,
+			SHA256:       strings.Repeat("ee", 32),
+			PubKeySHA256: testManagedPin,
+		},
+		{
+			Tag:          "self-managed",
+			SourceType:   "local",
+			Mode:         "copy",
+			Domain:       "self.local",
+			CAIssued:     false,
+			SHA256:       strings.Repeat("bb", 32),
+			PubKeySHA256: testManagedPin,
+		},
+	}
+	// 全协议绑定公信 CA 托管证书（含 Hysteria2 / AnyTLS / TUIC-v5 / Naive / VMess-WS TLS / VLESS-HTTPUpgrade+ECH）。
+	st.Protocols.Hysteria2.Enabled = true
+	st.Protocols.Hysteria2.CertRef = "le-wildcard"
+	st.Protocols.Hysteria2.Obfs.Type = ""
+	st.Protocols.AnyTLS.Enabled = true
+	st.Protocols.AnyTLS.CertRef = "le-wildcard"
+	st.Protocols.TUICv5.Enabled = true
+	st.Protocols.TUICv5.CertRef = "le-wildcard"
+	st.Protocols.Naive.Enabled = true
+	st.Protocols.Naive.CertRef = "le-wildcard"
+	st.Protocols.VMessWS.Enabled = true
+	st.Protocols.VMessWS.TLS = true
+	st.Protocols.VMessWS.CertRef = "le-wildcard"
+	st.Protocols.VMessWS.CDNHost = ""
+	st.Protocols.VLESSHTTPUpgradeECH.Enabled = true
+	st.Protocols.VLESSHTTPUpgradeECH.CertRef = "le-wildcard"
+	st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled = true
+	st.Protocols.VLESSHTTPUpgradeECH.CDNHost = ""
+
+	// 1. sing-box JSON：全部节点含 server_name = oracle-micro1.llz.asia，严禁出现 certificate_public_key_sha256。
+	sbRaw, err := RenderClientSingBox(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox: %v", err)
+	}
+	sbDoc := assertClientSingBoxZeroDeprecation(t, sbRaw)
+	checkedSB := map[string]bool{}
+	for _, item := range sbDoc["outbounds"].([]any) {
+		ob := item.(map[string]any)
+		typ := ob["type"].(string)
+		switch typ {
+		case "hysteria2", "anytls", "tuic", "naive", "vmess":
+			tlsObj := ob["tls"].(map[string]any)
+			if tlsObj["server_name"] != wantSNI {
+				t.Errorf("sing-box %s server_name = %v, want %q", typ, tlsObj["server_name"], wantSNI)
+			}
+			if _, hasPin := tlsObj["certificate_public_key_sha256"]; hasPin {
+				t.Errorf("sing-box %s must omit certificate_public_key_sha256 for CA cert", typ)
+			}
+			checkedSB[typ] = true
+		case "vless":
+			if tr, ok := ob["transport"].(map[string]any); ok && tr["type"] == "httpupgrade" {
+				tlsObj := ob["tls"].(map[string]any)
+				if tlsObj["server_name"] != wantSNI {
+					t.Errorf("sing-box vless-hu server_name = %v, want %q", tlsObj["server_name"], wantSNI)
+				}
+				if _, hasPin := tlsObj["certificate_public_key_sha256"]; hasPin {
+					t.Errorf("sing-box vless-hu must omit certificate_public_key_sha256 for CA cert")
+				}
+				if ech, ok := tlsObj["ech"].(map[string]any); ok && ech["query_server_name"] != wantSNI {
+					t.Errorf("sing-box vless-hu ech.query_server_name = %v, want %q", ech["query_server_name"], wantSNI)
+				}
+				checkedSB["vless_hu"] = true
+			}
+		}
+	}
+	for _, k := range []string{"hysteria2", "anytls", "tuic", "naive", "vmess", "vless_hu"} {
+		if !checkedSB[k] {
+			t.Errorf("missing expected sing-box outbound check for %s", k)
+		}
+	}
+
+	// 2. Mihomo YAML：全部支持节点含正确 sni / servername，严禁出现 fingerprint。
+	mhRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo: %v", err)
+	}
+	var mh map[string]any
+	if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
+		t.Fatalf("yaml.Unmarshal: %v", err)
+	}
+	checkedMH := map[string]bool{}
+	for _, rawP := range mh["proxies"].([]any) {
+		p := rawP.(map[string]any)
+		typ := p["type"].(string)
+		switch typ {
+		case "hysteria2", "anytls", "tuic":
+			if p["sni"] != wantSNI {
+				t.Errorf("mihomo %s sni = %v, want %q", typ, p["sni"], wantSNI)
+			}
+			if _, hasFP := p["fingerprint"]; hasFP {
+				t.Errorf("mihomo %s must omit fingerprint for CA cert", typ)
+			}
+			checkedMH[typ] = true
+		case "vmess":
+			if p["servername"] != wantSNI {
+				t.Errorf("mihomo vmess servername = %v, want %q", p["servername"], wantSNI)
+			}
+			if _, hasFP := p["fingerprint"]; hasFP {
+				t.Errorf("mihomo vmess must omit fingerprint for CA cert")
+			}
+			checkedMH["vmess"] = true
+		case "vless":
+			if name, _ := p["name"].(string); strings.Contains(name, "vless-hu-ech") {
+				if p["servername"] != wantSNI {
+					t.Errorf("mihomo vless-hu servername = %v, want %q", p["servername"], wantSNI)
+				}
+				if _, hasFP := p["fingerprint"]; hasFP {
+					t.Errorf("mihomo vless-hu must omit fingerprint for CA cert")
+				}
+				checkedMH["vless_hu"] = true
+			}
+		}
+	}
+	for _, k := range []string{"hysteria2", "anytls", "tuic", "vmess", "vless_hu"} {
+		if !checkedMH[k] {
+			t.Errorf("missing expected mihomo proxy check for %s", k)
+		}
+	}
+
+	// 3. 分享 URI：含 oracle-micro1.llz.asia SNI 且无 pinSHA256。
+	links, err := RenderShareLinks(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderShareLinks: %v", err)
+	}
+	var sawHy2, sawAnyTLS, sawTUIC, sawNaive, sawVlessHU bool
+	for _, l := range links {
+		switch {
+		case strings.HasPrefix(l, "hysteria2://"):
+			sawHy2 = true
+			if !strings.Contains(l, "sni="+wantSNI) || strings.Contains(l, "pinSHA256=") {
+				t.Errorf("hysteria2 URI unexpected: %s", l)
+			}
+		case strings.HasPrefix(l, "anytls://"):
+			sawAnyTLS = true
+			if !strings.Contains(l, "sni="+wantSNI) || strings.Contains(l, "pinSHA256=") {
+				t.Errorf("anytls URI unexpected: %s", l)
+			}
+		case strings.HasPrefix(l, "tuic://"):
+			sawTUIC = true
+			if !strings.Contains(l, "sni="+wantSNI) {
+				t.Errorf("tuic URI unexpected: %s", l)
+			}
+		case strings.HasPrefix(l, "naive+https://"):
+			sawNaive = true
+			if !strings.Contains(l, wantSNI) {
+				t.Errorf("naive URI unexpected: %s", l)
+			}
+		case strings.HasPrefix(l, "vless://") && strings.Contains(l, "type=httpupgrade"):
+			sawVlessHU = true
+			if !strings.Contains(l, "sni="+wantSNI) || strings.Contains(l, "pinSHA256=") {
+				t.Errorf("vless-hu URI unexpected: %s", l)
+			}
+		}
+	}
+	if !sawHy2 || !sawAnyTLS || !sawTUIC || !sawNaive || !sawVlessHU {
+		t.Fatalf("missing expected share URIs: hy2=%v anytls=%v tuic=%v naive=%v vlessHU=%v", sawHy2, sawAnyTLS, sawTUIC, sawNaive, sawVlessHU)
+	}
+
+	// 4. 自签托管证书与内置 self_signed 必须继续保留指纹钉扎。
+	sni, sha, pin := resolveClientCertInfo(st, "self-managed")
+	if sni != "self.local" || sha != strings.Repeat("bb", 32) || pin != testManagedPin {
+		t.Errorf("self-managed cert must keep pins, got sni=%q sha=%q pin=%q", sni, sha, pin)
+	}
+	sni, sha, pin = resolveClientCertInfo(st, "self_signed")
+	if sni != "www.bing.com" || sha != strings.Repeat("aa", 32) || pin != testSelfPin {
+		t.Errorf("self_signed cert must keep pins, got sni=%q sha=%q pin=%q", sni, sha, pin)
+	}
+
+	// 5. 通配符证书未填 Domain 且旧状态未落盘 CAIssued，但 PublicURL 匹配通配符时自动派生 SNI 并零钉扎。
+	now := time.Now().UTC()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Test CA"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "*.llz.asia"},
+		DNSNames:     []string{"*.llz.asia", "llz.asia"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(90 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(t.TempDir(), "fullchain.pem")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st.Certificates.Managed = append(st.Certificates.Managed, state.ManagedCert{
+		Tag:          "legacy-wildcard",
+		SourceType:   "s3",
+		Mode:         "copy",
+		CertPath:     certPath,
+		Domain:       "",
+		CAIssued:     false,
+		SHA256:       strings.Repeat("ff", 32),
+		PubKeySHA256: testManagedPin,
+	})
+	st.Subscription.Server.PublicURL = "https://oracle-micro1.llz.asia:46282"
+	sni, sha, pin = resolveClientCertInfo(st, "legacy-wildcard")
+	if sni != wantSNI || sha != "" || pin != "" {
+		t.Errorf("legacy wildcard derived via PublicURL = (%q, %q, %q), want (%q, \"\", \"\")", sni, sha, pin, wantSNI)
+	}
+
+	// 若 PublicURL 为 IP 字面量，则回退至首个非通配符 SAN（llz.asia）并保持零钉扎。
+	st.Subscription.Server.PublicURL = "https://203.0.113.55:46282"
+	sni, sha, pin = resolveClientCertInfo(st, "legacy-wildcard")
+	if sni != "llz.asia" || sha != "" || pin != "" {
+		t.Errorf("legacy wildcard fallback to non-wildcard SAN = (%q, %q, %q), want (\"llz.asia\", \"\", \"\")", sni, sha, pin)
 	}
 }

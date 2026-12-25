@@ -94,6 +94,13 @@ func (m *Model) openCertActionMenu() tea.Cmd {
 		{Label: "删除自动签发服务商", Desc: "移除已配置的 Provider", Value: "provider_del"},
 		{Label: "设置定时同步与预警周期", Desc: "自动同步证书并配置到期提醒", Value: "schedule"},
 	}
+	if hasSelected && selCert.Kind == "managed" {
+		items = append(items, actionItem{
+			Label: "设置绑定域名 (SNI)",
+			Desc:  "为托管证书 " + selCert.Tag + " 显式绑定本机服务域名",
+			Value: "set_domain",
+		})
+	}
 	if hasSelected && selCert.Kind != "self_signed" {
 		items = append(items, actionItem{
 			Label: "删除当前选中证书",
@@ -113,6 +120,8 @@ func (m *Model) openCertActionMenu() tea.Cmd {
 				return m.openSelfSignForm()
 			case "bind":
 				return m.openCertBindForm(selectedTag)
+			case "set_domain":
+				return m.openCertSetDomainForm(selCert.Tag, selCert.Domain)
 			case "import_local":
 				return m.openCertImportLocalForm()
 			case "import_remote":
@@ -322,6 +331,7 @@ func (m *Model) openCertImportLocalForm() tea.Cmd {
 	certPath := ""
 	keyPath := ""
 	mode := "copy"
+	domain := ""
 	force := false
 
 	af := newActiveFormWithOptions(
@@ -338,6 +348,7 @@ func (m *Model) openCertImportLocalForm() tea.Cmd {
 						CertPath: strings.TrimSpace(certPath),
 						KeyPath:  strings.TrimSpace(keyPath),
 						Mode:     mode,
+						Domain:   strings.TrimSpace(domain),
 						Force:    force,
 					})
 					return err
@@ -352,6 +363,7 @@ func (m *Model) openCertImportLocalForm() tea.Cmd {
 				huh.NewOption("托管复制（推荐）", "copy"),
 				huh.NewOption("原地引用（外部自动续期）", "reference"),
 			).Value(&mode),
+			huh.NewInput().Title("绑定域名 (SNI，通配符证书必填本机域名，可选)").Placeholder("node.example.com").Value(&domain),
 			newConfirmField("若存在同名证书，是否覆盖？", "覆盖", "不覆盖", &force),
 		),
 	)
@@ -370,6 +382,7 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 	secretKey := ""
 	pathStyle := false
 	allowInsecure := false
+	domain := ""
 	force := false
 
 	af := newActiveFormWithOptions(
@@ -395,7 +408,8 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 							PathStyle:     pathStyle,
 							AllowInsecure: allowInsecure,
 						},
-						Force: force,
+						Domain: strings.TrimSpace(domain),
+						Force:  force,
 					})
 					return err
 				})
@@ -423,6 +437,7 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 			huh.NewInput().Title("私钥文件路径 / 对象键").Value(&keyKey).Validate(validateNonEmpty("私钥路径")),
 			huh.NewInput().Title("用户名 / AccessKey（选填）").Value(&accessKey),
 			huh.NewInput().Title("密码 / Token / SecretKey（选填）").EchoMode(huh.EchoModePassword).Value(&secretKey),
+			huh.NewInput().Title("绑定域名 (SNI，通配符证书必填本机域名，可选)").Placeholder("node.example.com").Value(&domain),
 			newConfirmField("若存在同名证书，是否覆盖？", "覆盖", "不覆盖", &force),
 		).Title("第 2 步 · 路径与凭据"),
 	)
@@ -514,6 +529,30 @@ func (m *Model) openCertScheduleForm() tea.Cmd {
 		).WithHideFunc(func() bool {
 			return !enabled
 		}),
+	)
+	return m.openForm(af)
+}
+
+func (m *Model) openCertSetDomainForm(tag, currentDomain string) tea.Cmd {
+	domain := strings.TrimSpace(currentDomain)
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "设置托管证书绑定域名 (SNI)",
+			hint:   "校验通过后自动刷新客户端订阅（通配符证书如 *.example.com 请填本机子域名）",
+			helpID: helpFormCert,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				trimmed := strings.TrimSpace(domain)
+				return m.runAction("正在校验并绑定域名...", fmt.Sprintf("已为证书 %s 绑定域名 %s", tag, trimmed), true, func(ctx context.Context) error {
+					_, err := m.svc.CertSetDomain(ctx, tag, trimmed)
+					return err
+				})
+			},
+		},
+		newFormGroup(
+			huh.NewInput().Title("绑定域名 (SNI)").Placeholder("node.example.com").Value(&domain).Validate(validateNonEmpty("绑定域名")),
+		),
 	)
 	return m.openForm(af)
 }
@@ -691,6 +730,8 @@ func (m Model) renderCerts(w int) string {
 			m.theme.kv("绑定目标", orDash(strings.Join(sel.BoundTargets, ", "))),
 			m.theme.kv("证书路径", wrapTextVisual(orDash(sel.CertPath), valMaxW)),
 			m.theme.kv("覆盖域名", wrapTextVisual(domainsVal, valMaxW)),
+			m.theme.kv("绑定 SNI", wrapTextVisual(orDash(sel.Domain), valMaxW)),
+			m.theme.kv("签发来源", certIssuerLabel(sel)),
 			m.theme.kv("指纹摘要", wrapTextVisual(orDash(sel.SHA256), valMaxW)),
 			m.theme.kv("最后同步", orDash(sel.LastSyncAt)),
 		)
@@ -708,6 +749,22 @@ func (m Model) renderCerts(w int) string {
 		paneSpec{title: "统一证书看板", body: leftBody, active: true},
 		paneSpec{title: rightTitle, body: strings.Join(rightLines, "\n")},
 	)
+}
+
+func certIssuerLabel(c cert.CertStatus) string {
+	switch c.Kind {
+	case "self_signed":
+		return "内置自签（钉扎指纹）"
+	case "provider":
+		return "原生自动签发 (CA)"
+	case "managed":
+		if c.CAIssued {
+			return "外部 CA（零钉扎支持续期）"
+		}
+		return "自签托管（钉扎指纹）"
+	default:
+		return "-"
+	}
 }
 
 func certKindLabel(c cert.CertStatus) string {

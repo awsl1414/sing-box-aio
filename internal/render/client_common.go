@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -259,7 +260,7 @@ func formatHostPort(host string, port int) string {
 
 // resolveClientCertInfo 解析节点引用的 TLS 证书 SNI、叶子证书 SHA-256 指纹（小写无冒号 hex，供 Mihomo/URI）
 // 以及 SPKI DER SHA-256 指纹（标准 Base64，供 sing-box 1.14+ certificate_public_key_sha256）。
-// 若状态缺少 PubKeySHA256 但 cert_path 可读，则现场派生 Base64 SPKI 指纹；原生 ACME / Origin CA provider 不附加本地钉扎。
+// 原生 ACME / Origin CA provider 及外部公信 CA 签发且具备有效 SNI 的托管证书不附加本地指纹钉扎，以兼容自动续期。
 func resolveClientCertInfo(st *state.State, certRef string) (sni, sha256Hex, pubKeySHA256Base64 string) {
 	ref := strings.TrimSpace(certRef)
 	if ref == "" || ref == "self_signed" {
@@ -275,9 +276,35 @@ func resolveClientCertInfo(st *state.State, certRef string) (sni, sha256Hex, pub
 		}
 	}
 	for _, m := range st.Certificates.Managed {
-		if m.Tag == ref {
-			return "", normalizeSHA256Hex(m.SHA256), resolvePubKeySHA256Pin(m.PubKeySHA256, m.CertPath)
+		if m.Tag != ref {
+			continue
 		}
+		sni = strings.TrimSpace(m.Domain)
+		isCA := m.CAIssued
+		if (sni == "" || !isCA) && strings.TrimSpace(m.CertPath) != "" {
+			if leaf, err := cert.ParseLeafCertFile(strings.TrimSpace(m.CertPath)); err == nil {
+				if !isCA {
+					isCA = !cert.IsSelfSignedCert(leaf)
+				}
+				if sni == "" {
+					if pubURL := strings.TrimSpace(st.Subscription.Server.PublicURL); pubURL != "" {
+						if u, parseErr := url.Parse(pubURL); parseErr == nil {
+							if pubHost := strings.TrimSpace(u.Hostname()); pubHost != "" && net.ParseIP(pubHost) == nil && leaf.VerifyHostname(pubHost) == nil {
+								sni = pubHost
+							}
+						}
+					}
+					if sni == "" {
+						sni = cert.FirstNonWildcardDNSName(leaf.DNSNames)
+					}
+				}
+			}
+		}
+		// 外部 CA 签发且已确定合法 SNI 时省略叶子/公钥钉扎，避免 90 天自动续期后全员断网。
+		if isCA && sni != "" {
+			return sni, "", ""
+		}
+		return sni, normalizeSHA256Hex(m.SHA256), resolvePubKeySHA256Pin(m.PubKeySHA256, m.CertPath)
 	}
 	return "", "", ""
 }

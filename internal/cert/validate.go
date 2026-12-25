@@ -1,6 +1,7 @@
 package cert
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdh"
 	"crypto/ecdsa"
@@ -32,6 +33,7 @@ type CertInfo struct {
 	DaysRemaining int       `json:"days_remaining"`
 	SerialNumber  string    `json:"serial_number,omitempty"`
 	ChainLength   int       `json:"chain_length"`
+	IsSelfSigned  bool      `json:"is_self_signed"`
 }
 
 type ValidateOptions struct {
@@ -73,6 +75,10 @@ func ParseAndInspectAt(certPEM, keyPEM []byte, now time.Time) (*CertInfo, error)
 		return nil, app.ValidationError("cert_parse_failed", fmt.Sprintf("解析叶子证书失败: %v", err), err)
 	}
 
+	return buildCertInfoFromLeaf(leaf, len(chain), now), nil
+}
+
+func buildCertInfoFromLeaf(leaf *x509.Certificate, chainLen int, now time.Time) *CertInfo {
 	ips := make([]string, 0, len(leaf.IPAddresses))
 	for _, ip := range leaf.IPAddresses {
 		ips = append(ips, ip.String())
@@ -93,8 +99,90 @@ func ParseAndInspectAt(certPEM, keyPEM []byte, now time.Time) (*CertInfo, error)
 		PubKeySHA256:  sha256Base64(leaf.RawSubjectPublicKeyInfo),
 		DaysRemaining: daysRemaining(leaf.NotAfter, now),
 		SerialNumber:  leaf.SerialNumber.Text(16),
-		ChainLength:   len(chain),
-	}, nil
+		ChainLength:   chainLen,
+		IsSelfSigned:  IsSelfSignedCert(leaf),
+	}
+}
+
+// IsSelfSignedCert 判定叶子证书是否为自签证书（签发者与主体原始 DER 相同且可自验签）。
+// 使用 CheckSignature 而非 CheckSignatureFrom，避免未设置 KeyUsageCertSign 的自签终端证书
+// （如本工具 GenerateSelfSignedPEM 与 openssl req -x509 默认产物）被误判为外部 CA 签发。
+func IsSelfSignedCert(leaf *x509.Certificate) bool {
+	if leaf == nil {
+		return false
+	}
+	return bytes.Equal(leaf.RawIssuer, leaf.RawSubject) &&
+		leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) == nil
+}
+
+// ParseLeafCertFile 从磁盘 PEM 文件解析叶子证书（不要求私钥），用于渲染期 SNI 推导与域名校验。
+func ParseLeafCertFile(certPath string) (*x509.Certificate, error) {
+	data, err := os.ReadFile(certPath)
+	if err != nil {
+		return nil, app.SystemError("cert_read_failed", fmt.Sprintf("读取证书文件 %s 失败", certPath), err)
+	}
+	chain, err := parseCertChain(data)
+	if err != nil {
+		return nil, err
+	}
+	return chain[0], nil
+}
+
+// InspectCertFile 仅读取证书 PEM 文件并返回元信息（含自签判定），供无私钥场景复用。
+func InspectCertFile(certPath string) (*CertInfo, error) {
+	data, err := os.ReadFile(certPath)
+	if err != nil {
+		return nil, app.SystemError("cert_read_failed", fmt.Sprintf("读取证书文件 %s 失败", certPath), err)
+	}
+	chain, err := parseCertChain(data)
+	if err != nil {
+		return nil, err
+	}
+	return buildCertInfoFromLeaf(chain[0], len(chain), time.Now()), nil
+}
+
+// FirstNonWildcardDNSName 返回 SAN 中首个不含通配符的非空域名，全部为通配符时返回空字符串。
+func FirstNonWildcardDNSName(dnsNames []string) string {
+	for _, raw := range dnsNames {
+		d := strings.TrimSpace(raw)
+		if d == "" || strings.Contains(d, "*") {
+			continue
+		}
+		return d
+	}
+	return ""
+}
+
+// VerifyCertDomain 校验叶子证书 SAN 是否覆盖指定域名（支持通配符证书匹配子域名）。
+func VerifyCertDomain(leaf *x509.Certificate, domain string) error {
+	if leaf == nil {
+		return app.ValidationError("cert_leaf_nil", "叶子证书为空", nil)
+	}
+	trimmed := strings.TrimSpace(domain)
+	if trimmed == "" {
+		return app.ValidationError("cert_domain_empty", "绑定域名 (SNI) 不能为空", nil)
+	}
+	if err := leaf.VerifyHostname(trimmed); err != nil {
+		covered := strings.Join(leaf.DNSNames, ", ")
+		if covered == "" {
+			covered = "无 DNS SAN"
+		}
+		return app.ValidationError(
+			"cert_domain_mismatch",
+			fmt.Sprintf("绑定域名 %q 与证书覆盖范围（%s）不匹配: %v", trimmed, covered, err),
+			err,
+		)
+	}
+	return nil
+}
+
+// VerifyCertPEMDomain 解析 PEM 证书链并校验叶子证书是否覆盖指定域名。
+func VerifyCertPEMDomain(certPEM []byte, domain string) error {
+	chain, err := parseCertChain(certPEM)
+	if err != nil {
+		return err
+	}
+	return VerifyCertDomain(chain[0], domain)
 }
 
 // PubKeySHA256Base64FromFile 从磁盘上的 PEM 证书文件读取叶子证书并派生标准 Base64 SPKI SHA-256 指纹。
