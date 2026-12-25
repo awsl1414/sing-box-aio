@@ -245,6 +245,7 @@ func newCLITestEnv(t *testing.T, seed bool) *cliTestEnv {
 		SubRenderer:     service.DefaultSubscriptionRenderer{},
 		GitLabClient:    func(_ state.GitLabConfig) (service.GitLabPusher, error) { return cliFakeGitLab{}, nil },
 		TelegramClient:  func(_ state.TelegramConfig) (service.TelegramSender, error) { return tg, nil },
+		PortAvailable:   func(_ string, _ int) bool { return true },
 		HostProber: func(_ context.Context, _ sys.ProbeOptions) (sys.HostInfo, error) {
 			return sys.HostInfo{Arch: "amd64", PublicIPv4: "203.0.113.10", PreferOutputIP: "v4", KTLSSupported: true}, nil
 		},

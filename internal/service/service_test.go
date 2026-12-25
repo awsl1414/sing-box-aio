@@ -409,6 +409,7 @@ func newTestEnv(t *testing.T, initState bool) *testEnv {
 		TelegramClient: func(_ state.TelegramConfig) (TelegramSender, error) {
 			return env.tg, nil
 		},
+		PortAvailable: func(_ string, _ int) bool { return true },
 		HostProber: func(_ context.Context, _ sys.ProbeOptions) (sys.HostInfo, error) {
 			return sys.HostInfo{
 				OSID:              "debian",
