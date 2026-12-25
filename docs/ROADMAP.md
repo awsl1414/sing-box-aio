@@ -36,7 +36,12 @@
 | **协议就绪边界与连通性修复** | 已完成 | 5 免域名 + 3 需配置协议前置检查与向导引导；修正 kTLS 默认关闭、Hysteria2 默认无混淆与 TUIC 连通性缺陷 | `protocol-readiness-and-compat` |
 | **全终端满屏布局与排版重构** | 已完成 | 统一布局原语与断点体系、宽窄屏自适应分栏与严格高度预算、宽屏左侧竖排二级导航与居中二维码 | `tui-spatial-layout-overhaul`、`tui-full-viewport-adaptive-layout` |
 | **客户端中文 + Emoji 分组** | 已完成 | 统一 Sing-box 与 Mihomo 客户端策略分组中文 + Emoji 命名（如 `🚀 节点选择`、`🤖 AI 服务`、`🎯 全球直连`） | `chinese-client-proxy-groups` |
-| **功能展示 L1/L2/L3 分级** | 已完成 | 按 L1 高频直出 / L2 更多菜单 / L3 高危隔离重构 6 大视图信息层级，保持专业能力不减、常用路径一键直达 | `2026-12-26-tui-feature-hierarchy-and-quick-actions` |
+| **功能展示 L1/L2/L3 分级** | 已完成 | 按 L1 高频直出 / L2 更多菜单 / L3 高危隔离重构 6 大视图信息层级，保持专业能力不减、常用路径一键直达 | `tui-feature-hierarchy-and-quick-actions` |
+| **表单全鼠标交互与实时部署台** | 已完成 | 统一 `newFormGroup` 鼠标点击装饰器覆盖全仓表单；部署过程提供 6 阶段实时进度条与可滚动日志流 | `tui-form-full-mouse-support`、`init-live-deploy-logs` |
+| **Reality SNI 实测选优与全随机高端口** | 已完成 | 默认 SNI 切换为双端无代理实测通过的 `learn.microsoft.com` 并提供 `proto check-sni`；除 Reality 默认优先 443 外全面真随机高端口化 | `reality-sni-default-and-probe`、`random-init-ports` |
+| **防火墙隔离边界与卸载零残留** | 已完成 | 防火墙运行态优先探测（活跃 UFW/firewalld > nft > iptables）、UDP 跳跃 `iifname != "lo" fib daddr type local` 隔离、`ExecStartPre` 重启自愈、消除 `/cache.db` 与卸载跨后端清理 | `firewall-uninstall-boundaries` |
+| **自建 S3 证书与公信 CA 零钉扎** | 已完成 | 自建 S3（RustFS/MinIO/R2）默认 Path-Style、内网 `--allow-insecure` 显式持久化、`--domain` / `cert set-domain` 域名校验与公信 CA 零指纹钉扎，支持 90 天自动续期零断线 | `cert-s3-compat`、`managed-cert-sni-and-sub-polish` |
+| **双核 DNS 分流架构与去兼容收敛** | 已完成 | 彻底拔除全仓历史兼容层与双轨字段；修复 `sing-box 1.14` 空 `direct` detour 崩溃、海外域名 DNS 零泄漏、`cnip` 精准直连与 Mihomo 零 MMDB DNS 架构，并完成 `sing-box 1.14` 与 `mihomo 1.19` 双核实测验收 | `remove-compat-layers`、`dual-core-dns-routing-architecture` |
 
 ---
 
@@ -44,7 +49,7 @@
 
 保持务实克制，优先围绕真实部署稳定性与用户反馈推进：
 
-1. **正式版 `v0.1.0` 发布**：完成近期交互与文档收敛后，通过 GitHub Actions Release 流水线发布首个正式版本。
+1. **首个正式版 `v0.1.0` 已就绪**：通过 GitHub Actions Release 流水线发布 `linux/amd64` 与 `linux/arm64` 静态二进制、校验和与一键安装脚本。
 2. **多发行版实机回归矩阵**：在 Debian / Ubuntu / RHEL 系 / Alpine（`amd64` 与 `arm64`）实机上持续回归安装、防火墙隔离、服务热重载与证书同步闭环。
 3. **真实链路反馈驱动调优**：基于跨境实测与 `doctor` 反馈持续优化客户端分流预设、弱网参数引导与故障排障文案。
 4. **按需扩展进阶能力**：如确有需求，再以独立 OpenSpec 提案评估 `Snell`、`Tailscale Exit Node`、`Hysteria2 Realm`、`MASQUE` 等进阶协议或特性。
