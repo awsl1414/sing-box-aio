@@ -27,7 +27,7 @@ func Run(ctx context.Context, opts Options) error {
 		opts.StatePath = state.DefaultStatePath
 	}
 	if opts.Service == nil {
-		opts.Service = service.NewDefaultService(opts.StatePath)
+		opts.Service = service.NewWiredService(opts.StatePath)
 	}
 
 	m := NewModel(opts)

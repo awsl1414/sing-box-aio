@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -705,4 +706,56 @@ func GenerateSS2022Key(method string) (string, error) {
 		return "", app.SystemError("core_keygen_failed", fmt.Sprintf("generate ss2022 key: %v", err), err)
 	}
 	return base64.StdEncoding.EncodeToString(b), nil
+}
+
+// DefaultECHServerName 是未显式指定伪装域名时用于生成 ECH 密钥对的默认 plain_server_name。
+const DefaultECHServerName = "cloudflare-ech.com"
+
+// GenerateECHKeypair 调用 `sing-box generate ech-keypair <serverName>` 并解析返回 PEM 格式的 key 与 config。
+// 未传入 serverName（或为空）时默认使用 DefaultECHServerName。
+func (m *Manager) GenerateECHKeypair(ctx context.Context, serverName ...string) (keyPEM, configPEM string, err error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return "", "", err
+		}
+	}
+	plainName := DefaultECHServerName
+	if len(serverName) > 0 && strings.TrimSpace(serverName[0]) != "" {
+		plainName = strings.TrimSpace(serverName[0])
+	}
+	stdout, stderr, runErr := m.runner().Run(ctx, m.binaryPath(), "generate", "ech-keypair", plainName)
+	if runErr != nil {
+		detail := strings.TrimSpace(strings.Join([]string{strings.TrimSpace(string(stderr)), strings.TrimSpace(string(stdout))}, "\n"))
+		if detail == "" {
+			detail = runErr.Error()
+		}
+		return "", "", app.SystemError("core_ech_keygen_failed", fmt.Sprintf("run sing-box generate ech-keypair failed: %s", detail), runErr)
+	}
+	keyPEM, configPEM, err = parseECHKeypairPEM(stdout)
+	if err != nil {
+		return "", "", err
+	}
+	return keyPEM, configPEM, nil
+}
+
+func parseECHKeypairPEM(raw []byte) (keyPEM, configPEM string, err error) {
+	rest := raw
+	for {
+		block, next := pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		encoded := strings.TrimSpace(string(pem.EncodeToMemory(block)))
+		switch strings.ToUpper(strings.TrimSpace(block.Type)) {
+		case "ECH KEYS", "ECH KEY", "PRIVATE KEY":
+			keyPEM = encoded
+		case "ECH CONFIGS", "ECH CONFIG", "TLS ECH CONFIG":
+			configPEM = encoded
+		}
+		rest = next
+	}
+	if keyPEM == "" || configPEM == "" {
+		return "", "", app.ValidationError("core_ech_parse_failed", "unable to parse ECH KEYS and ECH CONFIGS PEM blocks from sing-box output", nil)
+	}
+	return keyPEM, configPEM, nil
 }

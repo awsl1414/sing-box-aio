@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
+	"github.com/awsl1414/sing-box-aio/internal/service"
 	"github.com/awsl1414/sing-box-aio/internal/state"
 )
 
@@ -100,9 +101,10 @@ func newStateExportCommand(opts *Options) *cobra.Command {
 }
 
 func newStateImportCommand(opts *Options) *cobra.Command {
-	return &cobra.Command{
+	var noApply bool
+	cmd := &cobra.Command{
 		Use:   "import <file>",
-		Short: "校验并原子导入 state.json",
+		Short: "校验并原子导入 state.json（默认通过 Service.Apply 渲染生效）",
 		Args:  exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			filePath := args[0]
@@ -115,20 +117,50 @@ func newStateImportCommand(opts *Options) *cobra.Command {
 			}
 			defer func() { _ = f.Close() }()
 
-			st, err := opts.store().Import(f)
-			if err != nil {
-				return err
+			var (
+				st       *state.State
+				applyRes *service.ApplyResult
+			)
+			if noApply {
+				st, err = opts.store().Import(f)
+				if err != nil {
+					return err
+				}
+			} else {
+				raw, readErr := io.ReadAll(f)
+				if readErr != nil {
+					return app.SystemError("import_read_failed", readErr.Error(), readErr)
+				}
+				st, err = state.ParseAndValidate(raw)
+				if err != nil {
+					return err
+				}
+				applyRes, err = opts.service().Apply(cmd.Context(), st)
+				if err != nil {
+					return err
+				}
+			}
+			payload := map[string]any{
+				"path":           opts.StatePath,
+				"schema_version": st.SchemaVersion,
+				"applied":        !noApply,
+			}
+			if applyRes != nil {
+				payload["apply"] = applyRes
 			}
 			if opts.JSON {
-				return app.WriteJSONOK(cmd.OutOrStdout(), map[string]any{
-					"path":           opts.StatePath,
-					"schema_version": st.SchemaVersion,
-				})
+				return app.WriteJSONOK(cmd.OutOrStdout(), payload)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "已导入并校验状态至 %s\n", opts.StatePath)
+			if noApply {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "已导入并校验状态至 %s（未应用运行态配置）\n", opts.StatePath)
+			} else {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "已导入并原子生效状态至 %s\n", opts.StatePath)
+			}
 			return err
 		},
 	}
+	cmd.Flags().BoolVar(&noApply, "no-apply", false, "仅校验并写入 state.json，不触发渲染校验与服务重载")
+	return cmd
 }
 
 func newStateOverrideCommand(opts *Options) *cobra.Command {
@@ -166,9 +198,10 @@ func newStateOverrideShowCommand(opts *Options) *cobra.Command {
 }
 
 func newStateOverrideSetCommand(opts *Options) *cobra.Command {
-	return &cobra.Command{
+	var noApply bool
+	cmd := &cobra.Command{
 		Use:   "set <json-or-file>",
-		Short: "设置 custom_override（支持内联 JSON 对象或文件路径/@file）",
+		Short: "设置 custom_override（支持内联 JSON 对象或文件路径/@file，默认原子生效）",
 		Args:  exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			override, err := loadOverrideObject(args[0])
@@ -181,22 +214,35 @@ func newStateOverrideSetCommand(opts *Options) *cobra.Command {
 				return err
 			}
 			st.CustomOverride = override
-			if err := store.Save(st); err != nil {
-				return err
+			if noApply {
+				if err := store.Save(st); err != nil {
+					return err
+				}
+			} else {
+				if _, err := opts.service().Apply(cmd.Context(), st); err != nil {
+					return err
+				}
 			}
 			if opts.JSON {
 				return app.WriteJSONOK(cmd.OutOrStdout(), override)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "已更新 custom_override（%d 个顶层键）\n", len(override))
+			if noApply {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "已更新 custom_override（%d 个顶层键，未应用运行态配置）\n", len(override))
+			} else {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "已更新并生效 custom_override（%d 个顶层键）\n", len(override))
+			}
 			return err
 		},
 	}
+	cmd.Flags().BoolVar(&noApply, "no-apply", false, "仅写入 state.json，不触发渲染校验与服务重载")
+	return cmd
 }
 
 func newStateOverrideEditCommand(opts *Options) *cobra.Command {
-	return &cobra.Command{
+	var noApply bool
+	cmd := &cobra.Command{
 		Use:   "edit",
-		Short: "在交互式终端中使用 $EDITOR 编辑 custom_override 并校验写回",
+		Short: "在交互式终端中使用 $EDITOR 编辑 custom_override 并校验写回（默认原子生效）",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !opts.IsTTY() {
@@ -261,21 +307,34 @@ func newStateOverrideEditCommand(opts *Options) *cobra.Command {
 				return err
 			}
 			st.CustomOverride = updated
-			if err := store.Save(st); err != nil {
-				return err
+			if noApply {
+				if err := store.Save(st); err != nil {
+					return err
+				}
+			} else {
+				if _, err := opts.service().Apply(cmd.Context(), st); err != nil {
+					return err
+				}
 			}
 			return writeOutput(cmd, opts, updated, func(w io.Writer) error {
-				_, err := fmt.Fprintf(w, "已更新 custom_override（%d 个顶层键）\n", len(updated))
+				if noApply {
+					_, err := fmt.Fprintf(w, "已更新 custom_override（%d 个顶层键，未应用运行态配置）\n", len(updated))
+					return err
+				}
+				_, err := fmt.Fprintf(w, "已更新并生效 custom_override（%d 个顶层键）\n", len(updated))
 				return err
 			})
 		},
 	}
+	cmd.Flags().BoolVar(&noApply, "no-apply", false, "仅写入 state.json，不触发渲染校验与服务重载")
+	return cmd
 }
 
 func newStateOverrideClearCommand(opts *Options) *cobra.Command {
-	return &cobra.Command{
+	var noApply bool
+	cmd := &cobra.Command{
 		Use:   "clear",
-		Short: "清空 custom_override",
+		Short: "清空 custom_override（默认原子生效）",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store := opts.store()
@@ -284,16 +343,28 @@ func newStateOverrideClearCommand(opts *Options) *cobra.Command {
 				return err
 			}
 			st.CustomOverride = map[string]any{}
-			if err := store.Save(st); err != nil {
-				return err
+			if noApply {
+				if err := store.Save(st); err != nil {
+					return err
+				}
+			} else {
+				if _, err := opts.service().Apply(cmd.Context(), st); err != nil {
+					return err
+				}
 			}
 			if opts.JSON {
 				return app.WriteJSONOK(cmd.OutOrStdout(), map[string]any{})
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), "已清空 custom_override")
+			if noApply {
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), "已清空 custom_override（未应用运行态配置）")
+			} else {
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), "已清空并生效 custom_override")
+			}
 			return err
 		},
 	}
+	cmd.Flags().BoolVar(&noApply, "no-apply", false, "仅写入 state.json，不触发渲染校验与服务重载")
+	return cmd
 }
 
 func loadOverrideObject(arg string) (map[string]any, error) {

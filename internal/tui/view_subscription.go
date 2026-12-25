@@ -10,6 +10,7 @@ import (
 	"charm.land/huh/v2"
 
 	"github.com/awsl1414/sing-box-aio/internal/render"
+	"github.com/awsl1414/sing-box-aio/internal/service"
 	"github.com/awsl1414/sing-box-aio/internal/state"
 )
 
@@ -111,20 +112,22 @@ func (m *Model) openSubPortForm() tea.Cmd {
 
 func (m *Model) openSubTLSForm() tea.Cmd {
 	mode := "none"
+	certRef := ""
 	publicURL := ""
 	if m.rawState != nil {
 		if m.rawState.Subscription.Server.TLSMode != "" {
 			mode = m.rawState.Subscription.Server.TLSMode
 		}
+		certRef = m.rawState.Subscription.Server.CertRef
 		publicURL = m.rawState.Subscription.Server.PublicURL
 	}
 	af := newActiveForm(
 		"配置订阅服务 TLS 与公网地址",
-		"支持内置 TLS 或反向代理 (behind_proxy)",
+		"支持内置 TLS、cert_ref 绑定证书或反向代理 (behind_proxy)",
 		m.width,
 		func() tea.Cmd {
 			return m.runAction("正在更新订阅 TLS...", "订阅 TLS 模式已更新为 "+mode, true, func(ctx context.Context) error {
-				_, err := m.svc.SubServerSetTLS(ctx, mode, strings.TrimSpace(publicURL))
+				_, err := m.svc.SubServerSetTLSWithCertRef(ctx, mode, strings.TrimSpace(certRef), strings.TrimSpace(publicURL))
 				return err
 			})
 		},
@@ -135,6 +138,7 @@ func (m *Model) openSubTLSForm() tea.Cmd {
 				huh.NewOption("cert_ref (绑定证书)", "cert_ref"),
 				huh.NewOption("behind_proxy (反向代理)", "behind_proxy"),
 			).Value(&mode),
+			huh.NewInput().Title("证书引用 cert_ref (tls_mode=cert_ref 时必填)").Placeholder("provider 或 managed tag").Value(&certRef),
 			huh.NewInput().Title("对外公网 URL (可选)").Placeholder("https://sub.example.com").Value(&publicURL),
 		),
 	)
@@ -231,7 +235,7 @@ func (m *Model) refreshSubPreview() {
 	}
 
 	opts := render.ClientRenderOptions{
-		PublicBaseURL: m.rawState.Subscription.Server.PublicURL,
+		PublicBaseURL: service.ResolveSubscriptionBaseURL(m.rawState),
 	}
 	var (
 		content string
@@ -287,24 +291,7 @@ func (m *Model) refreshSubPreview() {
 }
 
 func (m Model) subEndpointURL() string {
-	if m.rawState == nil {
-		return ""
-	}
-	srv := m.rawState.Subscription.Server
-	if strings.TrimSpace(srv.Token) == "" {
-		return ""
-	}
-	if pub := strings.TrimSpace(srv.PublicURL); pub != "" {
-		return strings.TrimRight(pub, "/") + "/sub/" + srv.Token
-	}
-	if listen := strings.TrimSpace(srv.Listen); listen != "" {
-		scheme := "http"
-		if srv.TLSMode == "self_signed" || srv.TLSMode == "cert_ref" {
-			scheme = "https"
-		}
-		return fmt.Sprintf("%s://%s/sub/%s", scheme, listen, srv.Token)
-	}
-	return ""
+	return service.ResolveSubscriptionURL(m.rawState)
 }
 
 func (m Model) renderSubscription(w int) string {

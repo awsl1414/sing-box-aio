@@ -179,6 +179,7 @@ type cliTestEnv struct {
 	cfgPath   string
 	certDir   string
 	cacheDir  string
+	coreMgr   *cliFakeCore
 	svcMgr    *cliFakeSvcMgr
 	schedMgr  *cliFakeSchedMgr
 	fw        *cliFakeFirewall
@@ -234,9 +235,10 @@ func newCLITestEnv(t *testing.T, seed bool) *cliTestEnv {
 		}
 	}
 
+	coreMgr := &cliFakeCore{version: core.SemVer{Major: 1, Minor: 14, Patch: 11}}
 	svc := service.NewService(service.Deps{
 		Store:           state.NewStore(statePath),
-		Core:            &cliFakeCore{version: core.SemVer{Major: 1, Minor: 14, Patch: 11}},
+		Core:            coreMgr,
 		Cert:            certMgr,
 		ServiceManager:  svcMgr,
 		ScheduleManager: schedMgr,
@@ -273,6 +275,7 @@ func newCLITestEnv(t *testing.T, seed bool) *cliTestEnv {
 		cfgPath:   cfgPath,
 		certDir:   certDir,
 		cacheDir:  cacheDir,
+		coreMgr:   coreMgr,
 		svcMgr:    svcMgr,
 		schedMgr:  schedMgr,
 		fw:        fw,
@@ -774,5 +777,115 @@ func TestSubServerDaemonLifecycleAndSIGHUP(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("expected graceful shutdown nil error, got %v", err)
+	}
+}
+
+func TestBatch5BCLIRegressions(t *testing.T) {
+	env := newCLITestEnv(t, true)
+
+	// state import 默认经由 Service.Apply 渲染校验生效；--no-apply 跳过校验。
+	exportPath := filepath.Join(t.TempDir(), "state-export.json")
+	code, out, errOut := env.exec("state", "export", "--output", exportPath)
+	mustOK(t, code, out, errOut, "state export")
+
+	prevChecks := len(env.coreMgr.checked)
+	code, out, errOut = env.exec("state", "import", exportPath, "--json")
+	mustOK(t, code, out, errOut, "state import apply")
+	if len(env.coreMgr.checked) <= prevChecks {
+		t.Fatalf("expected state import to trigger Service.Apply core check")
+	}
+
+	prevChecks = len(env.coreMgr.checked)
+	code, out, errOut = env.exec("state", "import", exportPath, "--no-apply", "--json")
+	mustOK(t, code, out, errOut, "state import --no-apply")
+	if len(env.coreMgr.checked) != prevChecks {
+		t.Fatalf("expected --no-apply to skip core check")
+	}
+
+	// state override set / clear 默认经由 Service.Apply 生效。
+	prevChecks = len(env.coreMgr.checked)
+	code, out, errOut = env.exec("state", "override", "set", `{"log":{"level":"debug"}}`, "--json")
+	mustOK(t, code, out, errOut, "state override set apply")
+	if len(env.coreMgr.checked) <= prevChecks {
+		t.Fatalf("expected state override set to trigger Service.Apply")
+	}
+	cfgBytes, err := os.ReadFile(env.cfgPath)
+	if err != nil || !strings.Contains(string(cfgBytes), `"debug"`) {
+		t.Fatalf("expected override applied to config.json, err=%v cfg=%s", err, string(cfgBytes))
+	}
+
+	prevChecks = len(env.coreMgr.checked)
+	code, out, errOut = env.exec("state", "override", "clear", "--json")
+	mustOK(t, code, out, errOut, "state override clear apply")
+	if len(env.coreMgr.checked) <= prevChecks {
+		t.Fatalf("expected state override clear to trigger Service.Apply")
+	}
+
+	// cert provider add 透传 DNS-01 / Origin CA 字段。
+	code, out, errOut = env.exec(
+		"cert", "provider", "add", "dns-acme",
+		"--type", "acme",
+		"--domain", "sub.example.com",
+		"--key-type", "rsa-2048",
+		"--challenge", "dns01",
+		"--email", "admin@example.com",
+		"--data-dir", "/var/lib/sing-box/acme",
+		"--dns-provider", "cloudflare",
+		"--dns-api-token", "cf-dns-tok",
+		"--origin-ca-key", "origin-key-123",
+	)
+	mustOK(t, code, out, errOut, "cert provider add dns01 fields")
+	st, err := state.NewStore(env.statePath).Load()
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	found := false
+	for _, p := range st.Certificates.Providers {
+		if p.Tag == "dns-acme" {
+			found = true
+			if p.Email != "admin@example.com" || p.DataDirectory != "/var/lib/sing-box/acme" ||
+				p.DNSProvider != "cloudflare" || p.DNSAPIToken != "cf-dns-tok" || p.OriginCAKey != "origin-key-123" ||
+				p.KeyType != "rsa-2048" {
+				t.Fatalf("unexpected persisted provider fields: %+v", p)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("dns-acme provider not persisted")
+	}
+
+	// cert reload --tag 不存在返回 ExitNotFound。
+	code, out, _ = env.exec("cert", "reload", "--tag", "nonexistent-cert", "--json")
+	if code != app.ExitNotFound {
+		t.Fatalf("expected ExitNotFound for nonexistent cert reload tag, got %d (%s)", code, out)
+	}
+
+	// core check --json 未传 --config 时回填实际 config_path。
+	code, out, errOut = env.exec("core", "check", "--json")
+	mustOK(t, code, out, errOut, "core check --json")
+	var checkResp struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Valid      bool   `json:"valid"`
+			ConfigPath string `json:"config_path"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &checkResp); err != nil {
+		t.Fatalf("decode core check json: %v", err)
+	}
+	if !checkResp.OK || !checkResp.Data.Valid || checkResp.Data.ConfigPath != env.cfgPath {
+		t.Fatalf("unexpected core check response: %+v (want %s)", checkResp, env.cfgPath)
+	}
+
+	// init --vless-port 设置自定义 VLESS-Reality 端口。
+	initEnv := newCLITestEnv(t, false)
+	code, out, errOut = initEnv.exec("init", "--skip-core-install", "--vless-port", "18443", "--config", initEnv.cfgPath, "--json")
+	mustOK(t, code, out, errOut, "init --vless-port")
+	initSt, err := state.NewStore(initEnv.statePath).Load()
+	if err != nil {
+		t.Fatalf("load init state: %v", err)
+	}
+	if initSt.Protocols.VLESSReality.Port != 18443 {
+		t.Fatalf("expected vless_reality port 18443, got %d", initSt.Protocols.VLESSReality.Port)
 	}
 }

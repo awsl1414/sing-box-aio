@@ -447,3 +447,78 @@ func TestNoLegacyCharmV1Imports(t *testing.T) {
 		}
 	}
 }
+
+func TestBatch5BTUIRegressions(t *testing.T) {
+	statePath, svc, _, _ := newTestFixture(t, true)
+	m := NewModel(Options{StatePath: statePath, Service: svc})
+	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = loadSnapshot(t, m)
+
+	// 1. CertProvider 选项为 rsa-2048，且包含 DNS-01 / Origin CA 字段。
+	m.openCertProviderAddForm()
+	if m.form == nil {
+		t.Fatal("expected cert provider form open")
+	}
+	certFormView := m.form.form.View()
+	if strings.Contains(certFormView, "rsa2048") || !strings.Contains(certFormView, "rsa-2048") {
+		t.Fatalf("expected rsa-2048 option without rsa2048, got:\n%s", certFormView)
+	}
+	m.form = nil
+
+	// 2. 外部出口表单不包含 wireguard 选项。
+	m.openOutboundAddForm()
+	if m.form == nil {
+		t.Fatal("expected outbound form open")
+	}
+	obView := m.form.form.View()
+	if strings.Contains(strings.ToLower(obView), "wireguard") {
+		t.Fatalf("outbound form must not offer wireguard option, got:\n%s", obView)
+	}
+	m.form = nil
+
+	// 3. 订阅 TLS 表单包含 cert_ref。
+	m.openSubTLSForm()
+	if m.form == nil {
+		t.Fatal("expected sub tls form open")
+	}
+	if !strings.Contains(m.form.form.View(), "cert_ref") {
+		t.Fatalf("sub tls form missing cert_ref input, got:\n%s", m.form.form.View())
+	}
+	m.form = nil
+
+	// 4. 协议编辑表单包含凭据字段（以 vless_reality 与 shadowtls_ss2022 为例）。
+	for _, p := range m.protocols {
+		if p.Name == "vless_reality" {
+			m.openProtoEditForm(p)
+			if !strings.Contains(m.form.form.View(), "UUID") {
+				t.Fatalf("vless_reality edit form missing UUID field:\n%s", m.form.form.View())
+			}
+			m.form = nil
+		}
+		if p.Name == "shadowtls_ss2022" {
+			m.openProtoEditForm(p)
+			view := m.form.form.View()
+			if !strings.Contains(view, "ShadowTLS 密码") || !strings.Contains(view, "SS-2022 密码") {
+				t.Fatalf("shadowtls_ss2022 edit form missing password fields:\n%s", view)
+			}
+			m.form = nil
+		}
+	}
+
+	// 5. subEndpointURL 在 public_url 为空且 listen 为通配地址时回退到宿主机公网 IP。
+	m.rawState.Subscription.Server.PublicURL = ""
+	m.rawState.Subscription.Server.Listen = "0.0.0.0:39481"
+	m.rawState.Subscription.Server.TLSMode = "none"
+	m.rawState.Subscription.Server.Token = "abc"
+	m.rawState.Server.IPv4 = "203.0.113.10"
+	m.rawState.Server.PreferOutputIP = "v4"
+	if got := m.subEndpointURL(); got != "http://203.0.113.10:39481/sub/abc" {
+		t.Fatalf("subEndpointURL() = %q, want http://203.0.113.10:39481/sub/abc", got)
+	}
+
+	// 6. NewModel 在未传入 Service 时正常默认装配 NewWiredService。
+	defaultModel := NewModel(Options{StatePath: statePath})
+	if defaultModel.svc == nil {
+		t.Fatal("expected NewModel default svc wired")
+	}
+}

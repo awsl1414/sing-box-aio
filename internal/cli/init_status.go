@@ -17,6 +17,7 @@ func newInitCommand(opts *Options) *cobra.Command {
 		skipCoreInstall bool
 		sni             string
 		hostnameTag     string
+		vlessPort       int
 		subPort         int
 		noSubServer     bool
 		enableKTLS      bool
@@ -36,6 +37,7 @@ func newInitCommand(opts *Options) *cobra.Command {
 				SkipCoreInstall:  skipCoreInstall,
 				SelfSignSNI:      sni,
 				HostnameTag:      hostnameTag,
+				VLESSPort:        vlessPort,
 				SubPort:          subPort,
 				DisableSubServer: noSubServer,
 				ConfigPath:       configPath,
@@ -76,6 +78,7 @@ func newInitCommand(opts *Options) *cobra.Command {
 	f.BoolVar(&skipCoreInstall, "skip-core-install", false, "跳过内核下载安装")
 	f.StringVar(&sni, "sni", "", "内置 ECDSA P-256 自签证书 SNI")
 	f.StringVar(&hostnameTag, "hostname-tag", "", "节点名称主机前缀标签")
+	f.IntVar(&vlessPort, "vless-port", 0, "VLESS-Reality 监听端口（默认 443，被占用时自动回退）")
 	f.IntVar(&subPort, "sub-port", 0, "独立订阅服务监听端口")
 	f.BoolVar(&noSubServer, "no-sub-server", false, "初始化时不启用独立订阅服务")
 	f.BoolVar(&enableKTLS, "enable-ktls", false, "启用内核级 TLS 加速（需 Linux 5.1+）")

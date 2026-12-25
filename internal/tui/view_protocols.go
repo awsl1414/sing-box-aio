@@ -89,6 +89,11 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 	hopMax := ""
 	bbrProfile := ""
 	ssMethod := ""
+	uuid := ""
+	password := ""
+	username := ""
+	stlsPassword := ""
+	ssPassword := ""
 	tlsOn := false
 	quicOn := false
 	echOn := false
@@ -98,22 +103,35 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 		switch p.Name {
 		case "vless_reality":
 			sni = pr.VLESSReality.SNI
+			uuid = pr.VLESSReality.UUID
 		case "hysteria2":
+			password = pr.Hysteria2.Password
 			obfsType = pr.Hysteria2.Obfs.Type
 			obfsPass = pr.Hysteria2.Obfs.Password
 			hopMax = pr.Hysteria2.HopIntervalMax
 			bbrProfile = pr.Hysteria2.BBRProfile
+		case "anytls":
+			password = pr.AnyTLS.Password
+		case "tuic_v5":
+			uuid = pr.TUICv5.UUID
+			password = pr.TUICv5.Password
 		case "vmess_ws":
+			uuid = pr.VMessWS.UUID
 			path = pr.VMessWS.Path
 			tlsOn = pr.VMessWS.TLS
 			cdnHost = pr.VMessWS.CDNHost
 			cdnAddr = pr.VMessWS.CDNAddress
 		case "naive":
+			username = pr.Naive.Username
+			password = pr.Naive.Password
 			quicOn = pr.Naive.QUIC
 		case "shadowtls_ss2022":
 			sni = pr.ShadowTLSSS2022.SNI
+			stlsPassword = pr.ShadowTLSSS2022.STLSPassword
 			ssMethod = pr.ShadowTLSSS2022.SSMethod
+			ssPassword = pr.ShadowTLSSS2022.SSPassword
 		case "vless_httpupgrade_ech":
+			uuid = pr.VLESSHTTPUpgradeECH.UUID
 			path = pr.VLESSHTTPUpgradeECH.Path
 			echOn = pr.VLESSHTTPUpgradeECH.ECHEnabled
 			cdnHost = pr.VLESSHTTPUpgradeECH.CDNHost
@@ -126,16 +144,20 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 	}
 	switch p.Name {
 	case "vless_reality":
-		fields = append(fields, huh.NewInput().Title("伪装 SNI").Value(&sni).Validate(validateNonEmpty("SNI")))
+		fields = append(fields,
+			huh.NewInput().Title("伪装 SNI").Value(&sni).Validate(validateNonEmpty("SNI")),
+			huh.NewInput().Title("UUID").Value(&uuid),
+		)
 	case "hysteria2":
 		fields = append(fields,
+			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&password),
 			huh.NewInput().Title("证书引用 (self_signed / tag)").Value(&certRef),
 			huh.NewSelect[string]().Title("混淆类型").Options(
 				huh.NewOption("无混淆", ""),
 				huh.NewOption("gecko (推荐)", "gecko"),
 				huh.NewOption("salamander", "salamander"),
 			).Value(&obfsType),
-			huh.NewInput().Title("混淆密码").Value(&obfsPass),
+			huh.NewInput().Title("混淆密码").EchoMode(huh.EchoModePassword).Value(&obfsPass),
 			huh.NewInput().Title("跳跃最大间隔 (如 60s)").Value(&hopMax),
 			huh.NewSelect[string]().Title("BBR 配置档").Options(
 				huh.NewOption("standard", "standard"),
@@ -143,10 +165,20 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 				huh.NewOption("conservative", "conservative"),
 			).Value(&bbrProfile),
 		)
-	case "anytls", "tuic_v5":
-		fields = append(fields, huh.NewInput().Title("证书引用 (self_signed / tag)").Value(&certRef))
+	case "anytls":
+		fields = append(fields,
+			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&password),
+			huh.NewInput().Title("证书引用 (self_signed / tag)").Value(&certRef),
+		)
+	case "tuic_v5":
+		fields = append(fields,
+			huh.NewInput().Title("UUID").Value(&uuid),
+			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&password),
+			huh.NewInput().Title("证书引用 (self_signed / tag)").Value(&certRef),
+		)
 	case "vmess_ws":
 		fields = append(fields,
+			huh.NewInput().Title("UUID").Value(&uuid),
 			huh.NewInput().Title("WS 路径").Value(&path),
 			huh.NewConfirm().Title("启用 TLS").Value(&tlsOn),
 			huh.NewInput().Title("证书引用").Value(&certRef),
@@ -155,16 +187,21 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 		)
 	case "naive":
 		fields = append(fields,
+			huh.NewInput().Title("用户名").Value(&username),
+			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&password),
 			huh.NewInput().Title("证书引用").Value(&certRef),
 			huh.NewConfirm().Title("启用 QUIC (H3)").Value(&quicOn),
 		)
 	case "shadowtls_ss2022":
 		fields = append(fields,
 			huh.NewInput().Title("伪装 SNI").Value(&sni),
+			huh.NewInput().Title("ShadowTLS 密码").EchoMode(huh.EchoModePassword).Value(&stlsPassword),
 			huh.NewInput().Title("SS-2022 加密方法").Value(&ssMethod),
+			huh.NewInput().Title("SS-2022 密码").EchoMode(huh.EchoModePassword).Value(&ssPassword),
 		)
 	case "vless_httpupgrade_ech":
 		fields = append(fields,
+			huh.NewInput().Title("UUID").Value(&uuid),
 			huh.NewInput().Title("HTTPUpgrade 路径").Value(&path),
 			huh.NewInput().Title("证书引用").Value(&certRef),
 			huh.NewConfirm().Title("启用 ECH").Value(&echOn),
@@ -179,31 +216,46 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 		m.width,
 		func() tea.Cmd {
 			port, _ := strconv.Atoi(strings.TrimSpace(portStr))
-			opts := service.ProtoSetOptions{Port: &port}
+			opts := service.ProtoSetExtendedOptions{
+				ProtoSetOptions: service.ProtoSetOptions{Port: &port},
+			}
 			switch p.Name {
 			case "vless_reality":
 				opts.SNI = &sni
+				opts.UUID = &uuid
 			case "hysteria2":
+				opts.Password = &password
 				opts.CertRef = &certRef
 				opts.ObfsType = &obfsType
 				opts.ObfsPassword = &obfsPass
 				opts.HopIntervalMax = &hopMax
 				opts.BBRProfile = &bbrProfile
-			case "anytls", "tuic_v5":
+			case "anytls":
+				opts.Password = &password
+				opts.CertRef = &certRef
+			case "tuic_v5":
+				opts.UUID = &uuid
+				opts.Password = &password
 				opts.CertRef = &certRef
 			case "vmess_ws":
+				opts.UUID = &uuid
 				opts.Path = &path
 				opts.TLS = &tlsOn
 				opts.CertRef = &certRef
 				opts.CDNHost = &cdnHost
 				opts.CDNAddress = &cdnAddr
 			case "naive":
+				opts.Username = &username
+				opts.Password = &password
 				opts.CertRef = &certRef
 				opts.QUIC = &quicOn
 			case "shadowtls_ss2022":
 				opts.SNI = &sni
+				opts.STLSPassword = &stlsPassword
 				opts.SSMethod = &ssMethod
+				opts.SSPassword = &ssPassword
 			case "vless_httpupgrade_ech":
+				opts.UUID = &uuid
 				opts.Path = &path
 				opts.CertRef = &certRef
 				opts.ECHEnabled = &echOn
@@ -211,7 +263,7 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 				opts.CDNAddress = &cdnAddr
 			}
 			return m.runAction("正在更新 "+p.Name+"...", "已更新 "+p.DisplayName+" 参数", true, func(ctx context.Context) error {
-				_, err := m.svc.ProtoSet(ctx, p.Name, opts)
+				_, err := m.svc.ProtoSetExtended(ctx, p.Name, opts)
 				return err
 			})
 		},

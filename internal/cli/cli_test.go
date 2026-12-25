@@ -235,7 +235,7 @@ func TestStateShowExportImport(t *testing.T) {
 	{
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), testOptions(dstPath, false),
-			[]string{"state", "import", exportFull, "--json"}, &out, &errBuf)
+			[]string{"state", "import", exportFull, "--no-apply", "--json"}, &out, &errBuf)
 		if code != app.ExitOK {
 			t.Fatalf("state import exit code = %d, stderr=%s", code, errBuf.String())
 		}
@@ -294,7 +294,7 @@ func TestStateOverride(t *testing.T) {
 	{
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), testOptions(statePath, false),
-			[]string{"state", "override", "set", `{"log":{"level":"debug"}}`, "--json"}, &out, &errBuf)
+			[]string{"state", "override", "set", `{"log":{"level":"debug"}}`, "--no-apply", "--json"}, &out, &errBuf)
 		if code != app.ExitOK {
 			t.Fatalf("override set inline exit code = %d, stderr=%s", code, errBuf.String())
 		}
@@ -321,7 +321,7 @@ func TestStateOverride(t *testing.T) {
 	{
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), testOptions(statePath, false),
-			[]string{"state", "override", "set", "@" + overrideFile}, &out, &errBuf)
+			[]string{"state", "override", "set", "@" + overrideFile, "--no-apply"}, &out, &errBuf)
 		if code != app.ExitOK {
 			t.Fatalf("override set @file exit code = %d, stderr=%s", code, errBuf.String())
 		}
@@ -348,7 +348,7 @@ func TestStateOverride(t *testing.T) {
 	{
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), testOptions(statePath, false),
-			[]string{"state", "override", "clear", "--json"}, &out, &errBuf)
+			[]string{"state", "override", "clear", "--no-apply", "--json"}, &out, &errBuf)
 		if code != app.ExitOK {
 			t.Fatalf("override clear exit code = %d, stderr=%s", code, errBuf.String())
 		}
