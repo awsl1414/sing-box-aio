@@ -29,6 +29,13 @@ type GitLabFile struct {
 	Content string
 }
 
+// GitLabFileLink 描述订阅文件对应的标准 GitLab REST API v4 Raw 直链。
+type GitLabFileLink struct {
+	Path       string `json:"path"`
+	RawURL     string `json:"raw_url"`
+	AuthRawURL string `json:"auth_raw_url,omitempty"`
+}
+
 // GitLabPushResult 描述一次 GitLab 批量提交的结果摘要。
 type GitLabPushResult struct {
 	CommitID     string
@@ -38,6 +45,7 @@ type GitLabPushResult struct {
 	Updated      []string
 	SkippedFiles []string
 	Skipped      bool
+	FileLinks    []GitLabFileLink `json:"file_links,omitempty"`
 }
 
 // GitLabOption 用于自定义 GitLabClient 行为。
@@ -134,6 +142,58 @@ type gitLabAPIError struct {
 	ErrorDescription string          `json:"error_description"`
 }
 
+// BuildGitLabRawURL 为指定仓库文件构造标准 GitLab REST API v4 Raw 直链。
+// 默认 withToken=false 时绝不读取或嵌入 token；仅在显式传入 true 时附加 private_token 查询参数。
+func BuildGitLabRawURL(cfg state.GitLabConfig, filePath string, withToken bool) (string, error) {
+	baseURL := strings.TrimSpace(cfg.BaseURL)
+	if baseURL == "" {
+		baseURL = DefaultGitLabBaseURL
+	}
+	normalizedBaseURL, err := validateHTTPBaseURL(baseURL, "gitlab.base_url")
+	if err != nil {
+		return "", err
+	}
+
+	projectID := strings.TrimSpace(cfg.ProjectID)
+	if projectID == "" {
+		return "", app.ValidationError("gitlab_invalid_config", "gitlab.project_id 不能为空", nil)
+	}
+
+	branch := strings.TrimSpace(cfg.Branch)
+	if branch == "" {
+		branch = defaultGitLabBranch
+	}
+
+	cleanPath, err := validateGitLabFilePath(filePath)
+	if err != nil {
+		return "", err
+	}
+
+	rawURL := buildGitLabRawURL(normalizedBaseURL, projectID, branch, cleanPath)
+	if !withToken {
+		return rawURL, nil
+	}
+
+	token := strings.TrimSpace(cfg.Token)
+	if token == "" {
+		return "", app.ValidationError("gitlab_invalid_config", "gitlab.token 不能为空", nil)
+	}
+	if containsWhitespaceOrControl(token) {
+		return "", app.ValidationError("gitlab_invalid_config", "gitlab.token 包含非法空白或控制字符", nil)
+	}
+	return rawURL + "&private_token=" + url.QueryEscape(token), nil
+}
+
+func buildGitLabRawURL(baseURL, projectID, branch, cleanPath string) string {
+	return fmt.Sprintf(
+		"%s/api/v4/projects/%s/repository/files/%s/raw?ref=%s",
+		baseURL,
+		url.PathEscape(projectID),
+		url.PathEscape(cleanPath),
+		url.QueryEscape(branch),
+	)
+}
+
 // PushFiles 先逐文件探测仓库现状以区分 create/update 并跳过未变更文件，
 // 随后通过 GitLab Commits API 原子批量提交所有变更。
 func (c *GitLabClient) PushFiles(ctx context.Context, files []GitLabFile, commitMessage string) (*GitLabPushResult, error) {
@@ -197,6 +257,14 @@ func (c *GitLabClient) PushFiles(ctx context.Context, files []GitLabFile, commit
 		} else {
 			result.Updated = append(result.Updated, f.Path)
 		}
+	}
+
+	result.FileLinks = make([]GitLabFileLink, 0, len(normalizedFiles))
+	for _, f := range normalizedFiles {
+		result.FileLinks = append(result.FileLinks, GitLabFileLink{
+			Path:   f.Path,
+			RawURL: buildGitLabRawURL(c.baseURL, c.projectID, c.branch, f.Path),
+		})
 	}
 
 	if len(actions) == 0 {
