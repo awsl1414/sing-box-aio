@@ -12,26 +12,106 @@ import (
 	"charm.land/huh/v2"
 )
 
-type activeForm struct {
+const triggerBurstWindow = 200 * time.Millisecond
+
+type formKind int
+
+const (
+	formKindStandard formKind = iota
+	formKindActionMenu
+	formKindConfirm
+)
+
+// actionItem 描述动作菜单中的一项中文操作。
+type actionItem struct {
+	Label string
+	Desc  string
+	Value string
+}
+
+type activeFormOptions struct {
 	title    string
 	hint     string
-	form     *huh.Form
+	helpID   string
+	kind     formKind
+	width    int
+	isDark   bool
 	onSubmit func() tea.Cmd
 }
 
+type activeForm struct {
+	title    string
+	hint     string
+	helpID   string
+	kind     formKind
+	form     *huh.Form
+	onSubmit func() tea.Cmd
+
+	// 共享极性指针供 huh.ThemeFunc 动态读取，规避 Confirm.WithTheme 仅首次生效限制。
+	themeDark *bool
+
+	triggerKey    string
+	openedAt      time.Time
+	sawNonTrigger bool
+	burstDropped  bool
+}
+
 func newActiveForm(title, hint string, width int, onSubmit func() tea.Cmd, groups ...*huh.Group) *activeForm {
-	fw := min(max(width-12, 48), 90)
-	f := huh.NewForm(groups...).
-		WithWidth(fw).
-		WithShowHelp(true).
-		WithShowErrors(true).
-		WithTheme(huh.ThemeFunc(huh.ThemeCharm))
-	return &activeForm{
+	return newActiveFormWithOptions(activeFormOptions{
 		title:    title,
 		hint:     hint,
-		form:     f,
+		helpID:   helpFormDefault,
+		kind:     formKindStandard,
+		width:    width,
+		isDark:   detectDefaultDarkBg(),
 		onSubmit: onSubmit,
+	}, groups...)
+}
+
+func newActiveFormWithOptions(opts activeFormOptions, groups ...*huh.Group) *activeForm {
+	fw := min(max(opts.width-12, 48), 90)
+	themeDark := new(bool)
+	*themeDark = opts.isDark
+
+	f := huh.NewForm(groups...).
+		WithWidth(fw).
+		WithShowHelp(false).
+		WithShowErrors(true).
+		WithTheme(huh.ThemeFunc(func(bool) *huh.Styles {
+			return newHuhTheme(*themeDark)
+		}))
+
+	helpID := opts.helpID
+	if helpID == "" {
+		switch opts.kind {
+		case formKindActionMenu:
+			helpID = helpActionMenu
+		case formKindConfirm:
+			helpID = helpConfirmDialog
+		default:
+			helpID = helpFormDefault
+		}
 	}
+
+	return &activeForm{
+		title:     opts.title,
+		hint:      opts.hint,
+		helpID:    helpID,
+		kind:      opts.kind,
+		form:      f,
+		onSubmit:  opts.onSubmit,
+		themeDark: themeDark,
+	}
+}
+
+func (a *activeForm) setDarkBg(isDark bool) {
+	if a == nil {
+		return
+	}
+	if a.themeDark == nil {
+		a.themeDark = new(bool)
+	}
+	*a.themeDark = isDark
 }
 
 func (a *activeForm) init() tea.Cmd {
@@ -42,21 +122,138 @@ func (a *activeForm) init() tea.Cmd {
 }
 
 func (m *Model) openForm(af *activeForm) tea.Cmd {
+	return m.openFormFromKey(af, m.lastKey)
+}
+
+func (m *Model) openFormWithHelp(af *activeForm, helpID string) tea.Cmd {
+	if af != nil && helpID != "" {
+		af.helpID = helpID
+	}
+	return m.openForm(af)
+}
+
+func (m *Model) openFormFromKey(af *activeForm, triggerKey string) tea.Cmd {
 	if af == nil {
 		return nil
 	}
+	af.setDarkBg(m.hasDarkBg)
+	af.triggerKey = triggerKey
+	af.openedAt = time.Now()
+	af.sawNonTrigger = false
+	af.burstDropped = false
 	m.form = af
 	return af.init()
 }
 
+// openActionMenu 打开统一中文动作菜单（基于 huh.Select，Esc 取消）。
+func (m *Model) openActionMenu(title, desc, helpID string, items []actionItem, onSelect func(string) tea.Cmd) tea.Cmd {
+	if len(items) == 0 {
+		m.setNotice(noticeWarn, "当前没有可执行的操作")
+		return nil
+	}
+	options := make([]huh.Option[string], 0, len(items))
+	for _, it := range items {
+		label := it.Label
+		if strings.TrimSpace(it.Desc) != "" {
+			label = fmt.Sprintf("%s  —  %s", it.Label, it.Desc)
+		}
+		options = append(options, huh.NewOption(label, it.Value))
+	}
+	selected := items[0].Value
+	field := huh.NewSelect[string]().
+		Title(title).
+		Options(options...).
+		Value(&selected)
+	if strings.TrimSpace(desc) != "" {
+		field.Description(desc)
+	}
+	if helpID == "" {
+		helpID = helpActionMenu
+	}
+	af := newActiveFormWithOptions(activeFormOptions{
+		title:  title,
+		hint:   "使用 ↑/↓ 选择操作，Enter 执行，Esc 取消。",
+		helpID: helpID,
+		kind:   formKindActionMenu,
+		width:  m.width,
+		isDark: m.hasDarkBg,
+		onSubmit: func() tea.Cmd {
+			if onSelect == nil {
+				return nil
+			}
+			return onSelect(selected)
+		},
+	}, huh.NewGroup(field))
+	return m.openForm(af)
+}
+
+// openConfirmDialog 打开统一中文安全确认框，危险操作请传 defaultYes=false。
+func (m *Model) openConfirmDialog(title, desc, affirmativeLabel, negativeLabel, helpID string, defaultYes bool, onConfirm func() tea.Cmd) tea.Cmd {
+	if strings.TrimSpace(affirmativeLabel) == "" {
+		affirmativeLabel = "确认"
+	}
+	if strings.TrimSpace(negativeLabel) == "" {
+		negativeLabel = "取消"
+	}
+	if helpID == "" {
+		helpID = helpConfirmDialog
+	}
+	confirmed := defaultYes
+	field := huh.NewConfirm().
+		Title(title).
+		Affirmative(affirmativeLabel).
+		Negative(negativeLabel).
+		Value(&confirmed)
+	if strings.TrimSpace(desc) != "" {
+		field.Description(desc)
+	}
+	af := newActiveFormWithOptions(activeFormOptions{
+		title:  title,
+		helpID: helpID,
+		kind:   formKindConfirm,
+		width:  m.width,
+		isDark: m.hasDarkBg,
+		onSubmit: func() tea.Cmd {
+			if !confirmed || onConfirm == nil {
+				return nil
+			}
+			return onConfirm()
+		},
+	}, huh.NewGroup(field))
+	return m.openForm(af)
+}
+
+func (m *Model) shouldDropTriggerBleed(kp tea.KeyPressMsg) bool {
+	af := m.form
+	if af == nil || af.triggerKey == "" {
+		return false
+	}
+	keyStr := kp.String()
+	// 1. 直接丢弃与触发键相同的自动连发事件（Kitty/macOS/Windows 终端）。
+	if kp.Key().IsRepeat && keyStr == af.triggerKey {
+		return true
+	}
+	// 2. 在无 IsRepeat 的 SSH 终端下，200ms 首帧窗口内仅丢弃一次同触发键可打印文本突刺。
+	if !af.sawNonTrigger {
+		if time.Since(af.openedAt) < triggerBurstWindow && keyStr == af.triggerKey && len(kp.Key().Text) > 0 && !af.burstDropped {
+			af.burstDropped = true
+			return true
+		}
+		af.sawNonTrigger = true
+	}
+	return false
+}
+
 func (m *Model) updateForm(msg tea.Msg) tea.Cmd {
-	if m.form == nil {
+	if m.form == nil || m.form.form == nil {
 		return nil
 	}
 	if kp, ok := msg.(tea.KeyPressMsg); ok {
 		if kp.String() == "esc" {
 			m.form = nil
-			m.setNotice(noticeNone, "")
+			return nil
+		}
+		if m.shouldDropTriggerBleed(kp) {
 			return nil
 		}
 	}
@@ -78,6 +275,47 @@ func (m *Model) updateForm(msg tea.Msg) tea.Cmd {
 	default:
 		return cmd
 	}
+}
+
+func (m Model) formFooterHint() string {
+	if m.form == nil {
+		return ""
+	}
+	switch m.form.kind {
+	case formKindActionMenu:
+		return m.theme.hint("↑/↓", "选择") + " · " +
+			m.theme.hint("Enter", "执行") + " · " +
+			m.theme.hint("F1", "帮助") + " · " +
+			m.theme.hint("Esc", "取消")
+	case formKindConfirm:
+		return m.theme.hint("←/→", "切换") + " · " +
+			m.theme.hint("Enter", "确认") + " · " +
+			m.theme.hint("y/n", "快选") + " · " +
+			m.theme.hint("F1", "帮助") + " · " +
+			m.theme.hint("Esc", "取消")
+	}
+
+	if m.form.form != nil {
+		switch m.form.form.GetFocusedField().(type) {
+		case *huh.Confirm:
+			return m.theme.hint("←/→", "切换选项") + " · " +
+				m.theme.hint("y/n", "快选") + " · " +
+				m.theme.hint("Enter", "下一项/提交") + " · " +
+				m.theme.hint("Shift+Tab", "上一项") + " · " +
+				m.theme.hint("F1", "帮助") + " · " +
+				m.theme.hint("Esc", "取消")
+		case *huh.Input, *huh.Text:
+			return m.theme.hint("Tab/Enter", "下一项/提交") + " · " +
+				m.theme.hint("Shift+Tab", "上一项") + " · " +
+				m.theme.hint("F1", "帮助") + " · " +
+				m.theme.hint("Esc", "取消")
+		}
+	}
+	return m.theme.hint("↑/↓", "选择") + " · " +
+		m.theme.hint("Enter", "下一项/提交") + " · " +
+		m.theme.hint("Shift+Tab", "上一项") + " · " +
+		m.theme.hint("F1", "帮助") + " · " +
+		m.theme.hint("Esc", "取消")
 }
 
 func validateNonEmpty(label string) func(string) error {

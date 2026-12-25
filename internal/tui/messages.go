@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"time"
+
 	"github.com/awsl1414/sing-box-aio/internal/cert"
 	"github.com/awsl1414/sing-box-aio/internal/service"
 	"github.com/awsl1414/sing-box-aio/internal/state"
@@ -43,6 +45,18 @@ type actionDoneMsg struct {
 	kind    noticeKind
 	refresh bool
 	err     error
+}
+
+// initSuccessMsg 承载初始化完成结果，供 Wave 2 渲染「部署成功 · 立即连接」卡片。
+type initSuccessMsg struct {
+	Result *service.InitResult
+	SubURL string
+	QRCode string
+	Err    error
+}
+
+type busyTickMsg struct {
+	startedAt time.Time
 }
 
 type logsLoadedMsg struct {
