@@ -8,7 +8,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
-	"charm.land/lipgloss/v2"
 
 	"github.com/awsl1414/sing-box-aio/internal/routing"
 	"github.com/awsl1414/sing-box-aio/internal/service"
@@ -1016,24 +1015,8 @@ func (m *Model) moveSelectedRouteItem(delta int) tea.Cmd {
 }
 
 func (m Model) renderRouting(w int) string {
-	tabs := make([]string, 0, routeSubCount)
-	for i := range routeSubCount {
-		var pill string
-		if i == m.routeSub {
-			pill = m.theme.subActive.Render(routeSubLabels[i])
-		} else {
-			pill = m.theme.subIdle.Render(routeSubLabels[i])
-		}
-		tabs = append(tabs, m.zones.mark(fmt.Sprintf("route:sub:%d", i), pill))
-	}
-	menuBtn := m.zones.mark("route:menu", m.theme.uiButton("[ 快捷操作 (a) ]", false))
-	tabsLine := strings.Join(tabs, " ")
-	var subBar string
-	if lipgloss.Width(tabsLine)+2+lipgloss.Width(menuBtn) <= w {
-		subBar = tabsLine + "  " + menuBtn
-	} else {
-		subBar = truncateVisual(tabsLine, w) + "\n" + menuBtn
-	}
+	menuBtn := m.zones.mark("route:menu", m.theme.btnPrimary("快捷操作 a"))
+	subBar := renderSubTabRow(m.theme, routeSubLabels[:], int(m.routeSub), "route:sub:", m.zones, menuBtn, w)
 
 	var body string
 	switch m.routeSub {
@@ -1050,7 +1033,7 @@ func (m Model) renderRouting(w int) string {
 	case routeSubTunnelWARP:
 		body = m.renderRouteTunnelWARP(w)
 	}
-	return subBar + "\n" + body
+	return renderPageFrame(subBar, body)
 }
 
 func (m Model) renderRouteProfile(w int) string {
@@ -1064,9 +1047,14 @@ func (m Model) renderRouteProfile(w int) string {
 		nat64On = m.rawState.Server.NAT64Enabled
 		nat64DNS = orDash(m.rawState.Server.NAT64DNS)
 		if m.rawState.Server.OutputIPMode != "" {
-			outputMode = m.rawState.Server.OutputIPMode
+			outputMode = displayIPMode(m.rawState.Server.OutputIPMode)
 		} else {
-			outputMode = orDash(m.rawState.Server.PreferOutputIP) + "（跟随默认）"
+			pref := displayIPStrategy(m.rawState.Server.PreferOutputIP)
+			if pref == "-" {
+				outputMode = "跟随全局"
+			} else {
+				outputMode = pref + "（跟随默认）"
+			}
 		}
 		if m.rawState.Server.ClientIPv6 != nil {
 			clientIPv6 = *m.rawState.Server.ClientIPv6
@@ -1076,72 +1064,97 @@ func (m Model) renderRouteProfile(w int) string {
 	if nat64On {
 		nat64Line += " (" + nat64DNS + ")"
 	}
-	lines := []string{
-		m.theme.kv("当前预设", m.theme.accent.Render(preset)),
+	leftLines := []string{
+		m.theme.kv("当前预设", m.theme.accent.Render(displayRoutePreset(preset))),
 		m.theme.kv("去广告", boolText(m.theme, blockAds, "已启用", "已禁用")),
-		m.theme.kv("兜底策略", finalPolicyLabel(finalPolicy)),
+		m.theme.kv("兜底策略", displayRoutePolicy(finalPolicy)),
 		m.theme.kv("节点 IP 输出方式", outputMode),
 		m.theme.kv("客户端启用 IPv6", boolText(m.theme, clientIPv6, "已启用", "已禁用")),
-		m.theme.kv("服务端 IP 偏好", ipStrat),
+		m.theme.kv("服务端 IP 偏好", displayIPStrategy(ipStrat)),
 		m.theme.kv("纯 IPv6 兼容模式", nat64Line),
 		"",
-		m.theme.tableHead.Render("可用预设档位:"),
+		m.theme.muted.Render("提示：按 Enter 或点击右上「快捷操作 a」调整各项策略，也可直接点击右侧档位切换"),
 	}
-	for _, p := range m.presets {
-		marker := "  "
-		if p.Name == preset {
-			marker = "● "
-		}
-		lines = append(lines, marker+padVisualRight(p.Name, 12)+" "+p.Description+fmt.Sprintf("（%d 组）", len(p.Groups)))
-	}
-	lines = append(lines, "", m.theme.muted.Render("按 Enter 或 a 打开分流预设与网络策略操作菜单"))
-	return m.theme.renderCard("客户端分流档案与网络策略", strings.Join(lines, "\n"), w, true)
-}
 
-func finalPolicyLabel(v string) string {
-	switch v {
-	case "direct":
-		return "直连 (direct)"
-	case "proxy":
-		return "代理 (proxy)"
-	default:
-		return orDash(v)
+	rightW := w
+	if w >= wideBreakpoint {
+		_, rightW = splitWidths(w, routeProfRatio, 0, 0)
 	}
+	rightCardW := max(rightW-cardHorizChrome, 24)
+	rightInnerW := max(rightCardW-cardHorizChrome, 20)
+	var rightLines []string
+	if len(m.presets) == 0 {
+		rightLines = append(rightLines, m.theme.muted.Render("暂无可用预设信息"))
+	} else {
+		for idx, p := range m.presets {
+			active := p.Name == preset
+			badge := m.theme.statusBadge("stop", "点击切换")
+			if active {
+				badge = m.theme.statusBadge("run", "当前生效")
+			}
+			cardInner := m.theme.rowActive.Render(displayRoutePreset(p.Name)) + "  " + badge + "\n" +
+				m.theme.muted.Render(truncateVisual(p.Description, rightInnerW)) + "\n" +
+				m.theme.kv("包含分流组", fmt.Sprintf("%d 组", len(p.Groups)))
+			box := m.theme.renderCard("", cardInner, rightCardW, active)
+			rightLines = append(rightLines, m.zones.mark("route:preset:"+p.Name, box))
+			if idx < len(m.presets)-1 {
+				rightLines = append(rightLines, "")
+			}
+		}
+	}
+
+	return renderSplitPanes(m.theme, w, 0, routeProfRatio,
+		paneSpec{title: "当前生效分流与网络策略", body: strings.Join(leftLines, "\n"), active: true},
+		paneSpec{title: "可用预设档位对比", body: strings.Join(rightLines, "\n")},
+	)
 }
 
 func (m Model) renderRouteRulesets(w int) string {
 	if m.rulesets == nil {
 		return m.theme.renderCard("规则集中心", m.theme.muted.Render("暂无规则集信息，请按 r 刷新。"), w, true)
 	}
+	leftW, rightW := w, w
+	if w >= wideBreakpoint {
+		leftW, rightW = splitWidths(w, routeRSListRatio, 0, 0)
+	}
+	leftInnerW := viewportContentWidth(leftW)
+	rightInnerW := viewportContentWidth(rightW)
+	showFallback := leftInnerW >= 72
+
 	cfg := m.rulesets.Config
-	meta := strings.Join([]string{
+	metaLines := []string{
 		m.theme.kv("规则集源", orDash(cfg.Provider)),
 		m.theme.kv("下载镜像", orDash(cfg.Mirror)),
-		m.theme.kv("缓存目录", orDash(cfg.CacheDir)),
+		m.theme.kv("缓存目录", truncateVisual(orDash(cfg.CacheDir), max(rightInnerW-12, 20))),
 		m.theme.kv("自动刷新", fmt.Sprintf("%s（%s）", boolText(m.theme, cfg.Schedule.Enabled, "已启用", "已禁用"), orDash(cfg.Schedule.Interval))),
-	}, "\n")
+	}
 
-	lines := []string{m.theme.tableHead.Render("  " +
-		padVisualRight("规则集名", 18) + " " +
-		padVisualRight("类型", 8) + " " +
-		padVisualRight("来源", 12) + " " +
-		padVisualRight("SRS 缓存", 9) + " " +
-		padVisualRight("MRS 缓存", 9) + " " +
-		"回退源")}
+	head := "  " +
+		padVisualRight("规则集名", 16) + " " +
+		padVisualRight("类型", 7) + " " +
+		padVisualRight("来源", 11) + " " +
+		padVisualRight("SRS", 7) + " " +
+		padVisualRight("MRS", 7)
+	if showFallback {
+		head += " 回退源"
+	}
+	lines := []string{m.theme.tableHead.Render(head)}
 	for i, it := range m.rulesets.Items {
 		prefix := "  "
 		if i == m.routeCursor {
 			prefix = "▸ "
 		}
-		srs := boolBadge(m.theme, it.SRSCached, "已缓存", "未缓存")
-		mrs := boolBadge(m.theme, it.MRSCached, "已缓存", "未缓存")
+		srs := boolBadge(m.theme, it.SRSCached, "就绪", "缺失")
+		mrs := boolBadge(m.theme, it.MRSCached, "就绪", "缺失")
 		row := prefix +
-			padVisualRight(truncateVisual(it.Name, 18), 18) + " " +
-			padVisualRight(orDash(it.Kind), 8) + " " +
-			padVisualRight(orDash(it.Provider), 12) + " " +
-			padVisualRight(srs, 9) + " " +
-			padVisualRight(mrs, 9) + " " +
-			orDash(it.FallbackProvider)
+			padVisualRight(truncateVisual(it.Name, 16), 16) + " " +
+			padVisualRight(orDash(it.Kind), 7) + " " +
+			padVisualRight(orDash(it.Provider), 11) + " " +
+			padVisualRight(srs, 7) + " " +
+			padVisualRight(mrs, 7)
+		if showFallback {
+			row += " " + orDash(it.FallbackProvider)
+		}
 		var styled string
 		if i == m.routeCursor {
 			styled = m.theme.rowActive.Render(row)
@@ -1150,29 +1163,44 @@ func (m Model) renderRouteRulesets(w int) string {
 		}
 		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
-	return m.theme.renderCard("规则集设置（单击切子页/选行 · 双击/a 同步或切换镜像源）", meta, w, false) + "\n" +
-		m.theme.renderCard("规则集本地缓存状态", strings.Join(lines, "\n"), w, true)
+	if len(m.rulesets.Items) > 0 {
+		sel := m.rulesets.Items[safeIndex(m.routeCursor, len(m.rulesets.Items))]
+		metaLines = append(metaLines,
+			"",
+			m.theme.renderDivider(max(rightInnerW, 18)),
+			m.theme.tableHead.Render("当前选中规则集 · "+sel.Name),
+			m.theme.kv("类型 / 来源", fmt.Sprintf("%s / %s", orDash(sel.Kind), orDash(sel.Provider))),
+			m.theme.kv("回退源", orDash(sel.FallbackProvider)),
+			m.theme.kv("SRS / MRS 缓存", fmt.Sprintf("%s / %s", boolLabel(sel.SRSCached), boolLabel(sel.MRSCached))),
+		)
+	}
+	metaLines = append(metaLines, "", m.theme.muted.Render("提示：按 Enter/a 同步缓存、切换镜像源或配置自动刷新周期"))
+
+	return renderSplitPanes(m.theme, w, 0, routeRSListRatio,
+		paneSpec{title: "规则集本地缓存状态", body: strings.Join(lines, "\n"), active: true},
+		paneSpec{title: "规则集源与同步调度配置", body: strings.Join(metaLines, "\n")},
+	)
 }
 
 func (m Model) renderRouteServerRules(w int) string {
 	if len(m.serverRules) == 0 {
-		return m.theme.renderCard("服务端出站分流规则", m.theme.muted.Render("暂无服务端规则 — 按 Enter 或 a 新增规则。"), w, true)
+		return m.theme.renderCard("服务端出站分流规则", m.theme.muted.Render("暂无服务端规则 — 按 Enter 或点击右上「快捷操作 a」新增规则。"), w, true)
 	}
 	lines := []string{m.theme.tableHead.Render("  " +
 		padVisualRight("ID", 14) + " " +
-		padVisualRight("名称", 16) + " " +
-		padVisualRight("出口", 12) + " " +
-		"匹配条件")}
+		padVisualRight("名称", 14) + " " +
+		padVisualRight("出口", 10) + " " +
+		"条件摘要")}
 	for i, r := range m.serverRules {
 		prefix := "  "
 		if i == m.routeCursor {
 			prefix = "▸ "
 		}
-		cond := fmt.Sprintf("规则集=%v 域名=%v IP=%v", r.RuleSets, r.Domains, r.IPCIDRs)
+		cond := fmt.Sprintf("规则集%d/域名%d/IP%d", len(r.RuleSets), len(r.Domains), len(r.IPCIDRs))
 		row := prefix +
 			padVisualRight(truncateVisual(r.ID, 14), 14) + " " +
-			padVisualRight(truncateVisual(orDash(r.Name), 16), 16) + " " +
-			padVisualRight(truncateVisual(r.Outbound, 12), 12) + " " +
+			padVisualRight(truncateVisual(orDash(r.Name), 14), 14) + " " +
+			padVisualRight(truncateVisual(r.Outbound, 10), 10) + " " +
 			cond
 		var styled string
 		if i == m.routeCursor {
@@ -1182,28 +1210,44 @@ func (m Model) renderRouteServerRules(w int) string {
 		}
 		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
-	return m.theme.renderCard("服务端出站分流规则（双击/a 新增与排序 · Del 安全删除）", strings.Join(lines, "\n"), w, true)
+	idx := safeIndex(m.routeCursor, len(m.serverRules))
+	sel := m.serverRules[idx]
+	detail := []string{
+		m.theme.kv("优先级序号", fmt.Sprintf("#%d / 共 %d 条", idx+1, len(m.serverRules))),
+		m.theme.kv("规则 ID / 名称", fmt.Sprintf("%s / %s", sel.ID, orDash(sel.Name))),
+		m.theme.kv("状态", boolBadge(m.theme, sel.Enabled, "已启用", "已禁用")),
+		m.theme.kv("目标出口", sel.Outbound),
+		m.theme.kv("规则集", orDash(strings.Join(sel.RuleSets, ", "))),
+		m.theme.kv("域名匹配", orDash(strings.Join(sel.Domains, ", "))),
+		m.theme.kv("IP 网段", orDash(strings.Join(sel.IPCIDRs, ", "))),
+		"",
+		m.theme.muted.Render("提示：按 a 新增规则或上移/下移优先级 · 按 Del 安全删除"),
+	}
+	return renderSplitPanes(m.theme, w, 0, routeListRatio,
+		paneSpec{title: "服务端出站分流规则", body: strings.Join(lines, "\n"), active: true},
+		paneSpec{title: "规则详情 · " + sel.ID, body: strings.Join(detail, "\n")},
+	)
 }
 
 func (m Model) renderRouteCustomRules(w int) string {
 	if len(m.customRules) == 0 {
-		return m.theme.renderCard("高优先级自定义规则", m.theme.muted.Render("暂无自定义规则 — 按 Enter 或 a 新增规则。"), w, true)
+		return m.theme.renderCard("高优先级自定义规则", m.theme.muted.Render("暂无自定义规则 — 按 Enter 或点击右上「快捷操作 a」新增规则。"), w, true)
 	}
 	lines := []string{m.theme.tableHead.Render("  " +
 		padVisualRight("ID", 14) + " " +
-		padVisualRight("范围", 8) + " " +
-		padVisualRight("出口", 12) + " " +
-		"匹配条件")}
+		padVisualRight("范围", 12) + " " +
+		padVisualRight("出口", 10) + " " +
+		"条件摘要")}
 	for i, r := range m.customRules {
 		prefix := "  "
 		if i == m.routeCursor {
 			prefix = "▸ "
 		}
-		cond := fmt.Sprintf("规则集=%v 域名=%v IP=%v", r.RuleSets, r.Domains, r.IPCIDRs)
+		cond := fmt.Sprintf("规则集%d/域名%d/IP%d", len(r.RuleSets), len(r.Domains), len(r.IPCIDRs))
 		row := prefix +
 			padVisualRight(truncateVisual(r.ID, 14), 14) + " " +
-			padVisualRight(r.Scope, 8) + " " +
-			padVisualRight(truncateVisual(r.Outbound, 12), 12) + " " +
+			padVisualRight(displayRuleScope(r.Scope), 12) + " " +
+			padVisualRight(truncateVisual(r.Outbound, 10), 10) + " " +
 			cond
 		var styled string
 		if i == m.routeCursor {
@@ -1213,19 +1257,36 @@ func (m Model) renderRouteCustomRules(w int) string {
 		}
 		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
-	return m.theme.renderCard("高优先级自定义规则（双击/a 新增与排序 · Del 安全删除）", strings.Join(lines, "\n"), w, true)
+	idx := safeIndex(m.routeCursor, len(m.customRules))
+	sel := m.customRules[idx]
+	detail := []string{
+		m.theme.kv("优先级序号", fmt.Sprintf("#%d / 共 %d 条（优先于预设）", idx+1, len(m.customRules))),
+		m.theme.kv("规则 ID / 名称", fmt.Sprintf("%s / %s", sel.ID, orDash(sel.Name))),
+		m.theme.kv("生效范围", displayRuleScope(sel.Scope)),
+		m.theme.kv("状态", boolBadge(m.theme, sel.Enabled, "已启用", "已禁用")),
+		m.theme.kv("目标出口", sel.Outbound),
+		m.theme.kv("规则集", orDash(strings.Join(sel.RuleSets, ", "))),
+		m.theme.kv("域名匹配", orDash(strings.Join(sel.Domains, ", "))),
+		m.theme.kv("IP 网段", orDash(strings.Join(sel.IPCIDRs, ", "))),
+		"",
+		m.theme.muted.Render("提示：按 a 新增规则或上移/下移优先级 · 按 Del 安全删除"),
+	}
+	return renderSplitPanes(m.theme, w, 0, routeListRatio,
+		paneSpec{title: "高优先级自定义规则", body: strings.Join(lines, "\n"), active: true},
+		paneSpec{title: "规则详情 · " + sel.ID, body: strings.Join(detail, "\n")},
+	)
 }
 
 func (m Model) renderRouteOutbounds(w int) string {
 	if len(m.outbounds) == 0 {
-		return m.theme.renderCard("外部自定义出口", m.theme.muted.Render("暂无外部出口 — 按 Enter 或 a 添加 SOCKS / WireGuard / VLESS 等出口。"), w, true)
+		return m.theme.renderCard("外部自定义出口", m.theme.muted.Render("暂无外部出口 — 按 Enter 或点击右上「快捷操作 a」添加 SOCKS / WireGuard / VLESS 等出口。"), w, true)
 	}
 	lines := []string{m.theme.tableHead.Render("  " +
 		padVisualRight("标签", 14) + " " +
-		padVisualRight("类型", 12) + " " +
-		padVisualRight("服务器地址", 22) + " " +
+		padVisualRight("类型", 11) + " " +
+		padVisualRight("服务器地址", 20) + " " +
 		padVisualRight("端口", 6) + " " +
-		"前置出口")}
+		"前置")}
 	for i, ob := range m.outbounds {
 		prefix := "  "
 		if i == m.routeCursor {
@@ -1233,8 +1294,8 @@ func (m Model) renderRouteOutbounds(w int) string {
 		}
 		row := prefix +
 			padVisualRight(truncateVisual(ob.Tag, 14), 14) + " " +
-			padVisualRight(ob.Type, 12) + " " +
-			padVisualRight(truncateVisual(ob.Server, 22), 22) + " " +
+			padVisualRight(ob.Type, 11) + " " +
+			padVisualRight(truncateVisual(ob.Server, 20), 20) + " " +
 			padVisualRight(strconv.Itoa(ob.ServerPort), 6) + " " +
 			orDash(ob.Detour)
 		var styled string
@@ -1245,7 +1306,21 @@ func (m Model) renderRouteOutbounds(w int) string {
 		}
 		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
-	return m.theme.renderCard("外部自定义出口（双击/a 新增 · Del 安全删除）", strings.Join(lines, "\n"), w, true)
+	sel := m.outbounds[safeIndex(m.routeCursor, len(m.outbounds))]
+	detail := []string{
+		m.theme.kv("出口标签", sel.Tag),
+		m.theme.kv("协议类型", sel.Type),
+		m.theme.kv("服务器地址", fmt.Sprintf("%s:%d", sel.Server, sel.ServerPort)),
+		m.theme.kv("前置出口 (Detour)", orDash(sel.Detour)),
+		m.theme.kv("认证用户", orDash(sel.Username)),
+		m.theme.kv("扩展选项数量", fmt.Sprintf("%d 项", len(sel.Options))),
+		"",
+		m.theme.muted.Render("提示：按 a 添加出口 · 按 Del 安全删除（凭据不会明文展示）"),
+	}
+	return renderSplitPanes(m.theme, w, 0, routeListRatio,
+		paneSpec{title: "外部自定义出口", body: strings.Join(lines, "\n"), active: true},
+		paneSpec{title: "出口详情 · " + sel.Tag, body: strings.Join(detail, "\n")},
+	)
 }
 
 func (m Model) renderRouteTunnelWARP(w int) string {
@@ -1258,6 +1333,8 @@ func (m Model) renderRouteTunnelWARP(w int) string {
 			m.theme.kv("接入地址", orDash(wp.Endpoint)),
 			m.theme.kv("本地 IPv4 / IPv6", fmt.Sprintf("%s / %s", orDash(wp.LocalV4), orDash(wp.LocalV6))),
 			m.theme.kv("Reserved", fmt.Sprintf("%v", wp.Reserved)),
+			"",
+			m.theme.muted.Render("按 Enter 或「快捷操作 a」注册新设备、导入自有凭据或启停 WARP"),
 		}, "\n")
 		cf := m.rawState.Tunnel.Cloudflared
 		cfBody = strings.Join([]string{
@@ -1266,8 +1343,12 @@ func (m Model) renderRouteTunnelWARP(w int) string {
 			m.theme.kv("协议 / 抗量子", fmt.Sprintf("%s / %s", orDash(cf.Protocol), boolLabel(cf.PostQuantum))),
 			m.theme.kv("CDN 优选地址", orDash(cf.CDNAddress)),
 			m.theme.kv("CDN 多优选", orDash(strings.Join(cf.CDNAddresses, ", "))),
+			"",
+			m.theme.muted.Render("按 Enter 或「快捷操作 a」配置内置 Cloudflare 固定隧道或启停"),
 		}, "\n")
 	}
-	return m.theme.renderCard("WARP 出口（按 Enter/a 注册、导入或启停）", warpBody, w, true) + "\n" +
-		m.theme.renderCard("Cloudflare 固定隧道（按 Enter/a 配置或启停）", cfBody, w, false)
+	return renderSplitPanes(m.theme, w, 0, routeTunnelRatio,
+		paneSpec{title: "WARP 出口", body: warpBody, active: true},
+		paneSpec{title: "Cloudflare 固定隧道", body: cfBody},
+	)
 }

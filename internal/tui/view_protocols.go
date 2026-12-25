@@ -453,21 +453,37 @@ func (m Model) renderProtocols(w int) string {
 		return m.theme.renderCard("协议与端口管理", m.theme.muted.Render("暂无协议数据，请先完成初始化或按 r 刷新。"), w, true)
 	}
 
-	head := m.theme.tableHead.Render("  " +
-		padVisualRight("状态", 9) + " " +
-		padVisualRight("协议", 24) + " " +
-		padVisualRight("分组", 10) + " " +
-		padVisualRight("端口", 6) + " " +
-		padVisualRight("传输", 8) + " " +
-		padVisualRight("证书", 14) + " " +
-		"跳跃/复用")
-	lines := []string{head}
+	tableW := w
+	if w >= wideBreakpoint {
+		tableW, _ = splitWidths(w, protoLeftRatio, 0, 0)
+	}
+	tableInnerW := viewportContentWidth(tableW)
+	showHopCol := tableInnerW >= 78
+	nameColW := 22
+	certColW := 12
+	if tableInnerW < 68 {
+		nameColW = 18
+		certColW = 8
+	}
+
+	headStr := "  " +
+		padVisualRight("状态", 8) + " " +
+		padVisualRight("协议", nameColW) + " " +
+		padVisualRight("分组", 5) + " " +
+		padVisualRight("端口", 5) + " " +
+		padVisualRight("传输", 7) + " " +
+		padVisualRight("证书", certColW)
+	if showHopCol {
+		headStr += " 跳跃/复用"
+	}
+	lines := []string{m.theme.tableHead.Render(headStr)}
+
 	for i, p := range m.protocols {
 		prefix := "  "
 		if i == m.protoCursor {
 			prefix = "▸ "
 		}
-		badge := boolBadge(m.theme, p.Enabled, "已启用", "已禁用")
+		badge := boolBadge(m.theme, p.Enabled, "启用", "禁用")
 		hop := "-"
 		if len(p.HopPorts) > 0 {
 			hop = strings.Join(p.HopPorts, ",")
@@ -478,13 +494,16 @@ func (m Model) renderProtocols(w int) string {
 			}
 			hop = strings.Join(strs, ",")
 		}
-		nameCell := padVisualRight(truncateVisual(p.DisplayName, 24), 24)
-		groupCell := padVisualRight(truncateVisual(p.Group, 10), 10)
-		portCell := padVisualRight(strconv.Itoa(p.Port), 6)
-		transCell := padVisualRight(truncateVisual(p.Transport, 8), 8)
-		certCell := padVisualRight(truncateVisual(orDash(p.CertRef), 14), 14)
+		nameCell := padVisualRight(truncateVisual(p.DisplayName, nameColW), nameColW)
+		groupCell := padVisualRight(displayProtocolGroup(p.Group), 5)
+		portCell := padVisualRight(strconv.Itoa(p.Port), 5)
+		transCell := padVisualRight(displayTransport(p.Transport), 7)
+		certCell := padVisualRight(truncateVisual(displayCertRef(p.CertRef), certColW), certColW)
 
-		rowText := prefix + padVisualRight(badge, 9) + " " + nameCell + " " + groupCell + " " + portCell + " " + transCell + " " + certCell + " " + hop
+		rowText := prefix + padVisualRight(badge, 8) + " " + nameCell + " " + groupCell + " " + portCell + " " + transCell + " " + certCell
+		if showHopCol {
+			rowText += " " + hop
+		}
 		var styled string
 		if i == m.protoCursor {
 			styled = m.theme.rowActive.Render(rowText)
@@ -494,15 +513,28 @@ func (m Model) renderProtocols(w int) string {
 		lines = append(lines, m.zones.mark(fmt.Sprintf("proto:row:%d", i), styled))
 	}
 
-	protoBtns := m.zones.mark("proto:toggle", m.theme.uiButton("[ 启停切换 (Space) ]", true)) + "  " +
-		m.zones.mark("proto:menu", m.theme.uiButton("[ 快捷操作 (a) ]", false))
-	lines = append(lines, "", protoBtns)
-	listCard := m.theme.renderCard("协议与端口列表（单击选中 · 双击/a 更多 · Space 启停）", strings.Join(lines, "\n"), w, true)
+	protoBtns := renderToolbar(
+		m.zones.mark("proto:toggle", m.theme.btnPrimary("启停切换 Space")),
+		m.zones.mark("proto:menu", m.theme.btnSecondary("快捷操作 a")),
+	)
+	lines = append(lines, "", protoBtns, m.theme.muted.Render("提示：单击选中行 · 双击打开操作菜单 · e 编辑参数"))
+
 	sel := m.protocols[safeIndex(m.protoCursor, len(m.protocols))]
 	detailLines := []string{
-		m.theme.kv("当前状态", boolText(m.theme, sel.Enabled, "已启用", "已禁用")),
+		m.theme.kv("当前状态", boolBadge(m.theme, sel.Enabled, "已启用", "已禁用")),
+		m.theme.kv("协议分组", displayProtocolGroup(sel.Group)),
 		m.theme.kv("监听端口", strconv.Itoa(sel.Port)),
-		m.theme.kv("证书绑定", orDash(sel.CertRef)),
+		m.theme.kv("传输层", displayTransport(sel.Transport)),
+		m.theme.kv("证书绑定", displayCertRef(sel.CertRef)),
+	}
+	if len(sel.HopPorts) > 0 {
+		detailLines = append(detailLines, m.theme.kv("跳跃端口", strings.Join(sel.HopPorts, ", ")))
+	} else if len(sel.ExtraPorts) > 0 {
+		strs := make([]string, len(sel.ExtraPorts))
+		for j, ep := range sel.ExtraPorts {
+			strs[j] = strconv.Itoa(ep)
+		}
+		detailLines = append(detailLines, m.theme.kv("复用端口", strings.Join(strs, ", ")))
 	}
 	if m.rawState != nil {
 		pr := m.rawState.Protocols
@@ -510,28 +542,33 @@ func (m Model) renderProtocols(w int) string {
 		case "vless_reality":
 			detailLines = append(detailLines,
 				m.theme.kv("伪装域名", orDash(pr.VLESSReality.SNI)),
-				m.theme.kv("节点 IP 输出", orDash(pr.VLESSReality.IPMode)),
+				m.theme.kv("节点 IP 策略", displayIPMode(pr.VLESSReality.IPMode)),
 			)
 		case "hysteria2":
-			brutal := "关闭（使用拥塞控制档位）"
+			brutal := "关闭（使用 BBR 拥塞档位）"
 			if pr.Hysteria2.UpMbps > 0 && pr.Hysteria2.DownMbps > 0 {
 				brutal = fmt.Sprintf("上行 %d Mbps / 下行 %d Mbps", pr.Hysteria2.UpMbps, pr.Hysteria2.DownMbps)
 			}
+			obfsLabel := orDash(pr.Hysteria2.Obfs.Type)
+			if obfsLabel == "-" {
+				obfsLabel = "无混淆"
+			}
 			detailLines = append(detailLines,
-				m.theme.kv("流量混淆", orDash(pr.Hysteria2.Obfs.Type)),
+				m.theme.kv("流量混淆", obfsLabel),
 				m.theme.kv("跳跃间隔", orDash(pr.Hysteria2.HopIntervalMax)),
 				m.theme.kv("拥塞档位", orDash(pr.Hysteria2.BBRProfile)),
 				m.theme.kv("Brutal 带宽", brutal),
-				m.theme.kv("节点 IP 输出", orDash(pr.Hysteria2.IPMode)),
+				m.theme.kv("节点 IP 策略", displayIPMode(pr.Hysteria2.IPMode)),
 			)
 		case "anytls":
-			detailLines = append(detailLines, m.theme.kv("节点 IP 输出", orDash(pr.AnyTLS.IPMode)))
+			detailLines = append(detailLines, m.theme.kv("节点 IP 策略", displayIPMode(pr.AnyTLS.IPMode)))
 		case "tuic_v5":
-			detailLines = append(detailLines, m.theme.kv("节点 IP 输出", orDash(pr.TUICv5.IPMode)))
+			detailLines = append(detailLines, m.theme.kv("节点 IP 策略", displayIPMode(pr.TUICv5.IPMode)))
 		case "vmess_ws":
 			detailLines = append(detailLines,
 				m.theme.kv("路径 / TLS", fmt.Sprintf("%s / %s", orDash(pr.VMessWS.Path), boolLabel(pr.VMessWS.TLS))),
-				m.theme.kv("CDN 地址", fmt.Sprintf("域名=%s · 优选=%s", orDash(pr.VMessWS.CDNHost), orDash(pr.VMessWS.CDNAddress))),
+				m.theme.kv("CDN 域名", orDash(pr.VMessWS.CDNHost)),
+				m.theme.kv("CDN 优选", orDash(pr.VMessWS.CDNAddress)),
 				m.theme.kv("CDN 多优选", orDash(strings.Join(pr.VMessWS.CDNAddresses, ", "))),
 			)
 		case "naive":
@@ -540,18 +577,23 @@ func (m Model) renderProtocols(w int) string {
 			detailLines = append(detailLines,
 				m.theme.kv("伪装域名", orDash(pr.ShadowTLSSS2022.SNI)),
 				m.theme.kv("加密方法", orDash(pr.ShadowTLSSS2022.SSMethod)),
-				m.theme.kv("节点 IP 输出", orDash(pr.ShadowTLSSS2022.IPMode)),
+				m.theme.kv("节点 IP 策略", displayIPMode(pr.ShadowTLSSS2022.IPMode)),
 			)
 		case "vless_httpupgrade_ech":
 			detailLines = append(detailLines,
 				m.theme.kv("路径 / ECH", fmt.Sprintf("%s / %s", orDash(pr.VLESSHTTPUpgradeECH.Path), boolLabel(pr.VLESSHTTPUpgradeECH.ECHEnabled))),
-				m.theme.kv("CDN 地址", fmt.Sprintf("域名=%s · 优选=%s", orDash(pr.VLESSHTTPUpgradeECH.CDNHost), orDash(pr.VLESSHTTPUpgradeECH.CDNAddress))),
+				m.theme.kv("CDN 域名", orDash(pr.VLESSHTTPUpgradeECH.CDNHost)),
+				m.theme.kv("CDN 优选", orDash(pr.VLESSHTTPUpgradeECH.CDNAddress)),
 				m.theme.kv("CDN 多优选", orDash(strings.Join(pr.VLESSHTTPUpgradeECH.CDNAddresses, ", "))),
 			)
 		}
 	}
-	detailCard := m.theme.renderCard("协议详情 · "+sel.DisplayName, strings.Join(detailLines, "\n"), w, false)
-	return listCard + "\n" + detailCard
+	detailLines = append(detailLines, "", m.theme.muted.Render("按 Space 切换启停 · 按 e 编辑端口与参数 · 按 a 更多操作"))
+
+	return renderSplitPanes(m.theme, w, 0, protoLeftRatio,
+		paneSpec{title: "协议与端口列表", body: strings.Join(lines, "\n"), active: true},
+		paneSpec{title: "协议详情 · " + sel.DisplayName, body: strings.Join(detailLines, "\n")},
+	)
 }
 
 func (m Model) isCDNProtocol(name string) bool {

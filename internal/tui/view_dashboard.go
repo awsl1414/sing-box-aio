@@ -509,7 +509,7 @@ func (m Model) renderDashboard(w int) string {
 		sections = append(sections, m.theme.bannerWarn.Width(max(w-2, 20)).Render(truncateVisual(warnMsg, max(w-6, 20))))
 	}
 
-	// 顶部双列卡片：服务器环境 + 代理服务与管理接口。
+	// 服务器环境 + 服务与运行状态。
 	geoText := formatGeoText(st.GeoCountry, st.GeoRegion, st.GeoASN, st.GeoOrg)
 	nat64Text := m.theme.muted.Render("已禁用")
 	if st.NAT64Enabled {
@@ -553,20 +553,7 @@ func (m Model) renderDashboard(w int) string {
 		m.theme.kv("外部出口", fmt.Sprintf("%d 个", st.ExternalOutbound)),
 	}, "\n")
 
-	if w >= 88 {
-		half := (w - 1) / 2
-		row := lipgloss.JoinHorizontal(lipgloss.Top,
-			m.theme.renderCard("服务器环境", hostBody, half, false),
-			" ",
-			m.theme.renderCard("服务与运行状态", coreBody, w-half-1, false),
-		)
-		sections = append(sections, row)
-	} else {
-		sections = append(sections, m.theme.renderCard("服务器环境", hostBody, w, false))
-		sections = append(sections, m.theme.renderCard("服务与运行状态", coreBody, w, false))
-	}
-
-	// 已启用协议与端口总览（padVisualRight 对齐 CJK 显示列宽）。
+	// 已启用协议与端口。
 	enabledCount := 0
 	var protoLines []string
 	for _, p := range st.Protocols {
@@ -584,15 +571,14 @@ func (m Model) renderDashboard(w int) string {
 			m.theme.statusBadge("run", "已启用"),
 			padVisualRight(truncateVisual(p.DisplayName, 22), 22),
 			padVisualRight(fmt.Sprintf("端口:%d", p.Port), 11),
-			"传输:"+p.Transport,
+			"传输:"+displayTransport(p.Transport),
 			extra,
 		))
 	}
 	if len(protoLines) == 0 {
 		protoLines = append(protoLines, m.theme.muted.Render("当前暂无已启用协议 — 按 2 进入协议与端口管理"))
 	}
-	protoTitle := fmt.Sprintf("已启用协议与端口 (%d/%d)  ·  按 Enter 查看订阅与二维码，按 a 快捷操作", enabledCount, len(st.Protocols))
-	sections = append(sections, m.theme.renderCard(protoTitle, strings.Join(protoLines, "\n"), w, true))
+	protoTitle := fmt.Sprintf("已启用协议与端口 (%d/%d)", enabledCount, len(st.Protocols))
 
 	// 订阅服务 + 证书健康概要。
 	subSvc := m.theme.statusBadge("stop", "已停止")
@@ -603,10 +589,11 @@ func (m Model) renderDashboard(w int) string {
 	} else if st.Subscription.Service.State != "" && st.Subscription.Service.State != "inactive" {
 		subSvc = m.theme.statusBadge("warn", "异常")
 	}
+	subAddrMax := max(w/2-20, 20)
 	subBody := strings.Join([]string{
 		m.theme.kv("订阅服务", subSvc),
-		m.theme.kv("监听/安全", fmt.Sprintf("%s (%s)", orDash(st.Subscription.Listen), orDash(st.Subscription.TLSMode))),
-		m.theme.kv("对外地址", truncateVisual(orDash(st.Subscription.PublicURL), max(w/2-18, 20))),
+		m.theme.kv("监听/安全", fmt.Sprintf("%s (%s)", orDash(st.Subscription.Listen), displayTLSMode(st.Subscription.TLSMode))),
+		m.theme.kv("对外地址", truncateVisual(orDash(st.Subscription.PublicURL), subAddrMax)),
 		m.theme.kv("远端推送", fmt.Sprintf("GitLab %s · Telegram %s", boolText(m.theme, st.Subscription.GitLabEnabled, "已启用", "已禁用"), boolText(m.theme, st.Subscription.TelegramEnabled, "已启用", "已禁用"))),
 	}, "\n")
 
@@ -631,18 +618,24 @@ func (m Model) renderDashboard(w int) string {
 		m.theme.kv("预警阈值", fmt.Sprintf("到期前 %d 天", st.WarnBeforeDays)),
 	}, "\n")
 
-	if w >= 88 {
-		half := (w - 1) / 2
-		row := lipgloss.JoinHorizontal(lipgloss.Top,
-			m.theme.renderCard("订阅服务", subBody, half, false),
-			" ",
-			m.theme.renderCard("证书健康", certBody, w-half-1, false),
-		)
-		sections = append(sections, row)
-	} else {
-		sections = append(sections, m.theme.renderCard("订阅服务", subBody, w, false))
-		sections = append(sections, m.theme.renderCard("证书健康", certBody, w, false))
-	}
+	actionBar := renderToolbar(
+		m.zones.mark("dash:sub", m.theme.btnPrimary("查看订阅 Enter")),
+		m.zones.mark("dash:menu", m.theme.btnSecondary("快捷操作 a")),
+		m.zones.mark("dash:doctor", m.theme.btnSecondary("网络体检")),
+	)
+
+	row1 := renderSplitPanes(m.theme, w, 0, dashTopRatio,
+		paneSpec{title: "服务器环境", body: hostBody},
+		paneSpec{title: "服务与运行状态", body: coreBody},
+	)
+	_, rightW := splitWidths(w, dashBottomRatio, 0, 0)
+	leftProtoBody := strings.Join(protoLines, "\n") + "\n\n" + actionBar
+	rightSubCert := subBody + "\n" + m.theme.renderDivider(viewportContentWidth(rightW)) + "\n" + certBody
+	row2 := renderSplitPanes(m.theme, w, 0, dashBottomRatio,
+		paneSpec{title: protoTitle, body: leftProtoBody, active: true},
+		paneSpec{title: "订阅服务与证书健康", body: rightSubCert},
+	)
+	sections = append(sections, row1, row2)
 
 	if len(st.Warnings) > 0 {
 		sections = append(sections, m.theme.renderCard("系统提示", strings.Join(st.Warnings, "\n"), w, false))
@@ -651,11 +644,6 @@ func (m Model) renderDashboard(w int) string {
 	if m.doctorReport != nil {
 		sections = append(sections, m.renderDoctorCard(w))
 	}
-
-	actionBar := m.zones.mark("dash:sub", m.theme.uiButton("[ 查看订阅 ]", true)) + "  " +
-		m.zones.mark("dash:menu", m.theme.uiButton("[ 快捷操作 ]", false)) + "  " +
-		m.zones.mark("dash:doctor", m.theme.uiButton("[ 网络体检 ]", false))
-	sections = append(sections, actionBar)
 
 	return strings.Join(sections, "\n")
 }
@@ -737,8 +725,10 @@ func (m Model) renderWelcomeOnboarding(w int) string {
 		"",
 	}
 	lines = append(lines, optionLines...)
-	welcomeBtns := m.zones.mark("welcome:doctor", m.theme.uiButton("[ 只读体检 ]", false)) + "  " +
-		m.zones.mark("welcome:menu", m.theme.uiButton("[ 快捷菜单 ]", false))
+	welcomeBtns := renderToolbar(
+		m.zones.mark("welcome:doctor", m.theme.btnSecondary("只读体检")),
+		m.zones.mark("welcome:menu", m.theme.btnSecondary("快捷菜单")),
+	)
 	lines = append(lines,
 		"",
 		welcomeBtns,
@@ -756,80 +746,114 @@ func (m Model) renderWelcomeOnboarding(w int) string {
 func (m Model) renderDashboardInitSuccess(w int) string {
 	res := m.initSuccess
 	subURL := strings.TrimSpace(res.SubURL)
-	boxWidth := min(max(w-6, 52), 92)
+	qr := strings.TrimRight(res.QRCode, "\n")
+	hasQR := strings.TrimSpace(qr) != ""
+	qrW := 0
+	qrH := 0
+	if hasQR {
+		qrW = lipgloss.Width(qr)
+		qrH = lipgloss.Height(qr)
+	}
+
+	boxWidth := min(max(w-6, 52), 104)
 	if needed := lipgloss.Width(subURL) + 8; subURL != "" && needed > boxWidth {
 		boxWidth = min(needed, max(w-2, 52))
 	}
 	innerWidth := max(boxWidth-6, 40)
 
-	lines := []string{
+	headerLines := []string{
 		m.theme.okText.Render("✓ 部署成功 · 立即连接"),
 		m.theme.muted.Render("已自动完成配置校验并启动服务，现在可以直接导入客户端使用。"),
 		"",
 	}
 
+	var infoLines []string
 	if res.Result != nil && len(res.Result.EnabledProtocols) > 0 {
-		lines = append(lines, m.theme.tableHead.Render("已启用主力协议"))
+		infoLines = append(infoLines, m.theme.tableHead.Render("已启用主力协议"))
 		for _, protoName := range res.Result.EnabledProtocols {
 			label := friendlyProtocolName(protoName)
 			port := m.resolveProtocolPort(protoName)
 			if port > 0 {
-				lines = append(lines, fmt.Sprintf("  • %s  %s",
+				infoLines = append(infoLines, fmt.Sprintf("  • %s  %s",
 					padVisualRight(label, 28),
 					m.theme.accent.Render(fmt.Sprintf("端口 %d", port)),
 				))
 			} else {
-				lines = append(lines, "  • "+label)
+				infoLines = append(infoLines, "  • "+label)
 			}
 		}
-		lines = append(lines, "")
+		infoLines = append(infoLines, "")
+	}
+
+	warnMaxW := innerWidth
+	canSideBySide := hasQR && w >= 100 && innerWidth >= qrW+48 && m.availBodyHeight() >= qrH+13
+	if canSideBySide {
+		warnMaxW = max(innerWidth-qrW-4, 36)
 	}
 
 	if res.Result != nil && len(res.Result.Warnings) > 0 {
 		warnLines := []string{"⚠ 端口调整与注意事项"}
 		for _, warn := range res.Result.Warnings {
-			warnLines = append(warnLines, "• "+truncateVisual(warn, max(innerWidth-6, 20)))
+			warnLines = append(warnLines, "• "+warn)
 		}
-		lines = append(lines, m.theme.bannerWarn.Width(innerWidth).Render(strings.Join(warnLines, "\n")), "")
+		infoLines = append(infoLines, m.theme.bannerWarn.Width(warnMaxW).Render(strings.Join(warnLines, "\n")), "")
 	}
 
-	if subURL != "" {
-		lines = append(lines,
-			m.theme.tableHead.Render("通用订阅链接（复制后直接导入客户端）"),
-			m.theme.accent.Render(subURL),
-			"",
-		)
-	}
-
-	if qr := strings.TrimRight(res.QRCode, "\n"); strings.TrimSpace(qr) != "" {
-		qrLines := strings.Split(qr, "\n")
-		// 高度不足时优雅降级，避免二维码撑爆终端。
-		if m.height >= len(qrLines)+20 {
-			lines = append(lines, m.theme.tableHead.Render("手机扫码导入"), qr, "")
-		} else {
-			lines = append(lines, m.theme.warnText.Render("提示：当前终端高度不足以完整显示二维码，按 s 可进入订阅页全屏查看。"), "")
-		}
-	}
-
-	copyBtn := m.zones.mark("success:copy", m.theme.uiButton("[ 复制订阅链接 (c) ]", true))
-	enterBtn := m.zones.mark("success:enter", m.theme.uiButton("[ 进入主管理面板 (Enter) ]", false))
-	subBtn := m.zones.mark("success:sub", m.theme.uiButton("[ 查看全部订阅格式 (s) ]", false))
-	btnRow := copyBtn + "  " + enterBtn + "  " + subBtn
-	if lipgloss.Width(btnRow) > innerWidth {
-		btnRow = copyBtn + "  " + subBtn + "\n" + enterBtn
-	}
-	lines = append(lines,
-		m.theme.tableHead.Render("客户端导入 3 步指引（Shadowrocket / sing-box / Mihomo / v2rayN）"),
-		m.theme.rowIdle.Render("  1. 复制上方通用订阅链接（或使用手机扫描二维码）"),
+	guideLines := []string{
+		m.theme.tableHead.Render("客户端导入 3 步指引"),
+		m.theme.muted.Render("支持 Shadowrocket / sing-box / Mihomo / v2rayN"),
+		m.theme.rowIdle.Render("  1. 复制通用订阅链接（或使用手机扫描二维码）"),
 		m.theme.rowIdle.Render("  2. 打开客户端 → 新增订阅 / 扫码导入"),
 		m.theme.rowIdle.Render("  3. 更新订阅并选择延迟最低的节点即可连接"),
-		"",
-		m.theme.renderDivider(innerWidth),
-		btnRow,
-	)
+	}
 
+	copyBtn := m.zones.mark("success:copy", m.theme.btnPrimary("复制订阅链接 c"))
+	enterBtn := m.zones.mark("success:enter", m.theme.btnSecondary("进入主管理面板 Enter"))
+	subBtn := m.zones.mark("success:sub", m.theme.btnSecondary("查看全部订阅格式 s"))
+	btnRow := renderToolbar(copyBtn, enterBtn, subBtn)
+	if lipgloss.Width(btnRow) > innerWidth {
+		btnRow = renderToolbar(copyBtn, subBtn) + "\n" + enterBtn
+	}
+
+	var lines []string
+	lines = append(lines, headerLines...)
+
+	if canSideBySide {
+		leftCol := strings.Join(append(infoLines, guideLines...), "\n")
+		leftColW := max(innerWidth-qrW-3, 36)
+		leftCol = lipgloss.NewStyle().Width(leftColW).MaxWidth(leftColW).Render(clampLinesWidth(leftCol, leftColW))
+		rightCol := m.theme.tableHead.Render("手机扫码导入") + "\n" + qr
+		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, leftCol, "   ", rightCol), "")
+		if subURL != "" {
+			lines = append(lines,
+				m.theme.tableHead.Render("通用订阅链接（复制后直接导入客户端）"),
+				m.theme.accent.Render(subURL),
+				"",
+			)
+		}
+	} else {
+		lines = append(lines, infoLines...)
+		if subURL != "" {
+			lines = append(lines,
+				m.theme.tableHead.Render("通用订阅链接（复制后直接导入客户端）"),
+				m.theme.accent.Render(subURL),
+				"",
+			)
+		}
+		if hasQR {
+			usedLines := lipgloss.Height(strings.Join(lines, "\n")) + len(guideLines) + 6
+			if m.availBodyHeight() >= usedLines+qrH+1 {
+				lines = append(lines, m.theme.tableHead.Render("手机扫码导入"), qr, "")
+			} else {
+				lines = append(lines, m.theme.warnText.Render("提示：当前终端高度不足以完整显示二维码，按 s 可进入订阅页查看。"), "")
+			}
+		}
+		lines = append(lines, guideLines...)
+	}
+
+	lines = append(lines, "", m.theme.renderDivider(innerWidth), btnRow)
 	box := m.theme.modal.Width(boxWidth).Render(strings.Join(lines, "\n"))
-	return lipgloss.Place(w, max(m.height-8, 12), lipgloss.Center, lipgloss.Center, box)
+	return lipgloss.Place(w, max(m.availBodyHeight(), 12), lipgloss.Center, lipgloss.Center, box)
 }
 
 func (m Model) resolveProtocolPort(name string) int {

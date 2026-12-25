@@ -12,7 +12,7 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// theme 是 uiTheme 的兼容别名，避免修改 Wave 2 独占的 view_*.go 文件。
+// theme 是 uiTheme 的兼容别名，避免外部包或测试引用旧名称时失效。
 type theme = uiTheme
 
 type uiTheme struct {
@@ -240,18 +240,70 @@ func (t uiTheme) statusBadge(kind, label string) string {
 }
 
 func (t uiTheme) renderCard(title, body string, width int, active bool) string {
+	return t.renderCardSized(title, body, width, 0, active)
+}
+
+func (t uiTheme) renderCardSized(title, body string, width, minHeight int, active bool) string {
 	style := t.card
 	if active {
 		style = t.cardActive
 	}
-	innerWidth := max(width-4, 10)
+	targetW := max(width, 16)
+	innerWidth := max(targetW-cardHorizChrome, 10)
 	var content strings.Builder
 	if title != "" {
 		content.WriteString(t.cardTitle.Render(title))
 		content.WriteByte('\n')
 	}
 	content.WriteString(body)
-	return style.Width(max(width-2, 14)).MaxWidth(max(width, 16)).Render(clampLinesWidth(content.String(), innerWidth))
+	// lipgloss/v2 的 Width/Height 均包含边框与内边距，可直接传目标外框尺寸。
+	s := style.Width(targetW).MaxWidth(targetW)
+	if minHeight > 0 {
+		s = s.Height(minHeight)
+	}
+	return s.Render(clampLinesWidth(content.String(), innerWidth))
+}
+
+func (t uiTheme) btnPrimary(label string) string {
+	return lipgloss.NewStyle().
+		Foreground(t.accentFg).
+		Background(t.accentColor).
+		Bold(true).
+		Padding(0, 1).
+		Render(label)
+}
+
+func (t uiTheme) btnSecondary(label string) string {
+	return lipgloss.NewStyle().
+		Foreground(t.fgColor).
+		Background(t.surfaceColor).
+		Padding(0, 1).
+		Render(label)
+}
+
+func (t uiTheme) renderSubTabBar(tabs []string, activeIdx int, rightAction string, width int) string {
+	items := make([]string, 0, len(tabs))
+	for i, raw := range tabs {
+		if strings.Contains(raw, hitMarkerOpenPrefix) || strings.Contains(raw, "\x1b[") {
+			items = append(items, raw)
+			continue
+		}
+		if i == activeIdx {
+			items = append(items, t.subActive.Render(raw))
+		} else {
+			items = append(items, t.subIdle.Render(raw))
+		}
+	}
+	left := strings.Join(items, " ")
+	if strings.TrimSpace(rightAction) == "" {
+		return truncateVisual(left, width)
+	}
+	leftW := lipgloss.Width(left)
+	rightW := lipgloss.Width(rightAction)
+	if leftW+2+rightW <= width {
+		return left + strings.Repeat(" ", width-leftW-rightW) + rightAction
+	}
+	return truncateVisual(left, width) + "\n" + rightAction
 }
 
 func (t uiTheme) kv(key, val string) string {

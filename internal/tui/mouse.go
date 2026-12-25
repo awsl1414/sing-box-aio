@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -300,16 +301,9 @@ func (r *hitRegistry) rectFor(id string) (hitRect, bool) {
 
 func (t uiTheme) uiButton(label string, primary bool) string {
 	if primary {
-		return lipgloss.NewStyle().
-			Foreground(t.accentFg).
-			Background(t.accentColor).
-			Bold(true).
-			Render(label)
+		return t.btnPrimary(label)
 	}
-	return lipgloss.NewStyle().
-		Foreground(t.fgColor).
-		Background(t.surfaceColor).
-		Render(label)
+	return t.btnSecondary(label)
 }
 
 func (t uiTheme) toolCapsule(label string, active bool) string {
@@ -481,6 +475,7 @@ func (m Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.activeTab = target
+			m.syncViewports()
 			if m.activeTab == viewSubscription {
 				m.refreshSubPreview()
 			}
@@ -677,6 +672,20 @@ func (m Model) handleRoutingClick(zone string, isDouble bool) (tea.Model, tea.Cm
 		}
 		return m, nil
 	}
+	if strings.HasPrefix(zone, "route:preset:") {
+		preset := strings.TrimPrefix(zone, "route:preset:")
+		if preset != "" {
+			if m.busy && m.busyWrite {
+				m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+				return m, m.clearNoticeLater()
+			}
+			return m, m.runAction("正在切换预设...", "已切换分流预设为 "+preset, true, func(ctx context.Context) error {
+				_, err := m.svc.RoutePresetSet(ctx, service.RoutePresetSetOptions{Preset: preset})
+				return err
+			})
+		}
+		return m, nil
+	}
 	if idx, ok := parseIndexedZone(zone, "route:row:"); ok {
 		if idx < m.routeListLen() {
 			m.routeCursor = idx
@@ -714,6 +723,7 @@ func (m Model) handleCoreClick(zone string) (tea.Model, tea.Cmd) {
 	if idx, ok := parseIndexedZone(zone, "core:sub:"); ok {
 		if idx < int(coreSubCount) {
 			m.coreSub = coreSubTab(idx)
+			m.syncViewports()
 			if m.coreSub == coreSubLogs && m.logContent == "" {
 				return m, m.fetchLogsCmd()
 			}

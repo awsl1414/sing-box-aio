@@ -461,85 +461,110 @@ func (m *Model) refreshOverridePreview() {
 }
 
 func (m Model) renderCore(w int) string {
-	tabs := make([]string, 0, coreSubCount)
-	for i := range coreSubCount {
-		var pill string
-		if i == m.coreSub {
-			pill = m.theme.subActive.Render(coreSubLabels[i])
-		} else {
-			pill = m.theme.subIdle.Render(coreSubLabels[i])
-		}
-		tabs = append(tabs, m.zones.mark(fmt.Sprintf("core:sub:%d", i), pill))
-	}
-	menuBtn := m.zones.mark("core:menu", m.theme.uiButton("[ 快捷操作 (a) ]", false))
-	tabsLine := strings.Join(tabs, " ")
-	var subBar string
-	if lipgloss.Width(tabsLine)+2+lipgloss.Width(menuBtn) <= w {
-		subBar = tabsLine + "  " + menuBtn
-	} else {
-		subBar = truncateVisual(tabsLine, w) + "\n" + menuBtn
-	}
+	ctx := m.layoutContext()
+	menuBtn := m.zones.mark("core:menu", m.theme.btnPrimary("快捷操作 a"))
+	subBar := renderSubTabRow(m.theme, coreSubLabels[:], int(m.coreSub), "core:sub:", m.zones, menuBtn, w)
+	bodyAvailH := max(ctx.bodyH-lipgloss.Height(subBar), cardChromeLines+1)
 
 	var body string
 	switch m.coreSub {
 	case coreSubService:
-		ver, cfgPath, binPath := "-", "-", "-"
+		ver, cfgPath, binPath, svcState := "-", "-", "-", "-"
 		active := false
 		if m.status != nil {
 			ver = orDash(m.status.CoreVersion)
 			active = m.status.SingBoxService.Active
+			svcState = orDash(m.status.SingBoxService.State)
 		}
 		if m.rawState != nil {
 			cfgPath = orDash(m.rawState.Core.ConfigPath)
 			binPath = orDash(m.rawState.Core.BinaryPath)
 		}
-		lines := []string{
+		leftLines := []string{
 			m.theme.kv("内核版本", ver),
 			m.theme.kv("运行状态", boolBadge(m.theme, active, "运行中", "已停止")),
+			m.theme.kv("系统状态", svcState),
 			m.theme.kv("程序路径", binPath),
 			m.theme.kv("配置路径", cfgPath),
 			"",
-			m.theme.muted.Render("按 Enter 或 a 打开内核启停、校验、升级与维护操作菜单"),
+			m.theme.muted.Render("按 Enter 或点击右上「快捷操作 a」启停、校验或升级内核"),
 		}
-		body = m.theme.renderCard("sing-box 内核与服务状态", strings.Join(lines, "\n"), w, true)
+		rightLines := []string{
+			m.theme.tableHead.Render("常用运维指引"),
+			"  • 修改配置后优先选择「平滑重载」，不中断已有连接",
+			"  • 变更失败时系统会自动执行静态校验并回滚至上一版本",
+			"  • 升级内核前会先校验现有配置兼容性，最低要求 1.14+",
+			"",
+			m.theme.muted.Render("切换上方「运行日志」可滚动查看最近 120 行服务输出"),
+		}
+		body = renderSplitPanes(m.theme, w, 0, coreDetailRatio,
+			paneSpec{title: "sing-box 内核与服务状态", body: strings.Join(leftLines, "\n"), active: true},
+			paneSpec{title: "运行摘要与运维指引", body: strings.Join(rightLines, "\n")},
+		)
 
 	case coreSubLogs:
-		content := m.logViewport.View()
+		content := clampLinesCount(m.logViewport.View(), viewportBoxHeight(bodyAvailH, 0))
 		if m.logContent == "" {
-			content = m.theme.muted.Render("按 Enter 或 a 选择「刷新最新运行日志」查看最近 120 行日志")
+			content = m.theme.muted.Render("按 Enter 或点击右上「快捷操作 a」选择「刷新最新运行日志」查看最近 120 行日志")
 		}
-		body = m.theme.renderCard(fmt.Sprintf("运行日志（%d%%）", int(m.logViewport.ScrollPercent()*100)), content, w, true)
+		body = m.theme.renderCardSized(fmt.Sprintf("运行日志（%d%%）", int(m.logViewport.ScrollPercent()*100)), content, w, bodyAvailH, true)
 
 	case coreSubAPI:
-		var lines []string
+		var leftLines []string
 		if m.dashboard == nil {
-			lines = []string{m.theme.muted.Render("未加载管理接口配置，按 r 刷新。")}
+			leftLines = []string{m.theme.muted.Render("未加载管理接口配置，按 r 刷新。")}
 		} else {
 			d := m.dashboard
-			lines = []string{
+			leftLines = []string{
 				m.theme.kv("管理接口", boolBadge(m.theme, d.Enabled, "已启用", "已禁用")),
 				m.theme.kv("监听地址", orDash(d.Listen)),
 				m.theme.kv("接口地址", orDash(d.BaseURL)),
 				m.theme.kv("Web 面板", fmt.Sprintf("%s（%s）", boolText(m.theme, d.DashboardEnabled, "已启用", "已禁用"), orDash(d.UIURL))),
 			}
 			if m.status != nil && m.status.API.Available {
-				lines = append(lines,
+				leftLines = append(leftLines,
 					m.theme.kv("实时连接数", fmt.Sprintf("%d", m.status.API.ConnectionCount)),
 					m.theme.kv("累计流量", fmt.Sprintf("↓%s  ↑%s", formatBytes(m.status.API.DownloadTotal), formatBytes(m.status.API.UploadTotal))),
 				)
 			}
-			lines = append(lines, "", m.theme.muted.Render("按 Enter 或 a 配置管理接口与 Web 面板"))
+			leftLines = append(leftLines, "", m.theme.muted.Render("按 Enter 或「快捷操作 a」配置管理接口与 Web 面板"))
 		}
-		body = m.theme.renderCard("管理接口 (Control API) 与 Web 面板", strings.Join(lines, "\n"), w, true)
+		rightLines := []string{
+			m.theme.tableHead.Render("访问与安全建议"),
+			"  • 建议仅监听本机 127.0.0.1 并通过 SSH 端口转发访问面板",
+			"  • 若需公网访问，请务必配置反向代理 HTTPS 与强访问密钥",
+			"  • 关闭管理接口不影响任何代理节点正常工作",
+		}
+		body = renderSplitPanes(m.theme, w, 0, coreDetailRatio,
+			paneSpec{title: "管理接口 (Control API) 与 Web 面板", body: strings.Join(leftLines, "\n"), active: true},
+			paneSpec{title: "面板访问与安全指引", body: strings.Join(rightLines, "\n")},
+		)
 
 	case coreSubState:
 		meta := strings.Join([]string{
-			m.theme.kv("配置文件", m.statePath),
-			m.theme.muted.Render("按 Enter 或 a 导出/导入配置快照、编辑自定义覆写或安全卸载"),
+			m.theme.kv("主状态文件", m.statePath),
+			"",
+			m.theme.tableHead.Render("维护能力说明"),
+			"  • 导出配置快照：默认对密码与令牌脱敏，方便排障分享",
+			"  • 导入配置快照：自动校验格式并二次确认，失败自动回滚",
+			"  • 自定义 JSON 覆写：仅用于高级调试，保存前经内核校验",
+			"  • 安全卸载：支持仅卸载服务保留配置，或彻底清空全部数据",
+			"",
+			m.theme.muted.Render("按 Enter 或点击右上「快捷操作 a」执行维护操作"),
 		}, "\n")
-		body = m.theme.renderCard("配置维护与安全卸载", meta, w, false) + "\n" +
-			m.theme.renderCard("高级自定义 JSON 覆写预览", m.coreOverride.View(), w, true)
+		if w >= wideBreakpoint {
+			ovContent := clampLinesCount(m.coreOverride.View(), viewportBoxHeight(bodyAvailH, 0))
+			body = renderSplitPanes(m.theme, w, bodyAvailH, coreStateRatio,
+				paneSpec{title: "配置维护与安全卸载", body: meta},
+				paneSpec{title: "高级自定义 JSON 覆写预览", body: ovContent, active: true},
+			)
+		} else {
+			metaCard := m.theme.renderCard("配置维护与安全卸载", meta, w, false)
+			remH := max(bodyAvailH-lipgloss.Height(metaCard), cardChromeLines+1)
+			ovContent := clampLinesCount(m.coreOverride.View(), viewportBoxHeight(remH, 0))
+			body = metaCard + "\n" + m.theme.renderCardSized("高级自定义 JSON 覆写预览", ovContent, w, remH, true)
+		}
 	}
 
-	return subBar + "\n" + body
+	return renderPageFrame(subBar, body)
 }

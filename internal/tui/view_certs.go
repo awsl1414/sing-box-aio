@@ -510,89 +510,133 @@ func (m *Model) openCertBindForm(defaultTag string) tea.Cmd {
 }
 
 func (m Model) renderCerts(w int) string {
-	var sections []string
+	leftW, rightW := w, w
+	if w >= wideBreakpoint {
+		leftW, rightW = splitWidths(w, certLeftRatio, 0, 0)
+	}
+	leftInnerW := viewportContentWidth(leftW)
+	rightInnerW := viewportContentWidth(rightW)
 
+	// 定时同步与预警概况（整合至右栏，避免顶部出现超宽 1 行细条）。
+	schedLines := []string{m.theme.tableHead.Render("定时同步与到期预警")}
 	if m.rawState != nil {
 		sc := m.rawState.Certificates.SyncSchedule
-		schedInfo := fmt.Sprintf("定时同步: %s  ·  周期: %s  ·  预警阈值: %d 天  ·  自动签发服务商: %d 个",
-			boolText(m.theme, sc.Enabled, "已启用", "已禁用"),
-			orDash(sc.Interval),
-			sc.WarnBeforeDays,
-			len(m.providers),
+		schedLines = append(schedLines,
+			m.theme.kv("自动同步", boolBadge(m.theme, sc.Enabled, "已启用", "已禁用")),
+			m.theme.kv("同步周期", orDash(sc.Interval)),
+			m.theme.kv("预警阈值", fmt.Sprintf("到期前 %d 天", sc.WarnBeforeDays)),
+			m.theme.kv("签发服务商", fmt.Sprintf("%d 个", len(m.providers))),
 		)
-		sections = append(sections, m.theme.renderCard("调度与概况", schedInfo, w, false))
+	} else {
+		schedLines = append(schedLines, m.theme.muted.Render("未加载调度配置，按 r 刷新"))
 	}
 
+	certBtns := renderToolbar(m.zones.mark("cert:menu", m.theme.btnPrimary("证书操作 a")))
+
+	// 左栏：证书列表 + 自动签发服务商摘要 + 按钮。
+	var listLines []string
 	if len(m.certs) == 0 {
-		sections = append(sections, m.theme.renderCard("证书列表", m.theme.muted.Render("暂无证书记录 — 按 a 打开证书操作菜单。"), w, true))
-		return strings.Join(sections, "\n")
+		listLines = append(listLines, m.theme.muted.Render("暂无证书记录 — 点击「证书操作」或按 a 添加。"))
+	} else {
+		showBoundCol := leftInnerW >= 72
+		tagColW := 16
+		kindColW := 12
+		algColW := 10
+		if leftInnerW < 64 {
+			tagColW = 14
+			kindColW = 10
+		}
+		head := "  " +
+			padVisualRight("状态", 7) + " " +
+			padVisualRight("标签", tagColW) + " " +
+			padVisualRight("类型", kindColW) + " " +
+			padVisualRight("算法", algColW) + " " +
+			padVisualRight("剩余", 7)
+		if showBoundCol {
+			head += " 绑定目标"
+		}
+		listLines = append(listLines, m.theme.tableHead.Render(head))
+		for i, c := range m.certs {
+			prefix := "  "
+			if i == m.certCursor {
+				prefix = "▸ "
+			}
+			badge := m.theme.statusBadge("run", "正常")
+			switch {
+			case c.Expired || c.InspectError != "":
+				badge = m.theme.statusBadge("err", "异常")
+			case c.ExpiringSoon || c.LastError != "":
+				badge = m.theme.statusBadge("warn", "预警")
+			}
+			days := fmt.Sprintf("%d天", c.DaysRemaining)
+			if c.NotAfter.IsZero() {
+				days = "-"
+			}
+			row := prefix +
+				padVisualRight(badge, 7) + " " +
+				padVisualRight(truncateVisual(c.Tag, tagColW), tagColW) + " " +
+				padVisualRight(truncateVisual(certKindLabel(c), kindColW), kindColW) + " " +
+				padVisualRight(truncateVisual(orDash(c.KeyAlgorithm), algColW), algColW) + " " +
+				padVisualRight(days, 7)
+			if showBoundCol {
+				bound := "-"
+				if len(c.BoundTargets) > 0 {
+					bound = strings.Join(c.BoundTargets, ",")
+				}
+				row += " " + bound
+			}
+			var styled string
+			if i == m.certCursor {
+				styled = m.theme.rowActive.Render(row)
+			} else {
+				styled = m.theme.rowIdle.Render(row)
+			}
+			listLines = append(listLines, m.zones.mark(fmt.Sprintf("cert:row:%d", i), styled))
+		}
 	}
 
-	head := m.theme.tableHead.Render("  " +
-		padVisualRight("状态", 7) + " " +
-		padVisualRight("标签", 18) + " " +
-		padVisualRight("类型", 14) + " " +
-		padVisualRight("算法", 12) + " " +
-		padVisualRight("剩余", 8) + " " +
-		"绑定目标")
-	lines := []string{head}
-	for i, c := range m.certs {
-		prefix := "  "
-		if i == m.certCursor {
-			prefix = "▸ "
+	// 自动签发服务商 (Providers) 摘要。
+	listLines = append(listLines, "", m.theme.renderDivider(max(leftInnerW, 18)))
+	listLines = append(listLines, m.theme.tableHead.Render(fmt.Sprintf("自动签发服务商 (Providers · %d)", len(m.providers))))
+	if len(m.providers) == 0 {
+		listLines = append(listLines, m.theme.muted.Render("暂无自动签发服务商（可通过「证书操作」添加 ACME / Origin CA）"))
+	} else {
+		for _, p := range m.providers {
+			doms := orDash(strings.Join(p.Domains, ", "))
+			listLines = append(listLines, fmt.Sprintf("  • %s  (%s)  %s", p.Tag, p.Type, truncateVisual(doms, max(leftInnerW-24, 16))))
 		}
-		badge := m.theme.statusBadge("run", "正常")
-		switch {
-		case c.Expired || c.InspectError != "":
-			badge = m.theme.statusBadge("err", "异常")
-		case c.ExpiringSoon || c.LastError != "":
-			badge = m.theme.statusBadge("warn", "预警")
-		}
-		kindLabel := certKindLabel(c)
-		days := fmt.Sprintf("%d 天", c.DaysRemaining)
-		if c.NotAfter.IsZero() {
-			days = "-"
-		}
-		bound := "-"
-		if len(c.BoundTargets) > 0 {
-			bound = strings.Join(c.BoundTargets, ",")
-		}
-		row := prefix +
-			padVisualRight(badge, 7) + " " +
-			padVisualRight(truncateVisual(c.Tag, 18), 18) + " " +
-			padVisualRight(truncateVisual(kindLabel, 14), 14) + " " +
-			padVisualRight(truncateVisual(orDash(c.KeyAlgorithm), 12), 12) + " " +
-			padVisualRight(days, 8) + " " +
-			bound
-		var styled string
-		if i == m.certCursor {
-			styled = m.theme.rowActive.Render(row)
-		} else {
-			styled = m.theme.rowIdle.Render(row)
-		}
-		lines = append(lines, m.zones.mark(fmt.Sprintf("cert:row:%d", i), styled))
 	}
-	certBtns := m.zones.mark("cert:menu", m.theme.uiButton("[ 快捷操作 (a) ]", true))
-	lines = append(lines, "", certBtns)
-	sections = append(sections, m.theme.renderCard("统一证书看板（单击选中 · 双击/a 证书操作 · Del 安全删除）", strings.Join(lines, "\n"), w, true))
+	listLines = append(listLines, "", certBtns, m.theme.muted.Render("提示：单击选中 · 双击打开证书操作 · Del 安全删除"))
 
-	sel := m.certs[safeIndex(m.certCursor, len(m.certs))]
-	detail := []string{
-		m.theme.kv("标签 / 类型", fmt.Sprintf("%s（%s）", sel.Tag, certKindLabel(sel))),
-		m.theme.kv("证书路径", orDash(sel.CertPath)),
-		m.theme.kv("覆盖域名", orDash(strings.Join(append(sel.Domains, sel.DNSNames...), ", "))),
-		m.theme.kv("指纹摘要", truncateVisual(orDash(sel.SHA256), 44)),
-		m.theme.kv("最后同步", orDash(sel.LastSyncAt)),
+	// 右栏：当前选中证书详情 + 调度概况。
+	rightTitle := "调度与到期预警"
+	var rightLines []string
+	if len(m.certs) > 0 {
+		sel := m.certs[safeIndex(m.certCursor, len(m.certs))]
+		rightTitle = "证书详情 · " + sel.Tag
+		rightLines = append(rightLines,
+			m.theme.kv("标签 / 类型", fmt.Sprintf("%s（%s）", sel.Tag, certKindLabel(sel))),
+			m.theme.kv("公钥算法", orDash(sel.KeyAlgorithm)),
+			m.theme.kv("绑定目标", orDash(strings.Join(sel.BoundTargets, ", "))),
+			m.theme.kv("证书路径", truncateVisual(orDash(sel.CertPath), max(rightInnerW-12, 16))),
+			m.theme.kv("覆盖域名", truncateVisual(orDash(strings.Join(append(sel.Domains, sel.DNSNames...), ", ")), max(rightInnerW-12, 16))),
+			m.theme.kv("指纹摘要", truncateVisual(orDash(sel.SHA256), max(rightInnerW-12, 16))),
+			m.theme.kv("最后同步", orDash(sel.LastSyncAt)),
+		)
+		if sel.LastError != "" {
+			rightLines = append(rightLines, m.theme.kv("同步错误", m.theme.errText.Render(sel.LastError)))
+		}
+		if sel.InspectError != "" {
+			rightLines = append(rightLines, m.theme.kv("体检错误", m.theme.errText.Render(sel.InspectError)))
+		}
+		rightLines = append(rightLines, "", m.theme.renderDivider(max(rightInnerW, 18)))
 	}
-	if sel.LastError != "" {
-		detail = append(detail, m.theme.kv("同步错误", m.theme.errText.Render(sel.LastError)))
-	}
-	if sel.InspectError != "" {
-		detail = append(detail, m.theme.kv("体检错误", m.theme.errText.Render(sel.InspectError)))
-	}
-	sections = append(sections, m.theme.renderCard("证书详情 · "+sel.Tag, strings.Join(detail, "\n"), w, false))
+	rightLines = append(rightLines, schedLines...)
 
-	return strings.Join(sections, "\n")
+	return renderSplitPanes(m.theme, w, 0, certLeftRatio,
+		paneSpec{title: "统一证书看板", body: strings.Join(listLines, "\n"), active: true},
+		paneSpec{title: rightTitle, body: strings.Join(rightLines, "\n")},
+	)
 }
 
 func certKindLabel(c cert.CertStatus) string {
