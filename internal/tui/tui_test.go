@@ -604,12 +604,12 @@ func TestModelRoutingSubscriptionCertsAndCoreMenus(t *testing.T) {
 	if m.form == nil || m.form.kind != formKindConfirm {
 		t.Fatal("expected single confirm dialog for unbound cert")
 	}
-	if strings.Contains(stripDesignANSI(m.form.form.View()), "强制移除") {
+	if strings.Contains(stripDesignANSI(m.form.view(m.theme, m.zones, formWidthForWindow(m.width))), "强制移除") {
 		t.Fatal("unbound cert delete should not ask Force")
 	}
 	m.form = nil
 	m.confirmCertRemove(cert.CertStatus{Tag: "custom-used", Kind: "managed", BoundTargets: []string{"hysteria2"}})
-	if !strings.Contains(stripDesignANSI(m.form.form.View()), "hysteria2") {
+	if !strings.Contains(stripDesignANSI(m.form.view(m.theme, m.zones, formWidthForWindow(m.width))), "hysteria2") {
 		t.Fatal("bound cert delete should display bound targets")
 	}
 	m.form = nil

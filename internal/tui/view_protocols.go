@@ -485,14 +485,19 @@ func (m Model) renderProtocols(w int) string {
 		certCell := padVisualRight(truncateVisual(orDash(p.CertRef), 14), 14)
 
 		rowText := prefix + padVisualRight(badge, 9) + " " + nameCell + " " + groupCell + " " + portCell + " " + transCell + " " + certCell + " " + hop
+		var styled string
 		if i == m.protoCursor {
-			lines = append(lines, m.theme.rowActive.Render(rowText))
+			styled = m.theme.rowActive.Render(rowText)
 		} else {
-			lines = append(lines, m.theme.rowIdle.Render(rowText))
+			styled = m.theme.rowIdle.Render(rowText)
 		}
+		lines = append(lines, m.zones.mark(fmt.Sprintf("proto:row:%d", i), styled))
 	}
 
-	listCard := m.theme.renderCard("协议与端口列表（Enter/Space 启停 · e 编辑 · a 更多操作）", strings.Join(lines, "\n"), w, true)
+	protoBtns := m.zones.mark("proto:toggle", m.theme.uiButton("[ 启停切换 (Space) ]", true)) + "  " +
+		m.zones.mark("proto:menu", m.theme.uiButton("[ 快捷操作 (a) ]", false))
+	lines = append(lines, "", protoBtns)
+	listCard := m.theme.renderCard("协议与端口列表（单击选中 · 双击/a 更多 · Space 启停）", strings.Join(lines, "\n"), w, true)
 	sel := m.protocols[safeIndex(m.protoCursor, len(m.protocols))]
 	detailLines := []string{
 		m.theme.kv("当前状态", boolText(m.theme, sel.Enabled, "已启用", "已禁用")),

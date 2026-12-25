@@ -464,6 +464,11 @@ func (m Model) renderDashboard(w int) string {
 		sections = append(sections, m.renderDoctorCard(w))
 	}
 
+	actionBar := m.zones.mark("dash:sub", m.theme.uiButton("[ 查看订阅 ]", true)) + "  " +
+		m.zones.mark("dash:menu", m.theme.uiButton("[ 快捷操作 ]", false)) + "  " +
+		m.zones.mark("dash:doctor", m.theme.uiButton("[ 网络体检 ]", false))
+	sections = append(sections, actionBar)
+
 	return strings.Join(sections, "\n")
 }
 
@@ -521,10 +526,12 @@ func (m Model) renderWelcomeOnboarding(w int) string {
 		}
 		labelLine := padVisualRight(truncateVisual(prefix+c.label, innerWidth), innerWidth)
 		descLine := padVisualRight("    "+truncateVisual(c.desc, max(innerWidth-4, 20)), innerWidth)
-		optionLines = append(optionLines,
-			style.Render(labelLine),
-			m.theme.muted.Render(descLine),
-		)
+		zoneID := "welcome:express"
+		if i == 1 {
+			zoneID = "welcome:custom"
+		}
+		block := style.Render(labelLine) + "\n" + m.theme.muted.Render(descLine)
+		optionLines = append(optionLines, m.zones.mark(zoneID, block))
 	}
 
 	lines := []string{
@@ -538,12 +545,15 @@ func (m Model) renderWelcomeOnboarding(w int) string {
 		m.theme.kv("端口安全", "优先 443，如被占用将自动避让，不影响现有网站"),
 		"",
 		m.theme.renderDivider(innerWidth),
-		m.theme.tableHead.Render("请选择部署方式（默认已选中推荐项，直接按 Enter 即可开始）："),
+		m.theme.tableHead.Render("请选择部署方式（默认已选中推荐项，直接按 Enter 或单击即可开始）："),
 		"",
 	}
 	lines = append(lines, optionLines...)
+	welcomeBtns := m.zones.mark("welcome:doctor", m.theme.uiButton("[ 只读体检 ]", false)) + "  " +
+		m.zones.mark("welcome:menu", m.theme.uiButton("[ 快捷菜单 ]", false))
 	lines = append(lines,
 		"",
+		welcomeBtns,
 		m.theme.muted.Render("按 d 可先执行只读网络体检 · 按 a 打开菜单 · 按 F1/? 查看帮助"),
 	)
 
@@ -620,6 +630,13 @@ func (m Model) renderDashboardInitSuccess(w int) string {
 		}
 	}
 
+	copyBtn := m.zones.mark("success:copy", m.theme.uiButton("[ 复制订阅链接 (c) ]", true))
+	enterBtn := m.zones.mark("success:enter", m.theme.uiButton("[ 进入主管理面板 (Enter) ]", false))
+	subBtn := m.zones.mark("success:sub", m.theme.uiButton("[ 查看全部订阅格式 (s) ]", false))
+	btnRow := copyBtn + "  " + enterBtn + "  " + subBtn
+	if lipgloss.Width(btnRow) > innerWidth {
+		btnRow = copyBtn + "  " + subBtn + "\n" + enterBtn
+	}
 	lines = append(lines,
 		m.theme.tableHead.Render("客户端导入 3 步指引（Shadowrocket / sing-box / Mihomo / v2rayN）"),
 		m.theme.rowIdle.Render("  1. 复制上方通用订阅链接（或使用手机扫描二维码）"),
@@ -627,7 +644,7 @@ func (m Model) renderDashboardInitSuccess(w int) string {
 		m.theme.rowIdle.Render("  3. 更新订阅并选择延迟最低的节点即可连接"),
 		"",
 		m.theme.renderDivider(innerWidth),
-		m.theme.hint("Enter", "进入主管理面板")+" · "+m.theme.hint("s", "查看全部订阅格式"),
+		btnRow,
 	)
 
 	box := m.theme.modal.Width(boxWidth).Render(strings.Join(lines, "\n"))

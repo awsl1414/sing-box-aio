@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/awsl1414/sing-box-aio/internal/core"
 	"github.com/awsl1414/sing-box-aio/internal/service"
@@ -462,11 +463,21 @@ func (m *Model) refreshOverridePreview() {
 func (m Model) renderCore(w int) string {
 	tabs := make([]string, 0, coreSubCount)
 	for i := range coreSubCount {
+		var pill string
 		if i == m.coreSub {
-			tabs = append(tabs, m.theme.subActive.Render(coreSubLabels[i]))
+			pill = m.theme.subActive.Render(coreSubLabels[i])
 		} else {
-			tabs = append(tabs, m.theme.subIdle.Render(coreSubLabels[i]))
+			pill = m.theme.subIdle.Render(coreSubLabels[i])
 		}
+		tabs = append(tabs, m.zones.mark(fmt.Sprintf("core:sub:%d", i), pill))
+	}
+	menuBtn := m.zones.mark("core:menu", m.theme.uiButton("[ 快捷操作 (a) ]", false))
+	tabsLine := strings.Join(tabs, " ")
+	var subBar string
+	if lipgloss.Width(tabsLine)+2+lipgloss.Width(menuBtn) <= w {
+		subBar = tabsLine + "  " + menuBtn
+	} else {
+		subBar = truncateVisual(tabsLine, w) + "\n" + menuBtn
 	}
 
 	var body string
@@ -530,5 +541,5 @@ func (m Model) renderCore(w int) string {
 			m.theme.renderCard("高级自定义 JSON 覆写预览", m.coreOverride.View(), w, true)
 	}
 
-	return truncateVisual(strings.Join(tabs, " "), w) + "\n" + body
+	return subBar + "\n" + body
 }

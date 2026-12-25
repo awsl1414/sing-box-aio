@@ -103,6 +103,11 @@ type Model struct {
 	width  int
 	height int
 
+	zones         *hitRegistry
+	mouseEnabled  bool
+	lastClickZone string
+	lastClickAt   time.Time
+
 	activeTab viewTab
 	showHelp  bool
 	helpID    string
@@ -187,6 +192,8 @@ func NewModel(opts Options) Model {
 		hasDarkBg:    isDark,
 		width:        120,
 		height:       36,
+		zones:        newHitRegistry(),
+		mouseEnabled: true,
 		activeTab:    viewDashboard,
 		spinner:      sp,
 		subViewport:  subVP,
@@ -453,12 +460,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.clearNoticeLater()
 	}
 
-	// 全局 F1 必须在 m.form != nil 分支前拦截，确保表单草稿零丢失。
+	// 全局 F1 帮助与 F2/ctrl+g 鼠标切换必须在 m.form != nil 分支前拦截，确保草稿零丢失。
 	if kp, ok := msg.(tea.KeyPressMsg); ok {
 		key := kp.String()
 		if key == "f1" {
 			m.toggleHelp()
 			return m, nil
+		}
+		if key == "f2" || key == "ctrl+g" {
+			return m.toggleMouseMode()
 		}
 		if m.showHelp {
 			return m.handleHelpKey(key)
@@ -466,6 +476,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.form == nil {
 			m.lastKey = key
 		}
+	}
+
+	if mc, ok := msg.(tea.MouseClickMsg); ok {
+		return m.handleMouseClick(mc)
+	}
+	if mw, ok := msg.(tea.MouseWheelMsg); ok {
+		return m.handleMouseWheel(mw)
 	}
 
 	// 弹窗表单打开时优先消费其余按键与消息。
@@ -505,13 +522,13 @@ func (m Model) handleHelpKey(key string) (tea.Model, tea.Cmd) {
 
 func (m Model) isBusySafeKey(key string) bool {
 	switch key {
-	case "ctrl+c", "q", "?", "f1", "esc", "ctrl+t":
+	case "ctrl+c", "q", "?", "f1", "f2", "ctrl+g", "esc", "ctrl+t":
 		return true
 	case "1", "2", "3", "4", "5", "6", "tab", "shift+tab", "[", "]":
 		return true
 	case "h", "l", "left", "right", "j", "k", "up", "down", "pgup", "pgdown":
 		return true
-	case "f":
+	case "f", "c":
 		return m.activeTab == viewSubscription
 	case "L":
 		return m.activeTab == viewCore
@@ -547,6 +564,8 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.activeTab = viewSubscription
 			m.refreshSubPreview()
 			return m, nil
+		case "c":
+			return m, m.copyInitSuccessSubURL()
 		}
 		return m, nil
 	}
@@ -643,12 +662,17 @@ func (m Model) toggleTheme() (tea.Model, tea.Cmd) {
 	return m, m.clearNoticeLater()
 }
 
-// View 渲染 Bubble Tea v2 的 tea.View（启用 AltScreen 与窗口标题）。
+// View 渲染 Bubble Tea v2 的 tea.View（启用 AltScreen、窗口标题与按需鼠标模式）。
 func (m Model) View() tea.View {
 	content := m.renderLayout()
 	v := tea.NewView(content)
 	v.AltScreen = true
 	v.WindowTitle = "sing-box-aio"
+	if m.mouseEnabled {
+		v.MouseMode = tea.MouseModeCellMotion
+	} else {
+		v.MouseMode = tea.MouseModeNone
+	}
 	return v
 }
 
@@ -704,7 +728,7 @@ func (m Model) renderLayout() string {
 	if gap > 0 {
 		upper += strings.Repeat("\n", gap)
 	}
-	return upper + "\n" + footer
+	return m.zones.scanAndStrip(upper + "\n" + footer)
 }
 
 func (m Model) renderHeader(w int) string {
@@ -744,7 +768,7 @@ func (m Model) renderTabBar(w int) string {
 		labels = tabShortLabels
 	}
 	if m.uninitialized {
-		first := m.theme.tabActive.Render("1 " + labels[viewDashboard])
+		first := m.zones.mark("tab:0", m.theme.tabActive.Render("1 "+labels[viewDashboard]))
 		note := m.theme.muted.Render("初始化完成后解锁全部管理页面")
 		return truncateVisual(first+"  "+note, w)
 	}
@@ -752,14 +776,16 @@ func (m Model) renderTabBar(w int) string {
 	items := make([]string, 0, viewCount)
 	for i := range viewCount {
 		label := fmt.Sprintf("%d %s", i+1, labels[i])
+		var pill string
 		switch {
 		case m.form != nil:
-			items = append(items, m.theme.tabDim.Render(label))
+			pill = m.theme.tabDim.Render(label)
 		case i == m.activeTab:
-			items = append(items, m.theme.tabActive.Render(label))
+			pill = m.theme.tabActive.Render(label)
 		default:
-			items = append(items, m.theme.tabIdle.Render(label))
+			pill = m.theme.tabIdle.Render(label)
 		}
+		items = append(items, m.zones.mark(fmt.Sprintf("tab:%d", i), pill))
 	}
 	return truncateVisual(strings.Join(items, " "), w)
 }
@@ -788,8 +814,9 @@ func (m Model) renderFooter(w int) string {
 	case m.form != nil:
 		text = m.formFooterHint()
 	case m.initSuccess != nil:
-		text = m.theme.hint("Enter/Esc", "进入管理面板") + " · " +
-			m.theme.hint("s", "全部订阅格式") + " · " +
+		text = m.theme.hint("c", "复制链接") + " · " +
+			m.theme.hint("Enter/Esc", "管理面板") + " · " +
+			m.theme.hint("s", "全部格式") + " · " +
 			m.theme.hint("F1/?", "帮助")
 	case m.uninitialized:
 		text = m.theme.hint("↑/↓", "选择") + " · " +
@@ -808,8 +835,38 @@ func (m Model) renderFooter(w int) string {
 			text = global
 		}
 	}
-	line := m.theme.footer.Render(truncateVisual(text, w))
+
+	right := m.renderFooterCapsules(w)
+	rightW := lipgloss.Width(right)
+	leftMax := max(w-rightW-2, 0)
+	left := truncateVisual(text, leftMax)
+	gap := max(w-lipgloss.Width(left)-rightW, 1)
+	if left == "" {
+		return m.theme.renderDivider(w) + "\n" + truncateVisual(right, w)
+	}
+	line := m.theme.footer.Render(left) + strings.Repeat(" ", gap) + right
 	return m.theme.renderDivider(w) + "\n" + line
+}
+
+func (m Model) renderFooterCapsules(w int) string {
+	mouseLabel := "[鼠标:开 F2]"
+	if !m.mouseEnabled {
+		mouseLabel = "[划词 F2]"
+	}
+	themeLabel := "[主题 ^T]"
+	helpLabel := "[帮助 F1]"
+	if w < 96 {
+		mouseLabel = "[鼠标:开]"
+		if !m.mouseEnabled {
+			mouseLabel = "[划词]"
+		}
+		themeLabel = "[主题]"
+		helpLabel = "[帮助]"
+	}
+	mouseBtn := m.zones.mark("footer:mouse", m.theme.toolCapsule(mouseLabel, !m.mouseEnabled))
+	themeBtn := m.zones.mark("footer:theme", m.theme.toolCapsule(themeLabel, false))
+	helpBtn := m.zones.mark("footer:help", m.theme.toolCapsule(helpLabel, m.showHelp))
+	return mouseBtn + " " + themeBtn + " " + helpBtn
 }
 
 func (m Model) contextHints() string {
@@ -823,7 +880,7 @@ func (m Model) contextHints() string {
 	case viewRouting:
 		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("a", "更多操作")
 	case viewSubscription:
-		return m.theme.hint("←/→", "切格式") + " " + m.theme.hint("↑/↓", "滚动") + " " + m.theme.hint("a", "订阅与推送")
+		return m.theme.hint("←/→", "切格式") + " " + m.theme.hint("c", "复制") + " " + m.theme.hint("a", "订阅与推送")
 	case viewCore:
 		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "滚动") + " " + m.theme.hint("a", "内核与维护")
 	default:
@@ -832,13 +889,15 @@ func (m Model) contextHints() string {
 }
 
 func (m Model) renderFormOverlay(w int) string {
+	fw := formWidthForWindow(w)
 	header := m.theme.cardTitle.Render("◆ " + m.form.title)
 	sub := ""
 	if m.form.hint != "" {
 		sub = "\n" + m.theme.muted.Render(m.form.hint)
 	}
-	content := header + sub + "\n\n" + m.form.form.View()
-	box := m.theme.modal.Width(formWidthForWindow(w) + 6).Render(content)
+	body := m.form.view(m.theme, m.zones, fw)
+	content := header + sub + "\n\n" + body
+	box := m.zones.mark("modal:box", m.theme.modal.Width(fw+6).Render(content))
 	return lipgloss.Place(w, max(m.height-8, 12), lipgloss.Center, lipgloss.Center, box)
 }
 
@@ -855,7 +914,7 @@ func (m Model) renderBusyOverlay(w int) string {
 	for i, step := range m.busySteps {
 		lines = append(lines, m.theme.rowIdle.Render(fmt.Sprintf("%d. %s", i+1, step)))
 	}
-	box := m.theme.modal.Width(min(max(w-8, 48), 76)).Render(strings.Join(lines, "\n"))
+	box := m.zones.mark("modal:box", m.theme.modal.Width(min(max(w-8, 48), 76)).Render(strings.Join(lines, "\n")))
 	return lipgloss.Place(w, max(m.height-8, 12), lipgloss.Center, lipgloss.Center, box)
 }
 
@@ -874,6 +933,7 @@ func (m *Model) syncViewports() {
 	m.coreOverride.SetHeight(max(m.height-15, 6))
 	if m.form != nil {
 		m.form.setWidth(m.width)
+		m.form.setHeight(m.height)
 	}
 }
 

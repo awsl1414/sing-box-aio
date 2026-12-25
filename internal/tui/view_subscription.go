@@ -39,6 +39,8 @@ func (m Model) updateSubscription(kp tea.KeyPressMsg, key string) (tea.Model, te
 		var cmd tea.Cmd
 		m.subViewport, cmd = m.subViewport.Update(kp)
 		return m, cmd
+	case "c":
+		return m, m.copySubscriptionFromSubView()
 	case "a":
 		return m, m.openSubscriptionActionMenu()
 	default:
@@ -528,14 +530,18 @@ func (m Model) renderSubscription(w int) string {
 
 	fmtTabs := make([]string, 0, subFmtCount)
 	for i := range subFmtCount {
+		var pill string
 		if i == m.subFmt {
-			fmtTabs = append(fmtTabs, m.theme.subActive.Render(subFormatLabels[i]))
+			pill = m.theme.subActive.Render(subFormatLabels[i])
 		} else {
-			fmtTabs = append(fmtTabs, m.theme.subIdle.Render(subFormatLabels[i]))
+			pill = m.theme.subIdle.Render(subFormatLabels[i])
 		}
+		fmtTabs = append(fmtTabs, m.zones.mark(fmt.Sprintf("sub:fmt:%d", i), pill))
 	}
 
-	topCard := m.theme.renderCard("通用订阅链接与服务状态", statusLine, w, false)
+	subBtns := m.zones.mark("sub:copy", m.theme.uiButton("[ 复制订阅 (c) ]", true)) + "  " +
+		m.zones.mark("sub:menu", m.theme.uiButton("[ 快捷操作 (a) ]", false))
+	topCard := m.theme.renderCard("通用订阅链接与服务状态", statusLine+"\n"+subBtns, w, false)
 	parts := []string{topCard}
 	if len(m.gitlabLinks) > 0 {
 		glLines := make([]string, 0, len(m.gitlabLinks)+1)
@@ -547,7 +553,7 @@ func (m Model) renderSubscription(w int) string {
 		}
 		parts = append(parts, m.theme.renderCard("GitLab Raw 订阅直链", strings.Join(glLines, "\n"), w, false))
 	}
-	previewTitle := fmt.Sprintf("订阅预览 — %s（%d%%）  ·  ←/→ 切格式 · ↑/↓ 滚动", subFormatLabels[m.subFmt], int(m.subViewport.ScrollPercent()*100))
+	previewTitle := fmt.Sprintf("订阅预览 — %s（%d%%）  ·  点击切格式 · 滚轮滚动 · c 复制", subFormatLabels[m.subFmt], int(m.subViewport.ScrollPercent()*100))
 	if m.gitlabShowQR && len(m.gitlabLinks) > 0 {
 		previewTitle = fmt.Sprintf("GitLab Raw 直链二维码（%d%%）", int(m.subViewport.ScrollPercent()*100))
 	}
