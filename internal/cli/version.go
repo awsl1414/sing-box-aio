@@ -10,7 +10,7 @@ import (
 )
 
 func newVersionCommand(opts *Options) *cobra.Command {
-	return &cobra.Command{
+	return markPrivilegeNone(&cobra.Command{
 		Use:   "version",
 		Short: "输出二进制版本与构建信息",
 		Args:  exactArgs(0),
@@ -38,5 +38,5 @@ func newVersionCommand(opts *Options) *cobra.Command {
 			)
 			return err
 		},
-	}
+	})
 }

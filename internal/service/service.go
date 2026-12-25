@@ -259,6 +259,9 @@ func (s *Service) loadState() (*state.State, error) {
 	}
 	st, err := s.deps.Store.Load()
 	if err != nil {
+		if app.IsPermissionError(err) {
+			return nil, app.PermissionError("permission_denied", fmt.Sprintf("无权读取状态文件 %s: %v", s.deps.Store.Path(), err), err)
+		}
 		if errors.Is(err, state.ErrNotFound) {
 			return nil, app.NotFoundError("state_not_found", fmt.Sprintf("未找到状态文件 %s，请先执行 init", s.deps.Store.Path()), err)
 		}
@@ -275,6 +278,9 @@ func (s *Service) saveState(st *state.State) error {
 		return app.SystemError("store_missing", "未配置状态存储", nil)
 	}
 	if err := s.deps.Store.Save(st); err != nil {
+		if app.IsPermissionError(err) {
+			return app.PermissionError("permission_denied", fmt.Sprintf("无权保存状态文件 %s: %v", s.deps.Store.Path(), err), err)
+		}
 		if errors.Is(err, state.ErrValidation) {
 			return app.ValidationError("state_invalid", fmt.Sprintf("状态校验失败: %v", err), err)
 		}
@@ -339,7 +345,11 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	var st *state.State
 	if s.deps.Store != nil {
 		existing, err := s.deps.Store.Load()
-		if err == nil && existing != nil && !opts.Force {
+		if err != nil {
+			if app.IsPermissionError(err) {
+				return nil, app.PermissionError("permission_denied", fmt.Sprintf("无权读取状态文件 %s: %v", s.deps.Store.Path(), err), err)
+			}
+		} else if existing != nil && !opts.Force {
 			return nil, app.ValidationError("already_initialized", fmt.Sprintf("检测到已有状态文件 %s，如需重新初始化请指定 Force", s.deps.Store.Path()), nil)
 		}
 	}
@@ -2699,6 +2709,8 @@ func (s *Service) applySubServerChange(ctx context.Context, st *state.State, svc
 		if loaded, err := s.deps.Store.Load(); err == nil {
 			oldState = loaded
 			hadOldState = true
+		} else if app.IsPermissionError(err) {
+			return nil, app.PermissionError("permission_denied", fmt.Sprintf("无权读取旧 state.json: %v", err), err)
 		} else if !errors.Is(err, state.ErrNotFound) {
 			return nil, app.SystemError("sub_server_backup_state_failed", fmt.Sprintf("备份旧 state.json 失败: %v", err), err)
 		}

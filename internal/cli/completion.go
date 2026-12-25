@@ -9,7 +9,7 @@ import (
 )
 
 func newCompletionCommand() *cobra.Command {
-	return &cobra.Command{
+	return markPrivilegeNone(&cobra.Command{
 		Use:       "completion <bash|zsh|fish>",
 		Short:     "生成 Shell 自动补全脚本",
 		ValidArgs: []string{"bash", "zsh", "fish"},
@@ -32,5 +32,5 @@ func newCompletionCommand() *cobra.Command {
 				)
 			}
 		},
-	}
+	})
 }

@@ -46,7 +46,7 @@ func newDoctorCommand(opts *Options) *cobra.Command {
 	cmd.Flags().StringVar(&peer, "peer", "", "可选对端主机名或 IP（用于双栈 ICMP/TCP 探测）")
 	cmd.Flags().IntVar(&port, "port", 443, "TCP 建连探测端口")
 	cmd.Flags().IntVar(&count, "count", 10, "每个地址族 ICMP/TCP 探测次数（最大 50）")
-	return cmd
+	return markPrivilegeNone(cmd)
 }
 
 func renderDoctorReport(w io.Writer, report *sys.DoctorReport) error {

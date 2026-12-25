@@ -108,6 +108,9 @@ func (s *Service) ApplyWithOptions(ctx context.Context, st *state.State, opts Ap
 		if loadErr == nil {
 			oldState = loaded
 			hadOldState = true
+		} else if app.IsPermissionError(loadErr) {
+			_ = os.Remove(tmpPath)
+			return nil, app.PermissionError("permission_denied", fmt.Sprintf("无权读取旧 state.json: %v", loadErr), loadErr)
 		} else if !errors.Is(loadErr, state.ErrNotFound) {
 			_ = os.Remove(tmpPath)
 			return nil, app.SystemError("apply_load_old_state_failed", fmt.Sprintf("备份旧 state.json 失败: %v", loadErr), loadErr)

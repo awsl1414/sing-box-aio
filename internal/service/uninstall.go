@@ -56,7 +56,12 @@ func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 	)
 
 	if s.deps.Store != nil {
-		if st, err := s.deps.Store.Load(); err == nil && st != nil {
+		st, err := s.deps.Store.Load()
+		if err != nil {
+			if app.IsPermissionError(err) {
+				return nil, app.PermissionError("permission_denied", fmt.Sprintf("无权读取状态文件 %s: %v", s.deps.Store.Path(), err), err)
+			}
+		} else if st != nil {
 			configPath = configPathOf(st)
 			if p := strings.TrimSpace(st.Routing.Ruleset.CacheDir); p != "" {
 				cacheDir = p

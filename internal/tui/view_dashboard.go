@@ -11,6 +11,7 @@ import (
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/awsl1414/sing-box-aio/internal/app"
 	"github.com/awsl1414/sing-box-aio/internal/render"
 	"github.com/awsl1414/sing-box-aio/internal/service"
 	"github.com/awsl1414/sing-box-aio/internal/state"
@@ -199,6 +200,9 @@ func (m *Model) runInitCmd(opts service.InitOptions) tea.Cmd {
 					}
 				}
 			}
+		} else if app.IsPermissionError(loadErr) {
+			out.Err = loadErr
+			return out
 		}
 		return out
 	}
@@ -309,6 +313,12 @@ func (m *Model) openInitForm() tea.Cmd {
 func (m Model) renderDashboard(w int) string {
 	if !m.loaded {
 		return m.theme.renderCard("正在加载", m.spinner.View()+" 正在采集服务器环境、服务与证书状态...", w, true)
+	}
+	if m.loadErr != nil && m.status == nil {
+		if app.IsPermissionError(m.loadErr) {
+			return m.theme.renderCard("权限不足", tuiPermissionHint, w, false)
+		}
+		return m.theme.renderCard("加载状态失败", formatTUIError("无法加载系统状态", m.loadErr)+"\n\n按 r 重试 · 按 q 退出", w, false)
 	}
 	if m.uninitialized || m.status == nil {
 		return m.renderWelcomeOnboarding(w)

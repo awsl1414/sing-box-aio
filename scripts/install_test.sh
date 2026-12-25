@@ -175,7 +175,12 @@ if command -v curl >/dev/null 2>&1; then
     link_target="$(readlink "${INSTALL_OK}/sbaio")"
     run_out="$("${INSTALL_OK}/sbaio")"
     if [ "$mode" = "755" ] && [ "$link_target" = "sing-box-aio" ] && [ "$run_out" = "mock-sing-box-aio-amd64" ]; then
-        assert_contains "$out_ok" "sbaio init" "next steps init"
+        if [ "$(id -u)" -eq 0 ]; then
+            assert_contains "$out_ok" "sbaio init" "next steps init"
+        else
+            assert_contains "$out_ok" "sudo sbaio" "next steps sudo panel"
+            assert_contains "$out_ok" "sudo sbaio init" "next steps sudo init"
+        fi
         assert_contains "$out_ok" "sbaio --help" "next steps help"
         assert_no_temp_files "$INSTALL_OK" "install ok"
         pass "valid SHA256 file:// install creates 0755 binary and relative sbaio symlink"
@@ -303,6 +308,64 @@ if sh "$INSTALL_SH" --version >/dev/null 2>&1; then
 else
     pass "missing option value rejected"
 fi
+
+# 10. 不可写 INSTALL_DIR 前置拦截（零下载）与 --dry-run 放行
+RO_DIR="${TEST_ROOT}/readonly-bin"
+mkdir -p "$RO_DIR"
+chmod 0555 "$RO_DIR"
+
+SPY_BIN_DIR="${TEST_ROOT}/spy-dl"
+SPY_LOG="${TEST_ROOT}/spy-dl.log"
+mkdir -p "$SPY_BIN_DIR"
+cat >"${SPY_BIN_DIR}/curl" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>"${SPY_LOG}"
+exit 99
+EOF
+chmod 0755 "${SPY_BIN_DIR}/curl"
+for tool in sh uname tr dirname id mktemp awk; do
+    tool_path="$(command -v "$tool" || true)"
+    if [ -n "$tool_path" ]; then
+        ln -sf "$tool_path" "${SPY_BIN_DIR}/${tool}"
+    fi
+done
+
+if dry_ro_out="$(SBAIO_OS=Linux SBAIO_ARCH=x86_64 sh "$INSTALL_SH" --dry-run --install-dir "$RO_DIR" 2>&1)"; then
+    assert_contains "$dry_ro_out" "Target binary: ${RO_DIR}/sing-box-aio" "dry-run unwritable plan"
+    pass "--dry-run succeeds on unwritable install directory"
+else
+    fail "--dry-run failed on unwritable install directory: ${dry_ro_out}"
+fi
+
+if [ "$(id -u)" -eq 0 ]; then
+    printf 'SKIP: unwritable INSTALL_DIR test skipped when running as root\n'
+else
+    if ro_err="$(PATH="$SPY_BIN_DIR" SBAIO_OS=Linux SBAIO_ARCH=x86_64 sh "$INSTALL_SH" \
+        --install-dir "$RO_DIR" \
+        --binary-url "http://127.0.0.1:1/never-downloaded" 2>&1)"; then
+        fail "unwritable INSTALL_DIR should fail before downloading"
+    elif [ -e "$SPY_LOG" ]; then
+        fail "unwritable INSTALL_DIR invoked download before failing: $(cat "$SPY_LOG")"
+    else
+        assert_contains "$ro_err" "(try running with sudo)" "unwritable error sudo hint"
+        assert_contains "$ro_err" "--install-dir ~/.local/bin" "unwritable error local bin hint"
+        pass "unwritable INSTALL_DIR aborts before downloading (0 downloads)"
+    fi
+
+    RO_CHILD="${RO_DIR}/nested/sub/bin"
+    if ro_child_err="$(PATH="$SPY_BIN_DIR" SBAIO_OS=Linux SBAIO_ARCH=x86_64 sh "$INSTALL_SH" \
+        --install-dir "$RO_CHILD" \
+        --binary-url "http://127.0.0.1:1/never-downloaded" 2>&1)"; then
+        fail "non-existent INSTALL_DIR under unwritable ancestor should fail before downloading"
+    elif [ -e "$SPY_LOG" ]; then
+        fail "non-existent INSTALL_DIR under unwritable ancestor invoked download before failing"
+    else
+        assert_contains "$ro_child_err" "(try running with sudo)" "unwritable ancestor sudo hint"
+        assert_contains "$ro_child_err" "--install-dir ~/.local/bin" "unwritable ancestor local bin hint"
+        pass "non-existent INSTALL_DIR under unwritable ancestor aborts before downloading (0 downloads)"
+    fi
+fi
+chmod 0755 "$RO_DIR"
 
 printf '\nSummary: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
