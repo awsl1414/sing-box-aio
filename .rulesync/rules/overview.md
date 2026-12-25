@@ -21,6 +21,7 @@ globs: ["**/*"]
 - **Go 全栈优先**：除极简 POSIX `scripts/install.sh` 引导脚本外，配置渲染、订阅服务、证书自签、WARP 注册、GitLab/Telegram 集成、防火墙适配与 CLI/TUI 均由 Go 原生实现。
 - **单一事实状态模型**：所有运行态配置与订阅由 `state.json` 单向渲染并经 `sing-box check` 原子校验后生效，禁止通过 `sed` 或文本拼接修改配置。
 - **最小侵入原则**：防火墙仅操作独立表/链精准放行所需端口，严禁清空宿主机防火墙、关闭 SELinux 或停用既有 Web 服务。
+- **Git 与工位隔离约束**：禁止在工作目录执行 `git switch`、`git checkout <branch>` 等切换当前分支的操作；禁止未经用户显式授权执行 `git push` 或任何远端发布动作。
 - **统一验证**：完成任何改动后，运行 `make verify`（Agent 同步检查 + OpenSpec 全面校验 + Go 静态检查与测试）。
 
 ## 语言约定

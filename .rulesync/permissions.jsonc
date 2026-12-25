@@ -3,11 +3,27 @@
   "permission": {
     "bash": {
       "git status": "allow",
+      "git status *": "allow",
       "git diff": "allow",
+      "git diff *": "allow",
+      "git log *": "allow",
+      "git show *": "allow",
+      "git add *": "allow",
+      "git commit *": "allow",
       "go test *": "allow",
       "go vet *": "allow",
+      "go build *": "allow",
+      "go mod *": "allow",
+      "gofmt *": "allow",
+      "make *": "allow",
+      "pnpm *": "allow",
+      "sing-box check *": "allow",
+      "sing-box version": "allow",
       "ls *": "allow",
-      "rm -rf *": "deny"
+      "rm -rf *": "deny",
+      "git switch *": "deny",
+      "git checkout *": "deny",
+      "git push *": "deny"
     },
     "edit": {
       "cmd/**": "allow",
@@ -15,7 +31,17 @@
       "docs/**": "allow",
       "scripts/**": "allow",
       "openspec/**": "allow",
-      ".rulesync/**": "allow"
+      ".rulesync/**": "allow",
+      "go.mod": "allow",
+      "go.sum": "allow",
+      "Makefile": "allow",
+      "README.md": "allow",
+      "package.json": "allow",
+      "pnpm-lock.yaml": "allow",
+      "rulesync.jsonc": "allow",
+      "rulesync.lock": "allow",
+      ".gitignore": "allow",
+      ".worktreeinclude": "allow"
     },
     "read": {
       ".env": "deny",
