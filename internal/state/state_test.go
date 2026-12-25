@@ -38,6 +38,12 @@ func TestDefaultStateValidAndSchemaComplete(t *testing.T) {
 	if st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled {
 		t.Fatalf("expected vless_httpupgrade_ech.ech_enabled to default to false")
 	}
+	if DefaultRealitySNI != "learn.microsoft.com" {
+		t.Fatalf("DefaultRealitySNI = %q, want learn.microsoft.com", DefaultRealitySNI)
+	}
+	if st.Protocols.VLESSReality.SNI != DefaultRealitySNI {
+		t.Fatalf("vless_reality.sni = %q, want %q", st.Protocols.VLESSReality.SNI, DefaultRealitySNI)
+	}
 	if st.Protocols.VLESSReality.PrivateKey == "" || st.Protocols.VLESSReality.PublicKey == "" {
 		t.Fatalf("expected generated Reality keypair")
 	}

@@ -125,6 +125,7 @@ type Deps struct {
 	HealthProbe     func(ctx context.Context, st *state.State) error
 	PortAvailable   func(network string, port int) bool
 	DoctorDialer    sys.DialContextFunc
+	SNIProber       func(ctx context.Context, hosts []string) []sys.SNIProbeResult
 	Now             func() time.Time
 	ProbeOptions    sys.ProbeOptions
 	SelfBinaryPath  string
@@ -158,6 +159,11 @@ func NewService(deps Deps) *Service {
 	}
 	if deps.HostProber == nil {
 		deps.HostProber = sys.ProbeHost
+	}
+	if deps.SNIProber == nil {
+		deps.SNIProber = func(ctx context.Context, hosts []string) []sys.SNIProbeResult {
+			return sys.ProbeRealitySNIs(ctx, hosts, sys.DefaultSNIProbeTimeout)
+		}
 	}
 	if deps.APIClient == nil {
 		deps.APIClient = func(st *state.State) ControlAPI {
