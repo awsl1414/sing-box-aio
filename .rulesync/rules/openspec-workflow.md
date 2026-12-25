@@ -19,6 +19,6 @@ globs: ["openspec/**"]
 
 ## 操作约定
 
-- 迭代顺序参考 `docs/ARCHITECTURE.md` 中的 M0–M5 路线图。
+- 迭代顺序与阶段目标参考 `docs/ROADMAP.md`。
 - 每次变更完成后运行 `make spec-validate` 确保格式与归档任务合规。
 - 只有代码实现、测试通过且 `tasks.md` 全部勾选后，才允许执行 `make spec-archive CHANGE=<change-name>` 将增量合并进 `openspec/specs/`。

@@ -11,8 +11,10 @@ globs: ["**/*"]
 
 ## 关键文档
 
-- 目标功能树与范围边界：`docs/FEATURE_TREE.md`
-- 架构设计、状态模型与迭代路线图：`docs/ARCHITECTURE.md`
+- 项目快速开始与总览：`README.md`
+- 产品功能树与范围边界：`docs/FEATURE_TREE.md`
+- 系统架构、模块分层与状态模型：`docs/ARCHITECTURE.md`
+- 里程碑与演进路线图：`docs/ROADMAP.md`
 
 ## 底层场景与产品第一性原理
 
@@ -26,6 +28,7 @@ globs: ["**/*"]
 
 - **易用优先、功能齐全（贯穿入门与专业全层级）**：易用优先不是精简功能或只针对小白，而是在保持完整专业能力（多协议调优、证书治理、精细分流、隧道出口、脚本自动化等）的前提下，让入门与专业场景都具备低心智负担与高效率——交互路径统一不割裂、渐进分层披露、拒绝双重否定开关/裸底层报错/无引导死胡同，危险操作默认安全取消并提供清晰二次确认。
 - **中文优先（全链路中文体验）**：任何面向用户的环节均以自然、通俗的简体中文为默认语言（必要技术名词采用「通俗中文 + 括号术语」过渡），涵盖 TUI、CLI 人类输出、错误与修复提示、安装引导、规则、Spec、文档与提交说明。
+- **文件职责分明（单一职责，避免混淆与冗余）**：每个文档、规则、Spec 与代码模块只承担单一清晰职责，禁止互相夹杂重复内容（例如 `README.md` 只做总览与快速开始、`docs/FEATURE_TREE.md` 只管产品能力边界、`docs/ARCHITECTURE.md` 只管系统架构与状态模型、`docs/ROADMAP.md` 只管里程碑与演进路线、`openspec/specs/` 只管交付级行为规格）；功能或架构发生实质演进时同步更新对应单一职责文档。
 - **单一配置源（Agent）**：所有 Agent 规则、技能、命令、子代理、Hook、权限与 MCP 配置只修改 `.rulesync/` 与 `rulesync.jsonc`，禁止手改生成的工具目录（如 `CLAUDE.md`、`AGENTS.md`、`.claude/`、`.cursor/`、`.codex/`、`.agents/`）。
 - **Spec 优先**：新增或修改行为前，先在 `openspec/changes/` 中编写或更新变更提案（`proposal.md`、`specs/`、`design.md`、`tasks.md`），校验通过后再写代码。
 - **Go 全栈优先**：除极简 POSIX `scripts/install.sh` 引导脚本外，配置渲染、订阅服务、证书自签、WARP 注册、GitLab/Telegram 集成、防火墙适配与 CLI/TUI 均由 Go 原生实现。
