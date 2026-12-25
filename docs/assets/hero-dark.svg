@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="270" viewBox="0 0 1200 270" role="img" aria-label="sing-box-aio — Go 单二进制多协议代理与分流管理套件">
+  <defs>
+    <linearGradient id="bg-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="55%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#111C33"/>
+    </linearGradient>
+    <radialGradient id="glow-cyan" cx="0.82" cy="0.18" r="0.55">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-emerald" cx="0.14" cy="0.88" r="0.5">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent-line" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="50%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#60A5FA"/>
+    </linearGradient>
+    <linearGradient id="icon-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#94A3B8" fill-opacity="0.12"/>
+    </pattern>
+  </defs>
+
+  <rect x="1" y="1" width="1198" height="268" rx="18" fill="url(#bg-dark)" stroke="#1E293B" stroke-width="1.5"/>
+  <rect x="1" y="1" width="1198" height="268" rx="18" fill="url(#dot-grid)"/>
+  <rect x="1" y="1" width="1198" height="268" rx="18" fill="url(#glow-cyan)"/>
+  <rect x="1" y="1" width="1198" height="268" rx="18" fill="url(#glow-emerald)"/>
+
+  <rect x="280" y="1" width="640" height="2" rx="1" fill="url(#accent-line)" opacity="0.85"/>
+
+  <g transform="translate(64, 62)">
+    <rect x="0" y="0" width="96" height="96" rx="22" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
+    <rect x="1" y="1" width="94" height="94" rx="21" fill="url(#icon-grad)" fill-opacity="0.08"/>
+    <path d="M24 34 L38 48 L24 62" fill="none" stroke="url(#icon-grad)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="45" y1="62" x2="62" y2="62" stroke="#22D3EE" stroke-width="4.5" stroke-linecap="round"/>
+    <circle cx="68" cy="30" r="4.5" fill="#34D399"/>
+    <circle cx="52" cy="30" r="3" fill="#22D3EE" opacity="0.75"/>
+    <circle cx="68" cy="44" r="3" fill="#60A5FA" opacity="0.85"/>
+    <line x1="55" y1="30" x2="63.5" y2="30" stroke="#94A3B8" stroke-width="1.5" opacity="0.6"/>
+    <line x1="68" y1="34.5" x2="68" y2="41" stroke="#94A3B8" stroke-width="1.5" opacity="0.6"/>
+  </g>
+
+  <text x="192" y="110" font-family="'JetBrains Mono', 'Maple Mono NF CN', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="46" font-weight="700" fill="#F8FAFC" letter-spacing="-1">sing-box-aio</text>
+
+  <g transform="translate(534, 79)">
+    <rect x="0" y="0" width="166" height="32" rx="16" fill="#0E7490" fill-opacity="0.28" stroke="#22D3EE" stroke-opacity="0.55" stroke-width="1"/>
+    <circle cx="18" cy="16" r="4" fill="#34D399"/>
+    <text x="30" y="21" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="13.5" font-weight="600" fill="#67E8F9">sing-box &gt;= 1.14</text>
+  </g>
+
+  <text x="192" y="148" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="18.5" font-weight="500" fill="#CBD5E1">面向「海外 VPS + 国内日常使用」的 Go 单二进制多协议代理、全本地化订阅与分流套件</text>
+
+  <g transform="translate(192, 182)" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="500">
+    <g transform="translate(0, 0)">
+      <rect x="0" y="0" width="176" height="34" rx="10" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+      <text x="88" y="22" text-anchor="middle" fill="#E2E8F0">8 大现代入站协议</text>
+    </g>
+    <g transform="translate(190, 0)">
+      <rect x="0" y="0" width="188" height="34" rx="10" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+      <text x="94" y="22" text-anchor="middle" fill="#E2E8F0">全本地化中文订阅与 QR</text>
+    </g>
+    <g transform="translate(392, 0)">
+      <rect x="0" y="0" width="184" height="34" rx="10" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+      <text x="92" y="22" text-anchor="middle" fill="#E2E8F0">CLI / TUI 双一等公民</text>
+    </g>
+    <g transform="translate(590, 0)">
+      <rect x="0" y="0" width="178" height="34" rx="10" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+      <text x="89" y="22" text-anchor="middle" fill="#E2E8F0">原子校验与自动回滚</text>
+    </g>
+  </g>
+
+  <g transform="translate(972, 46)" opacity="0.92">
+    <rect x="0" y="0" width="172" height="178" rx="12" fill="#0B1324" stroke="#1E293B" stroke-width="1.2"/>
+    <circle cx="16" cy="16" r="3.5" fill="#F87171"/>
+    <circle cx="28" cy="16" r="3.5" fill="#FBBF24"/>
+    <circle cx="40" cy="16" r="3.5" fill="#34D399"/>
+    <text x="54" y="20" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="10.5" fill="#64748B">sbaio status</text>
+    <line x1="12" y1="30" x2="160" y2="30" stroke="#1E293B" stroke-width="1"/>
+    <g font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="11">
+      <circle cx="18" cy="48" r="3.5" fill="#34D399"/><text x="29" y="52" fill="#E2E8F0">VLESS-Reality</text>
+      <circle cx="18" cy="70" r="3.5" fill="#34D399"/><text x="29" y="74" fill="#E2E8F0">Hysteria-2</text>
+      <circle cx="18" cy="92" r="3.5" fill="#34D399"/><text x="29" y="96" fill="#E2E8F0">AnyTLS</text>
+      <circle cx="18" cy="114" r="3.5" fill="#34D399"/><text x="29" y="118" fill="#E2E8F0">TUIC-v5</text>
+      <circle cx="18" cy="136" r="3.5" fill="#22D3EE"/><text x="29" y="140" fill="#94A3B8">NaiveProxy</text>
+      <circle cx="18" cy="158" r="3.5" fill="#60A5FA"/><text x="29" y="162" fill="#94A3B8">HU + ECH</text>
+    </g>
+  </g>
+</svg>

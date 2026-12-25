@@ -1,41 +1,89 @@
-# sing-box-aio
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
+    <img alt="sing-box-aio — Go 单二进制多协议代理与分流管理套件" src="docs/assets/hero-dark.svg" width="100%" />
+  </picture>
 
-面向**「海外 VPS 建梯 + 国内日常使用」**场景的 **Go 单二进制** `sing-box`（`>= 1.14`，前瞻兼容 `1.15`）全功能管理套件，集多协议共存、全本地化订阅分发与双端分流于一体。
+  <p>
+    <a href="https://github.com/awsl1414/sing-box-aio/releases"><img alt="Release" src="https://img.shields.io/github/v/release/awsl1414/sing-box-aio?style=flat-square&color=22D3EE&labelColor=0F172A" /></a>
+    <img alt="Go 1.26+" src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&labelColor=0F172A" />
+    <img alt="sing-box >= 1.14" src="https://img.shields.io/badge/sing--box-%3E%3D%201.14-34D399?style=flat-square&labelColor=0F172A" />
+    <img alt="Platform" src="https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-60A5FA?style=flat-square&labelColor=0F172A" />
+    <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-FBBF24?style=flat-square&labelColor=0F172A" /></a>
+  </p>
+
+  <p>
+    <strong>简体中文</strong> · <a href="README.en.md">English</a>
+  </p>
+
+  <p>
+    面向<strong>「海外 VPS 建梯 + 国内日常使用」</strong>场景的 <strong>Go 单二进制</strong> <code>sing-box</code>（<code>&gt;= 1.14</code>，前瞻兼容 <code>1.15</code>）全功能管理套件，<br />
+    集多协议共存、全本地化订阅分发与双端分流于一体。
+  </p>
+</div>
+
+---
+
+## 一键安装到开箱可用
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/awsl1414/sing-box-aio/main/scripts/install.sh | sudo sh
+sudo sbaio
+```
+
+<div align="center">
+  <img src="docs/assets/install-init.gif" alt="从一键安装到极速初始化：自动校验安装、端口冲突透明提示、实时多步部署与同屏扫码交付" width="96%" />
+  <br />
+  <sub>真机实录（Ubuntu Linux x86_64）：一键脚本 SHA-256 校验安装 → 443 端口占用透明提示（不静默改配、不停宿主机服务）→ 实时多步部署 → 部署成功同屏扫码</sub>
+</div>
+
+> 安装脚本自动识别 Linux `amd64` / `arm64`，注册 `/usr/local/bin/sing-box-aio` 及快捷命令 `sbaio`；如需非特权目录安装，可追加 `-- --install-dir ~/.local/bin`。也支持通过 `sudo sbaio init` 直接以命令行完成初始化。
+
+---
 
 ## 核心亮点
 
 - **零弃用现代规范**：基于 `sing-box >= 1.14` 原生语法生成全部配置，每次变更先经 `sing-box check` 静态校验再原子替换生效，失败自动回滚。
-- **开箱即用与透明可控**：默认启用免域名主力 3 协议（VLESS-Reality / Hysteria2 / AnyTLS）；初始化前置检测端口冲突并交由用户显式决策，拒绝静默改配。
+- **开箱即用与透明可控**：默认启用免域名主力 3 协议（VLESS-Reality / Hysteria-2 / AnyTLS）；初始化前置检测端口冲突并交由用户显式决策，拒绝静默改配。
 - **协议就绪分级**：覆盖 8 大入站协议（5 项免域名即开即用 + 3 项需显式配置证书/CDN），提供启用前置检查与兼容性说明。
 - **全本地化中文订阅**：内置独立 HTTP/TLS 订阅服务与规则集自托管，统一输出中文 + Emoji 分组（如 `🚀 节点选择`、`🤖 AI 服务`、`🎯 全球直连`），支持 Sing-box / Mihomo / 通用 URI / 二维码。
-- **实测弱网优化**：内置只读网络体检（`doctor`）、双栈节点与栈隔离自动测速、CDN 多优选地址、可选 Hysteria2 Brutal 与无环链式外部出口。
+- **实测弱网优化**：内置只读网络体检（`doctor`）、双栈节点与栈隔离自动测速、CDN 多优选地址、可选 Hysteria-2 Brutal 与无环链式外部出口。
 - **CLI / TUI 双一等公民**：命令行与现代终端界面功能 100% 对等，支持浅/深双主题、全局鼠标交互、OSC 52 复制、`F1` 零丢态帮助与非 root 友好 `sudo` 引导。
 
-## 快速开始
+---
 
-### 一键安装（Linux `amd64` / `arm64`）
+## 交互面板预览
+
+<div align="center">
+  <img src="docs/assets/demo.gif" alt="sing-box-aio TUI 面板漫游：仪表盘、8 大协议、证书中心、分流策略、同屏订阅二维码与 F1 上下文帮助" width="96%" />
+  <br />
+  <sub>全功能 TUI 漫游：6 大视图即时切换 · 8 大协议就绪分级与端口跳跃 · 中文分流预设 · 同屏二维码与 Sing-box / Mihomo 配置预览 · F1 零丢态帮助</sub>
+</div>
+
+<br />
+
+<details>
+<summary><strong>展开查看高清静态细节（同屏订阅二维码 · 浅色终端主题适配）</strong></summary>
+
+<br />
+
+| 全本地化订阅与同屏二维码（深色主视觉） | 自适应浅色终端主题（`Ctrl+T` 随时切换） |
+| :---: | :---: |
+| <img src="docs/assets/tui-subscription-qr.png" alt="全本地化订阅预览与居中二维码" width="100%" /> | <img src="docs/assets/tui-dashboard-light.png" alt="自适应浅色终端主题仪表盘" width="100%" /> |
+
+</details>
+
+---
+
+## 高频 CLI 命令
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/awsl1414/sing-box-aio/main/scripts/install.sh | sudo sh
-```
-
-安装完成后自动注册 `/usr/local/bin/sing-box-aio` 及快捷命令 `sbaio`。如需非特权目录安装，可追加 `-- --install-dir ~/.local/bin`。
-
-### 启动交互面板与初始化
-
-```bash
-sudo sbaio              # TTY 下启动交互式 TUI 管理面板与向导
-sudo sbaio init         # 也可直接通过命令行完成初始化
-```
-
-### 高频 CLI 命令
-
-```bash
-sbaio doctor            # 只读网络能力与双栈 ICMP/TCP P90 体检（免 root）
-sudo sbaio status       # 查看内核、协议端口、证书、防火墙与订阅总览
-sudo sbaio proto list   # 查看 8 大协议运行状态与就绪检查
+sbaio doctor                       # 只读网络能力与双栈 ICMP/TCP P90 体检（免 root）
+sudo sbaio status                  # 查看内核、协议端口、证书、防火墙与订阅总览
+sudo sbaio proto list              # 查看 8 大协议运行状态与就绪检查
 sudo sbaio route preset set full   # 切换为精细全分组分流预设
-sudo sbaio sub show     # 查看本地渲染的订阅链接与接入信息
+sudo sbaio sub show                # 查看本地渲染的订阅链接与接入信息
 ```
 
 > 所有业务子命令均支持 `--json` 机器可读输出与 `--yes` 非交互确认，可运行 `sbaio --help` 或 `sbaio completion <bash|zsh|fish>` 获取完整用法。
@@ -60,3 +108,7 @@ go test -race ./...     # 运行带竞态检测的 Go 单元测试
 ```
 
 > 运行 `make help` 查看全部常用工程命令。
+
+## 开源协议
+
+本项目基于 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 开源发布：允许自由使用、修改与分发，但任何修改后的衍生版本在分发时必须以相同 GPL-3.0 协议开放完整源代码，禁止修改后闭源分发。
