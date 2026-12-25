@@ -124,7 +124,7 @@ func TestStoreSaveLoadPermissionsAndErrors(t *testing.T) {
 		t.Fatalf("loaded hostname_tag = %q, want test-vps", loaded.Server.HostnameTag)
 	}
 
-	// Ensure corrupted JSON is rejected without overwriting the file.
+	// 确认损坏的 JSON 被拒绝且不会覆写原文件。
 	corrupt := []byte("{not-valid-json")
 	if err := os.WriteFile(path, corrupt, 0o600); err != nil {
 		t.Fatalf("write corrupt file: %v", err)
@@ -140,7 +140,7 @@ func TestStoreSaveLoadPermissionsAndErrors(t *testing.T) {
 		t.Fatalf("Load() mutated corrupt file content")
 	}
 
-	// Ensure no leftover temp files remain.
+	// 确认原子保存后不残留临时文件。
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
@@ -566,7 +566,6 @@ func TestRedactedCopyAndExportImport(t *testing.T) {
 		t.Fatalf("RedactedCopy() failed: %v", err)
 	}
 
-	// Verify secrets masked in copy.
 	checks := map[string]string{
 		"core.api.secret":                      redacted.Core.API.Secret,
 		"certificates.providers.dns_api_token": redacted.Certificates.Providers[0].DNSAPIToken,
@@ -606,7 +605,7 @@ func TestRedactedCopyAndExportImport(t *testing.T) {
 		}
 	}
 
-	// Verify original state is untouched.
+	// 确认原 State 未被原地修改。
 	if st.Core.API.Secret != origAPISecret || st.Subscription.Server.Token != origSubToken ||
 		st.Certificates.Managed[0].Remote.SecretKey != "sk-secret" ||
 		st.Routing.ExternalOutbounds[1].Options["private_key"] != "wg-priv-secret" ||
@@ -617,7 +616,6 @@ func TestRedactedCopyAndExportImport(t *testing.T) {
 		t.Fatalf("non-sensitive peer_public_key should remain unredacted")
 	}
 
-	// Verify Export and Import round-trip.
 	srcStore := NewStore(filepath.Join(t.TempDir(), "src.json"))
 	if err := srcStore.Save(st); err != nil {
 		t.Fatalf("srcStore.Save() failed: %v", err)
@@ -647,7 +645,7 @@ func TestRedactedCopyAndExportImport(t *testing.T) {
 		t.Fatalf("imported token mismatch")
 	}
 
-	// Invalid import must leave existing dst.json intact.
+	// 非法导入必须保持既有 dst.json 不变。
 	if _, err := dstStore.Import(strings.NewReader(`{"schema_version":999}`)); !errors.Is(err, ErrUnsupportedSchemaVersion) {
 		t.Fatalf("Import(invalid) error = %v, want ErrUnsupportedSchemaVersion", err)
 	}

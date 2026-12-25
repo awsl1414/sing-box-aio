@@ -15,14 +15,12 @@ import (
 )
 
 const (
-	// DefaultFetchTimeout 是远端证书拉取的默认 HTTP 超时时间。
 	DefaultFetchTimeout = 30 * time.Second
 
 	// DefaultMaxCertBytes 限制单次拉取证书/私钥文件的最大体积，防止异常响应耗尽内存。
 	DefaultMaxCertBytes = 4 << 20
 )
 
-// FetchRequest 描述单次证书与私钥拉取请求。
 type FetchRequest struct {
 	Cert           state.ManagedCert
 	ExistingETag   string
@@ -43,7 +41,6 @@ type Fetcher interface {
 	Fetch(ctx context.Context, req FetchRequest) (*FetchResult, error)
 }
 
-// FetchOptions 控制拉取器的 HTTP 客户端、超时与安全开关。
 type FetchOptions struct {
 	HTTPClient    *http.Client
 	AllowInsecure bool
@@ -52,7 +49,6 @@ type FetchOptions struct {
 	Now           func() time.Time
 }
 
-// NewFetcher 根据 source_type（local / http / webdav / s3）构造对应的拉取器。
 func NewFetcher(sourceType string, opts FetchOptions) (Fetcher, error) {
 	client := opts.HTTPClient
 	if client == nil {

@@ -327,7 +327,6 @@ func TestSystemdServiceAndSchedule(t *testing.T) {
 
 	mgr := NewSystemdManager(ManagerOptions{Runner: r, RootDir: root, RandomizedDelay: 10 * time.Minute})
 
-	// 安装 sing-box 和独立订阅服务
 	if err := mgr.Install(ctx, DefaultSingBoxServiceSpec("/usr/local/bin/sing-box", "/etc/sing-box/config.json")); err != nil {
 		t.Fatalf("Install sing-box: %v", err)
 	}
@@ -363,7 +362,6 @@ func TestSystemdServiceAndSchedule(t *testing.T) {
 		t.Fatalf("splitExecStart failed on quoted binary: cmd=%q args=%q", cmd, args)
 	}
 
-	// 控制、状态与日志
 	for _, fn := range []func(context.Context, string) error{mgr.Start, mgr.Restart, mgr.Reload, mgr.Stop} {
 		if err := fn(ctx, SingBoxServiceName); err != nil {
 			t.Fatalf("control call failed: %v", err)

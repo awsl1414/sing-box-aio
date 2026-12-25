@@ -25,7 +25,6 @@ type AppError struct {
 	Err      error
 }
 
-// Error 返回人类可读的错误消息。
 func (e *AppError) Error() string {
 	if e == nil {
 		return ""
@@ -39,7 +38,6 @@ func (e *AppError) Error() string {
 	return e.Code
 }
 
-// Unwrap 保留底层错误链，便于 errors.Is / errors.As 判定。
 func (e *AppError) Unwrap() error {
 	if e == nil {
 		return nil

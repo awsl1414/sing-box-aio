@@ -18,7 +18,6 @@ import (
 	"time"
 )
 
-// InitSystem 表示宿主机 Init 服务管理器类型。
 type InitSystem string
 
 const (
@@ -54,7 +53,6 @@ var (
 	}
 )
 
-// GeoInfo 描述公网出口 IP 归属地与自治系统信息。
 type GeoInfo struct {
 	IP          string `json:"ip,omitempty"`
 	Country     string `json:"country,omitempty"`
@@ -65,7 +63,6 @@ type GeoInfo struct {
 	Org         string `json:"org,omitempty"`
 }
 
-// HostInfo 汇总宿主机系统、内核、拥塞控制与公网 IP 探测结果。
 type HostInfo struct {
 	OSID              string     `json:"os_id"`
 	OSName            string     `json:"os_name"`
@@ -83,7 +80,6 @@ type HostInfo struct {
 	Geo               GeoInfo    `json:"geo,omitempty"`
 }
 
-// ProbeOptions 控制环境与公网 IP 探测行为，支持注入测试替身与根目录前缀。
 type ProbeOptions struct {
 	Runner        Runner
 	RootDir       string

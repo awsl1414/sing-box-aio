@@ -209,7 +209,7 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 				"tls":      buildClientTLS(sni, pin, []string{"h3"}),
 			}
 			if hops := normalizeHopPortsColon(cfg.HopPorts); len(hops) > 0 {
-				// sing-box 1.14+ Hysteria-2 出站中 server_ports 与 server_port 互斥，且端口范围必须使用冒号分隔（如 "20000:30000"）。
+				// sing-box 1.14+ Hysteria2 出站中 server_ports 与 server_port 互斥，且端口范围必须使用冒号分隔（如 "20000:30000"）。
 				ob["server_ports"] = hops
 				if interval, maxInterval := resolveHopIntervals(cfg.HopIntervalMax); maxInterval != "" {
 					ob["hop_interval"] = interval

@@ -500,7 +500,7 @@ func TestRenderClientSingBoxAllProtocolsAndCloudflared(t *testing.T) {
 	if pins := anytlsTLS["certificate_public_key_sha256"].([]any); len(pins) != 1 || pins[0] != testManagedPin {
 		t.Errorf("anytls certificate_public_key_sha256 = %v, want [%s]", pins, testManagedPin)
 	}
-	// 验证 Hysteria-2 gecko 参数与 bbr_profile。
+	// 验证 Hysteria2 gecko 参数与 bbr_profile。
 	hy2 := tags["sg01-hysteria2"]
 	obfs := hy2["obfs"].(map[string]any)
 	if obfs["type"] != "gecko" || int(obfs["min_packet_size"].(float64)) != 512 || int(obfs["max_packet_size"].(float64)) != 1200 {
@@ -664,7 +664,7 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 				t.Fatalf("yaml.Unmarshal mihomo: %v\n%s", err, string(mhRaw))
 			}
 			assertMihomoNoDanglingRefs(t, mh)
-			// Mihomo 不支持 gecko 混淆，必须跳过不兼容的 Hysteria-2 节点且绝不输出 obfs: gecko。
+			// Mihomo 不支持 gecko 混淆，必须跳过不兼容的 Hysteria2 节点且绝不输出 obfs: gecko。
 			for _, rawProxy := range mh["proxies"].([]any) {
 				pm := rawProxy.(map[string]any)
 				if pm["type"] == "hysteria2" {
@@ -754,7 +754,6 @@ func TestRenderShareLinksBase64AndQR(t *testing.T) {
 		}
 	}
 
-	// 验证协议过滤。
 	filtered, err := RenderShareLinks(st, ClientRenderOptions{Protocols: []string{"hy2"}})
 	if err != nil {
 		t.Fatalf("RenderShareLinks filtered: %v", err)
@@ -766,7 +765,6 @@ func TestRenderShareLinksBase64AndQR(t *testing.T) {
 		t.Errorf("hysteria2 link missing mport or pinSHA256: %s", filtered[0])
 	}
 
-	// 验证 Base64 往返解码。
 	b64, err := RenderBase64Subscription(st, ClientRenderOptions{Protocols: []string{"vless_reality", "anytls"}})
 	if err != nil {
 		t.Fatalf("RenderBase64Subscription: %v", err)
@@ -780,7 +778,6 @@ func TestRenderShareLinksBase64AndQR(t *testing.T) {
 		t.Fatalf("unexpected decoded subscription lines: %v", lines)
 	}
 
-	// 验证终端 UTF-8 半块二维码输出。
 	qr, err := RenderQRCode(filtered[0])
 	if err != nil {
 		t.Fatalf("RenderQRCode: %v", err)
@@ -874,7 +871,6 @@ func TestRenderClientCDNMultiAddresses(t *testing.T) {
 		t.Errorf("expected mihomo %q group for multi-CDN nodes", ClientGroupAutoCDN)
 	}
 
-	// 验证分享链接同样展开。
 	links, err := RenderShareLinks(st, ClientRenderOptions{Protocols: []string{"vmess_ws", "cloudflared"}})
 	if err != nil {
 		t.Fatalf("RenderShareLinks: %v", err)
@@ -1075,7 +1071,7 @@ func TestRenderClientIPv6SwitchAndHy2Brutal(t *testing.T) {
 		t.Errorf("expected both hysteria2 -v4 and -v6 nodes: v4=%v v6=%v", sawHy2V4, sawHy2V6)
 	}
 
-	// 验证 Mihomo ipv6: false 与 Hy2 Brutal 字符串带宽。
+	// 验证 Mihomo ipv6: false 与 Hysteria2 Brutal 字符串带宽。
 	mhRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
 	if err != nil {
 		t.Fatalf("RenderClientMihomo: %v", err)

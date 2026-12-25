@@ -12,7 +12,6 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/state"
 )
 
-// ReadinessStatus 表示协议启用前的统一就绪状态。
 type ReadinessStatus string
 
 const (
@@ -22,7 +21,6 @@ const (
 	ReadinessNeedsConfig ReadinessStatus = "needs_config"
 )
 
-// ReadinessCheck 描述单条协议启用前置检查项的结果。
 type ReadinessCheck struct {
 	Label     string `json:"label"`
 	Satisfied bool   `json:"satisfied"`

@@ -9,13 +9,8 @@ import (
 )
 
 var (
-	// ErrNotFound 表示目标 state.json 文件不存在。
-	ErrNotFound = errors.New("state file not found")
-
-	// ErrValidation 表示状态内容未通过结构或合规校验。
-	ErrValidation = errors.New("state validation failed")
-
-	// ErrUnsupportedSchemaVersion 表示遇到不支持或高于当前二进制的状态 schema 版本。
+	ErrNotFound                 = errors.New("state file not found")
+	ErrValidation               = errors.New("state validation failed")
 	ErrUnsupportedSchemaVersion = fmt.Errorf("%w: unsupported schema version", ErrValidation)
 )
 

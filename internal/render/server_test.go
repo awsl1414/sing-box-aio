@@ -131,7 +131,7 @@ func TestRenderServerConfigPrimaryDefaults(t *testing.T) {
 		t.Fatalf("default primary inbound count = %d, want 3", len(inbounds))
 	}
 
-	// 验证 Hysteria-2 默认无混淆与 bbr_profile。
+	// 验证 Hysteria2 默认无混淆与 bbr_profile。
 	foundHy2 := false
 	for _, item := range inbounds {
 		m := item.(map[string]any)
@@ -384,7 +384,6 @@ func TestRenderServerConfigAllFeaturesAndCompliance(t *testing.T) {
 		t.Fatalf("log.timestamp should be deleted by null override")
 	}
 
-	// 验证 clash_api external_ui。
 	exp := doc["experimental"].(map[string]any)
 	clashAPI := exp["clash_api"].(map[string]any)
 	if clashAPI["external_ui"] != "/opt/dashboard" {

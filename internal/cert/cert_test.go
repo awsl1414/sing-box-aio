@@ -574,7 +574,6 @@ func TestFetchersAndSyncPipeline(t *testing.T) {
 			Now:           func() time.Time { return now },
 		}
 
-		// 首次导入
 		info, err := mgr.ImportRemote(context.Background(), st, ImportRemoteOptions{
 			Tag:        "http-main",
 			SourceType: "http",
@@ -780,7 +779,7 @@ func TestFetchersAndSyncPipeline(t *testing.T) {
 			t.Errorf("expected zero S3 GETs on matching ETag")
 		}
 
-		// 将 S3 证书绑定到 Hysteria-2 后，远端推 Ed25519 必须被拦截且磁盘保留旧证。
+		// 将 S3 证书绑定到 Hysteria2 后，远端推 Ed25519 必须被拦截且磁盘保留旧证。
 		if err := mgr.Bind(st, "hysteria2", "r2-main"); err != nil {
 			t.Fatalf("Bind hysteria2 failed: %v", err)
 		}
@@ -839,7 +838,6 @@ func TestLocalModesBindingsWarningsAndRemoveProtection(t *testing.T) {
 		Now:        func() time.Time { return now },
 	}
 
-	// copy 模式
 	if _, err := mgr.ImportLocal(st, ImportLocalOptions{
 		Tag:      "local-copy",
 		CertPath: srcCert,
@@ -853,7 +851,6 @@ func TestLocalModesBindingsWarningsAndRemoveProtection(t *testing.T) {
 		t.Errorf("copy mode should store inside managedDir, got %s", copyEntry.CertPath)
 	}
 
-	// reference 模式
 	if _, err := mgr.ImportLocal(st, ImportLocalOptions{
 		Tag:      "local-ref",
 		CertPath: refCert,
@@ -867,7 +864,7 @@ func TestLocalModesBindingsWarningsAndRemoveProtection(t *testing.T) {
 		t.Errorf("reference mode should keep external path, got %s want %s", refEntry.CertPath, refCert)
 	}
 
-	// Ed25519 本地导入允许（未绑 Hy2），但绑定到 Hysteria-2 时必须拦截。
+	// Ed25519 本地导入允许（未绑 Hysteria2），但绑定到 Hysteria2 时必须拦截。
 	if _, err := mgr.ImportLocal(st, ImportLocalOptions{
 		Tag:      "ed-cert",
 		CertPath: edCert,
@@ -879,7 +876,6 @@ func TestLocalModesBindingsWarningsAndRemoveProtection(t *testing.T) {
 	err = mgr.Bind(st, "hysteria2", "ed-cert")
 	assertAppErrorCode(t, err, "cert_ed25519_forbidden")
 
-	// ResolveCertRef 覆盖全部三类来源
 	for _, tc := range []struct {
 		ref      string
 		wantKind string
@@ -899,7 +895,6 @@ func TestLocalModesBindingsWarningsAndRemoveProtection(t *testing.T) {
 	_, err = mgr.ResolveCertRef(st, "missing-tag")
 	assertAppErrorCode(t, err, "cert_ref_not_found")
 
-	// ListStatus 与 14 天到期预警
 	statuses := mgr.ListStatus(st)
 	var foundSoon bool
 	for _, s := range statuses {
@@ -947,7 +942,6 @@ func TestLocalModesBindingsWarningsAndRemoveProtection(t *testing.T) {
 		t.Errorf("reference metadata SHA256 not updated: got %q want %q", refEntry.SHA256, refSync.SHA256)
 	}
 
-	// Bind 与 Remove 引用保护
 	if err := mgr.Bind(st, "hysteria2", "local-copy"); err != nil {
 		t.Fatalf("Bind hysteria2 local-copy failed: %v", err)
 	}
@@ -970,10 +964,8 @@ func TestLocalModesBindingsWarningsAndRemoveProtection(t *testing.T) {
 	if targets := mgr.BoundTargets(st, "local-copy"); !contains(targets, "sub-server") {
 		t.Errorf("expected sub-server in BoundTargets(local-copy), got %v", targets)
 	}
-	// sub-server 拒绝绑定原生 provider。
 	err = mgr.Bind(st, "sub-server", "acme-main")
 	assertAppErrorCode(t, err, "cert_sub_server_provider_unsupported")
-	// 恢复 self_signed 绑定以验证 BoundTargets(self_signed)。
 	if err := mgr.Bind(st, "sub-server", "self_signed"); err != nil {
 		t.Fatalf("Bind sub-server self_signed failed: %v", err)
 	}
@@ -991,7 +983,7 @@ func TestLocalModesBindingsWarningsAndRemoveProtection(t *testing.T) {
 	}
 	st.Protocols.Naive.CertRef = ""
 
-	// 再次绑定 local-copy 后执行 force 删除，确认悬空 cert_ref 被清空。
+	// force 删除应清空悬空 cert_ref。
 	if err := mgr.Bind(st, "sub-server", "local-copy"); err != nil {
 		t.Fatalf("re-bind sub-server local-copy failed: %v", err)
 	}

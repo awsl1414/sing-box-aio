@@ -23,14 +23,12 @@ const (
 	defaultJitterDelay = 5 * time.Minute
 )
 
-// ManagerOptions 配置服务与定时任务管理器的命令执行器与根目录前缀。
 type ManagerOptions struct {
 	Runner          Runner
 	RootDir         string
 	RandomizedDelay time.Duration
 }
 
-// ServiceSpec 描述需要托管的守护服务单元参数。
 type ServiceSpec struct {
 	Name             string
 	Description      string
@@ -45,7 +43,6 @@ type ServiceSpec struct {
 	LimitNOFILE      int
 }
 
-// ServiceStatus 表示服务当前运行与自启状态。
 type ServiceStatus struct {
 	Name    string `json:"name"`
 	Active  bool   `json:"active"`
@@ -75,7 +72,6 @@ type ScheduleManager interface {
 	DisableSchedule(ctx context.Context, name string) error
 }
 
-// DefaultSingBoxServiceSpec 返回默认的 sing-box 守护服务定义。
 func DefaultSingBoxServiceSpec(binaryPath, configPath string) ServiceSpec {
 	if binaryPath == "" {
 		binaryPath = "/usr/local/bin/sing-box"
@@ -96,7 +92,6 @@ func DefaultSingBoxServiceSpec(binaryPath, configPath string) ServiceSpec {
 	}
 }
 
-// DefaultSubServerServiceSpec 返回独立的订阅服务守护单元定义。
 func DefaultSubServerServiceSpec(binaryPath, statePath string) ServiceSpec {
 	if binaryPath == "" {
 		binaryPath = "/usr/local/bin/sing-box-aio"
@@ -130,7 +125,6 @@ func quoteSystemdArg(arg string) string {
 	return arg
 }
 
-// NewServiceManager 根据探测到的 Init 系统构建对应的服务管理器。
 func NewServiceManager(init InitSystem, opts ManagerOptions) (ServiceManager, error) {
 	switch init {
 	case InitSystemd:
@@ -142,7 +136,6 @@ func NewServiceManager(init InitSystem, opts ManagerOptions) (ServiceManager, er
 	}
 }
 
-// NewScheduleManager 根据探测到的 Init 系统构建对应的定时任务管理器。
 func NewScheduleManager(init InitSystem, opts ManagerOptions) (ScheduleManager, error) {
 	switch init {
 	case InitSystemd:
@@ -154,14 +147,12 @@ func NewScheduleManager(init InitSystem, opts ManagerOptions) (ScheduleManager, 
 	}
 }
 
-// SystemdManager 基于 systemd unit 与 timer 实现服务和定时任务管理。
 type SystemdManager struct {
 	runner          Runner
 	rootDir         string
 	randomizedDelay time.Duration
 }
 
-// NewSystemdManager 创建 systemd 管理器实例。
 func NewSystemdManager(opts ManagerOptions) *SystemdManager {
 	delay := opts.RandomizedDelay
 	if delay <= 0 {
@@ -367,13 +358,11 @@ func (m *SystemdManager) DisableSchedule(ctx context.Context, name string) error
 	return nil
 }
 
-// OpenRCManager 基于 Alpine OpenRC (/etc/init.d) 与独立 /etc/cron.d/ 文件实现管理。
 type OpenRCManager struct {
 	runner  Runner
 	rootDir string
 }
 
-// NewOpenRCManager 创建 OpenRC 管理器实例。
 func NewOpenRCManager(opts ManagerOptions) *OpenRCManager {
 	return &OpenRCManager{
 		runner:  defaultRunner(opts.Runner),

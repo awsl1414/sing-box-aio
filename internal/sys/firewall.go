@@ -15,7 +15,6 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/state"
 )
 
-// FirewallBackend 表示宿主机防火墙适配器类型。
 type FirewallBackend string
 
 const (
@@ -172,7 +171,7 @@ func NormalizeFirewallPlan(plan FirewallPlan) FirewallPlan {
 	}
 }
 
-// BuildFirewallPlan 从 state.State 汇总所有启用协议、sub-server、Hy2 hop_ports 与 TUIC extra_ports。
+// BuildFirewallPlan 从 state.State 汇总所有启用协议、sub-server、Hysteria2 hop_ports 与 TUIC-v5 extra_ports。
 // 回环地址监听（如 core.api 与 127.0.0.1 的 sub-server）不会暴露到宿主机防火墙。
 func BuildFirewallPlan(st *state.State) FirewallPlan {
 	if st == nil {
@@ -277,7 +276,6 @@ type NFTablesManager struct {
 	runner Runner
 }
 
-// NewNFTablesManager 创建 nftables 后端管理器。
 func NewNFTablesManager(runner Runner) *NFTablesManager {
 	return &NFTablesManager{runner: defaultRunner(runner)}
 }
@@ -367,7 +365,6 @@ type IPTablesManager struct {
 	rootDir  string
 }
 
-// NewIPTablesManager 创建 iptables/ip6tables（可选叠加 ufw/firewalld 放行）管理器。
 func NewIPTablesManager(runner Runner, opts ...IPTablesOption) *IPTablesManager {
 	m := &IPTablesManager{
 		runner:   defaultRunner(runner),
