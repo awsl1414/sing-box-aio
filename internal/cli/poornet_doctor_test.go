@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,10 +60,16 @@ func TestDoctorCLIJSONAndHuman(t *testing.T) {
 			t.Fatalf("write %s: %v", fullPath, err)
 		}
 	}
+	offlineDialer := func(_ context.Context, _, _ string) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
 	env.svc = service.NewService(service.Deps{
-		Store:      state.NewStore(env.statePath),
-		SysRunner:  cliDoctorFakeRunner{},
-		SysRootDir: rootDir,
+		Store:        state.NewStore(env.statePath),
+		SysRunner:    cliDoctorFakeRunner{},
+		SysRootDir:   rootDir,
+		DoctorDialer: offlineDialer,
 	})
 
 	// --json output
@@ -78,6 +85,9 @@ func TestDoctorCLIJSONAndHuman(t *testing.T) {
 	if !resp.OK || resp.Data.Kernel.KernelVersion != "6.6.12" || resp.Data.IPv4 == nil {
 		t.Fatalf("unexpected doctor json: %+v", resp)
 	}
+	if !resp.Data.IPv4.TCP.Available || resp.Data.IPv4.TCP.Succeeded != 4 {
+		t.Fatalf("expected deterministic offline TCP success, got %+v", resp.Data.IPv4.TCP)
+	}
 	if len(resp.Data.Advices) == 0 {
 		t.Fatalf("expected advices in doctor json")
 	}
@@ -85,7 +95,7 @@ func TestDoctorCLIJSONAndHuman(t *testing.T) {
 	// Human output
 	code, out, errOut = env.exec("doctor", "--peer", "1.1.1.1", "--port", "443", "--count", "4")
 	mustOK(t, code, out, errOut, "doctor human")
-	for _, want := range []string{"内核能力", "bbr=false", "kTLS=true", "tcp_brutal=false", "[RECOMMEND]", "[INFO]", "ICMP:"} {
+	for _, want := range []string{"内核能力", "bbr=false", "kTLS=true", "tcp_brutal=false", "[RECOMMEND]", "[INFO]", "ICMP:", "TCP"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %q in doctor human output:\n%s", want, out)
 		}
