@@ -181,7 +181,7 @@ func (m *Model) openDoctorForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("对端域名或 IP（可选）").Placeholder("例如 1.1.1.1 或 example.com").Value(&peer),
 			huh.NewInput().Title("检测端口").Placeholder("443").Value(&portStr).Validate(validateOptionalPort),
 			huh.NewInput().Title("探测次数（1–50）").Placeholder("10").Value(&countStr).Validate(validateOptionalInt("探测次数", 1)),
@@ -255,7 +255,7 @@ func (m *Model) openInitForm() tea.Cmd {
 	forceOverwrite := !m.uninitialized
 
 	groups := []*huh.Group{
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().
 				Title("给这台服务器起个名字（可选）").
 				Placeholder("留空自动使用系统主机名").
@@ -264,7 +264,7 @@ func (m *Model) openInitForm() tea.Cmd {
 			newConfirmField("开启手机/电脑订阅链接服务", "开启", "不开启", &enableSubServer),
 			newConfirmField("是否调整高级选项？（伪装域名 / 监听端口 / IPv6 兼容）", "展开高级", "直接开始", &showAdvanced),
 		).Title("第 1 步 · 基础设置"),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().
 				Title("伪装域名（一般无需修改）").
 				Placeholder("www.bing.com").
@@ -293,7 +293,7 @@ func (m *Model) openInitForm() tea.Cmd {
 		).Title("第 2 步 · 高级选项").WithHideFunc(func() bool {
 			return !showAdvanced
 		}),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().
 				Title("自定义 DNS64 地址（选填）").
 				Placeholder("留空使用默认 2a00:1098:2b::1").
@@ -305,7 +305,7 @@ func (m *Model) openInitForm() tea.Cmd {
 
 	// 仅在已初始化态展示覆盖选项，未初始化态彻底隐藏。
 	if !m.uninitialized {
-		groups = append(groups, huh.NewGroup(
+		groups = append(groups, newFormGroup(
 			newConfirmField("覆盖现有配置重新部署", "覆盖部署", "保留取消", &forceOverwrite),
 		).Title("重新部署确认"))
 	}
@@ -458,7 +458,7 @@ func (m *Model) openInitPortEditForm(opts service.InitOptions, conflicts []servi
 				}
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().
 				Title(fieldTitle("vless_reality", "VLESS-Reality 端口（TCP）")).
 				Placeholder("443").
@@ -836,13 +836,13 @@ func (m Model) renderWelcomeOnboarding(w int) string {
 	}
 	lines = append(lines, optionLines...)
 	welcomeBtns := renderToolbar(
-		m.zones.mark("welcome:doctor", m.theme.btnSecondary("只读体检")),
-		m.zones.mark("welcome:menu", m.theme.btnSecondary("快捷菜单")),
+		m.zones.mark("welcome:doctor", m.theme.btnSecondary("只读网络体检 d")),
+		m.zones.mark("welcome:menu", m.theme.btnSecondary("快捷菜单 a")),
+		m.zones.mark("welcome:help", m.theme.btnSecondary("查看帮助 F1/?")),
 	)
 	lines = append(lines,
 		"",
 		welcomeBtns,
-		m.theme.muted.Render("按 d 可先执行只读网络体检 · 按 a 打开菜单 · 按 F1/? 查看帮助"),
 	)
 
 	card := m.theme.modal.Width(boxWidth).Render(strings.Join(lines, "\n"))

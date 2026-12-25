@@ -212,7 +212,7 @@ func TestTriggerKeyBleedThroughDefense(t *testing.T) {
 
 	val := ""
 	input := huh.NewInput().Title("服务器名称").Value(&val)
-	af := newActiveForm("初始化", "测试防透传", 100, nil, huh.NewGroup(input))
+	af := newActiveForm("初始化", "测试防透传", 100, nil, newFormGroup(input))
 	m.openFormFromKey(af, "i")
 
 	// 1. IsRepeat == true 的触发键必须丢弃。
@@ -238,7 +238,7 @@ func TestTriggerKeyBleedThroughDefense(t *testing.T) {
 
 	// 4. 超过 200ms 后直接输入触发键也应放行。
 	val2 := ""
-	af2 := newActiveForm("初始化2", "", 100, nil, huh.NewGroup(huh.NewInput().Title("名称").Value(&val2)))
+	af2 := newActiveForm("初始化2", "", 100, nil, newFormGroup(huh.NewInput().Title("名称").Value(&val2)))
 	m.openFormFromKey(af2, "i")
 	m.form.openedAt = time.Now().Add(-300 * time.Millisecond)
 	m, _ = updateWithCmd(m, tea.KeyPressMsg{Code: 'i', Text: "i"})
@@ -323,7 +323,7 @@ func TestGlobalF1HelpZeroStateLoss(t *testing.T) {
 		title:  "配置向导",
 		helpID: "test_custom_form",
 		width:  100,
-	}, huh.NewGroup(huh.NewInput().Title("名称").Value(&draft)))
+	}, newFormGroup(huh.NewInput().Title("名称").Value(&draft)))
 	m.openFormFromKey(af, "e")
 
 	// 输入草稿含 '?' 也应进入文本框。
@@ -505,7 +505,7 @@ func TestConfirmButtonsLeftAlignedAcrossVaryingTitleLengths(t *testing.T) {
 				title:  "对齐测试",
 				width:  width,
 				isDark: isDark,
-			}, huh.NewGroup(fields...))
+			}, newFormGroup(fields...))
 			af.init()
 
 			rendered := stripDesignANSI(af.form.View())

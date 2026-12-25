@@ -414,9 +414,9 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 		)
 	}
 
-	groups := []*huh.Group{huh.NewGroup(basicFields...).Title("基础参数")}
+	groups := []*huh.Group{newFormGroup(basicFields...).Title("基础参数")}
 	if len(advancedFields) > 0 {
-		groups = append(groups, huh.NewGroup(advancedFields...).Title("进阶调优参数").WithHideFunc(func() bool {
+		groups = append(groups, newFormGroup(advancedFields...).Title("进阶调优参数").WithHideFunc(func() bool {
 			return !showAdvanced
 		}))
 	}
@@ -545,7 +545,7 @@ func (m *Model) openPortHopAddForm(p service.ProtocolSummary) tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(huh.NewInput().Title("端口或区间").Value(&spec).Validate(validateNonEmpty("端口区间"))),
+		newFormGroup(huh.NewInput().Title("端口或区间").Value(&spec).Validate(validateNonEmpty("端口区间"))),
 	)
 	return m.openForm(af)
 }
@@ -571,7 +571,7 @@ func (m *Model) openPortHopDelForm(p service.ProtocolSummary) tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(huh.NewInput().Title("端口或区间").Value(&spec).Validate(validateNonEmpty("端口区间"))),
+		newFormGroup(huh.NewInput().Title("端口或区间").Value(&spec).Validate(validateNonEmpty("端口区间"))),
 	)
 	return m.openForm(af)
 }

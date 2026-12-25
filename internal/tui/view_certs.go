@@ -200,7 +200,7 @@ func (m *Model) openSelfSignForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("证书伪装域名 (SNI)").Value(&sni).Validate(validateNonEmpty("伪装域名")),
 			huh.NewInput().Title("有效天数").Value(&daysStr).Validate(validateOptionalInt("有效天数", 1)),
 		),
@@ -246,7 +246,7 @@ func (m *Model) openCertProviderAddForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("名称标签").Value(&tag).Validate(validateNonEmpty("名称标签")),
 			huh.NewSelect[string]().Title("签发类型").Options(
 				huh.NewOption("ACME 自动签发（Let's Encrypt 等）", "acme"),
@@ -259,7 +259,7 @@ func (m *Model) openCertProviderAddForm() tea.Cmd {
 				huh.NewOption("rsa-2048", "rsa-2048"),
 			).Value(&keyType),
 		).Title("第 1 步 · 基础信息"),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewSelect[string]().Title("域名验证方式").Options(
 				huh.NewOption("HTTP-01（需开放 80 端口）", "http01"),
 				huh.NewOption("DNS-01（支持泛域名）", "dns01"),
@@ -269,13 +269,13 @@ func (m *Model) openCertProviderAddForm() tea.Cmd {
 		).Title("ACME 专属设置").WithHideFunc(func() bool {
 			return pType != "acme"
 		}),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("DNS-01 服务商（如 cloudflare）").Value(&dnsProvider),
 			huh.NewInput().Title("DNS-01 API Token").EchoMode(huh.EchoModePassword).Value(&dnsAPIToken),
 		).Title("DNS-01 验证凭据").WithHideFunc(func() bool {
 			return pType != "acme" || challenge != "dns01"
 		}),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("Cloudflare Origin CA Key").EchoMode(huh.EchoModePassword).Value(&originCAKey),
 		).Title("Origin CA 专属凭据").WithHideFunc(func() bool {
 			return pType != "cloudflare_origin_ca"
@@ -309,7 +309,7 @@ func (m *Model) openCertProviderDelForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewSelect[string]().Title("选择要删除的服务商").Options(opts...).Value(&tag),
 			newConfirmField("若仍被引用，是否强制移除？", "强制移除", "安全取消", &force),
 		),
@@ -344,7 +344,7 @@ func (m *Model) openCertImportLocalForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("证书名称标签").Value(&tag).Validate(validateNonEmpty("证书标签")),
 			huh.NewInput().Title("证书文件 (PEM) 路径").Value(&certPath).Validate(validateNonEmpty("证书路径")),
 			huh.NewInput().Title("私钥文件 (KEY) 路径").Value(&keyPath).Validate(validateNonEmpty("私钥路径")),
@@ -397,7 +397,7 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("证书名称标签").Value(&tag).Validate(validateNonEmpty("证书标签")),
 			huh.NewSelect[string]().Title("远端源类型").Options(
 				huh.NewOption("HTTP(S)", "http"),
@@ -406,13 +406,13 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 			).Value(&sourceType),
 			huh.NewInput().Title("服务地址 (Endpoint URL)").Placeholder("https://...").Value(&endpoint).Validate(validateNonEmpty("服务地址")),
 		).Title("第 1 步 · 远端来源"),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("存储桶 (Bucket)").Value(&bucket),
 			huh.NewInput().Title("区域 (Region)").Value(&region),
 		).Title("S3 存储配置").WithHideFunc(func() bool {
 			return sourceType != "s3"
 		}),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("证书文件路径 / 对象键").Value(&certKey).Validate(validateNonEmpty("证书路径")),
 			huh.NewInput().Title("私钥文件路径 / 对象键").Value(&keyKey).Validate(validateNonEmpty("私钥路径")),
 			huh.NewInput().Title("用户名 / AccessKey（选填）").Value(&accessKey),
@@ -456,7 +456,7 @@ func (m *Model) openCertSyncForm(defaultTag string) tea.Cmd {
 				)
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("指定证书标签（留空同步全部）").Value(&tag),
 			newConfirmField("是否强制重新拉取并覆盖？", "强制覆盖", "按需更新", &force),
 		),
@@ -499,10 +499,10 @@ func (m *Model) openCertScheduleForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			newConfirmField("启用证书定时自动同步", "开启", "禁用", &enabled),
 		),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("同步周期（如 6h / 12h / 1d）").Value(&interval).Validate(validateInterval),
 			huh.NewInput().Title("到期预警阈值（天）").Value(&warnDays).Validate(validateOptionalInt("预警天数", 1)),
 		).WithHideFunc(func() bool {
@@ -529,7 +529,7 @@ func (m *Model) openCertBindForm(defaultTag string) tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewSelect[string]().Title("目标协议或服务").Options(
 				huh.NewOption("Hysteria-2", "hysteria2"),
 				huh.NewOption("AnyTLS", "anytls"),

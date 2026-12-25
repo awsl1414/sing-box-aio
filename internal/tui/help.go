@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -387,20 +388,22 @@ func (m Model) renderHelpOverlay(w int) string {
 	boxWidth := min(max(w-6, 52), 96)
 	innerWidth := max(boxWidth-6, 40)
 
-	// 1. 顶部紧凑上下文页签条。
+	// 1. 顶部紧凑上下文页签条（支持直接单击跳转对应帮助页）。
 	order := m.helpBrowseOrder()
 	pills := make([]string, 0, len(order))
-	for _, id := range order {
+	for idx, id := range order {
 		s := lookupHelpSpec(id)
 		label := s.TabLabel
 		if label == "" {
 			label = s.Title
 		}
+		var pill string
 		if id == activeID {
-			pills = append(pills, m.theme.tabActive.Render(label))
+			pill = m.theme.tabActive.Render(label)
 		} else {
-			pills = append(pills, m.theme.tabIdle.Render(label))
+			pill = m.theme.tabIdle.Render(label)
 		}
+		pills = append(pills, m.zones.mark(fmt.Sprintf("help:tab:%d", idx), pill))
 	}
 	navStrip := strings.Join(pills, " ")
 	if lipgloss.Width(navStrip) > innerWidth {
