@@ -347,9 +347,10 @@ func newRouteServerRuleCommand(opts *Options) *cobra.Command {
 	addCmd.Flags().BoolVar(&enabled, "enabled", true, "是否启用规则")
 
 	delCmd := &cobra.Command{
-		Use:   "del <id>",
-		Short: "删除服务端出站分流规则",
-		Args:  exactArgs(1),
+		Use:     "del <id>",
+		Aliases: []string{"rm", "delete"},
+		Short:   "删除服务端出站分流规则",
+		Args:    exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res, err := opts.service().RouteServerRuleDel(cmd.Context(), args[0])
 			if err != nil {
@@ -453,9 +454,10 @@ func newRouteCustomRuleCommand(opts *Options) *cobra.Command {
 	addCmd.Flags().BoolVar(&enabled, "enabled", true, "是否启用规则")
 
 	delCmd := &cobra.Command{
-		Use:   "del <id>",
-		Short: "删除用户自定义规则",
-		Args:  exactArgs(1),
+		Use:     "del <id>",
+		Aliases: []string{"rm", "delete"},
+		Short:   "删除用户自定义规则",
+		Args:    exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res, err := opts.service().RouteCustomRuleDel(cmd.Context(), args[0])
 			if err != nil {
@@ -873,9 +875,10 @@ func newRouteOutboundCommand(opts *Options) *cobra.Command {
 	addCmd.Flags().StringVar(&reserved, "reserved", "", "WireGuard reserved 三元组（如 0,0,0）")
 
 	delCmd := &cobra.Command{
-		Use:   "del <tag>",
-		Short: "删除指定外部出口",
-		Args:  exactArgs(1),
+		Use:     "del <tag>",
+		Aliases: []string{"rm", "delete"},
+		Short:   "删除指定外部出口",
+		Args:    exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res, err := opts.service().RouteOutboundDel(cmd.Context(), args[0])
 			if err != nil {
@@ -931,7 +934,7 @@ func newRouteIPStrategyCommand(opts *Options) *cobra.Command {
 func newRouteNAT64Command(opts *Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "nat64",
-		Short: "管理纯 IPv6 NAT64 DNS64 适配",
+		Short: "管理纯 IPv6 兼容模式（NAT64 / DNS64）",
 	}
 
 	var (
@@ -941,7 +944,7 @@ func newRouteNAT64Command(opts *Options) *cobra.Command {
 	)
 	setCmd := &cobra.Command{
 		Use:   "set",
-		Short: "启停 NAT64 并可选指定自定义 DNS64 解析器地址",
+		Short: "开启或关闭纯 IPv6 兼容模式 (NAT64)，并可选指定 DNS64 解析地址",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if enable == disable {
@@ -951,18 +954,18 @@ func newRouteNAT64Command(opts *Options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			action := "禁用 NAT64"
+			action := "关闭纯 IPv6 兼容模式 (NAT64)"
 			if enable {
-				action = "启用 NAT64"
+				action = "开启纯 IPv6 兼容模式 (NAT64)"
 				if strings.TrimSpace(dnsAddr) != "" {
-					action += " (dns=" + strings.TrimSpace(dnsAddr) + ")"
+					action += "（DNS64: " + strings.TrimSpace(dnsAddr) + "）"
 				}
 			}
 			return writeApplyResult(cmd, opts, action, res)
 		},
 	}
-	setCmd.Flags().BoolVar(&enable, "enable", false, "启用 NAT64 DNS64 适配")
-	setCmd.Flags().BoolVar(&disable, "disable", false, "禁用 NAT64 DNS64 适配")
+	setCmd.Flags().BoolVar(&enable, "enable", false, "开启纯 IPv6 兼容模式 (NAT64 / DNS64)")
+	setCmd.Flags().BoolVar(&disable, "disable", false, "关闭纯 IPv6 兼容模式 (NAT64 / DNS64)")
 	setCmd.Flags().StringVar(&dnsAddr, "dns", "", "自定义 DNS64 解析器 IP 或主机名")
 	cmd.AddCommand(setCmd)
 	return cmd

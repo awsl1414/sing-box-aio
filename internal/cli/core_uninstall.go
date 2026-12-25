@@ -250,7 +250,8 @@ func newCoreAPICommand(opts *Options) *cobra.Command {
 				return err
 			}
 			return writeOutput(cmd, opts, info, func(w io.Writer) error {
-				_, _ = fmt.Fprintf(w, "enabled=%v dashboard=%v listen=%s\n", info.Enabled, info.DashboardEnabled, info.Listen)
+				_, _ = fmt.Fprintf(w, "管理接口 (Control API): %s | Web 面板: %s | 监听: %s\n",
+					boolEnabledLabel(info.Enabled), boolEnabledLabel(info.DashboardEnabled), info.Listen)
 				if info.BaseURL != "" {
 					_, _ = fmt.Fprintf(w, "API URL: %s\n", info.BaseURL)
 				}

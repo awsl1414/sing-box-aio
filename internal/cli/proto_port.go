@@ -37,7 +37,7 @@ func newProtoListCommand(opts *Options) *cobra.Command {
 			}
 			return writeOutput(cmd, opts, list, func(w io.Writer) error {
 				tw := newTabWriter(w)
-				_, _ = fmt.Fprintln(tw, "NAME\tDISPLAY\tGROUP\tENABLED\tPORT\tCERT\tEXTRA")
+				_, _ = fmt.Fprintln(tw, "NAME\tDISPLAY\tGROUP\tSTATUS\tPORT\tCERT\tEXTRA")
 				for _, p := range list {
 					extra := ""
 					if len(p.HopPorts) > 0 {
@@ -45,8 +45,8 @@ func newProtoListCommand(opts *Options) *cobra.Command {
 					} else if len(p.ExtraPorts) > 0 {
 						extra = fmt.Sprintf("extra=%v", p.ExtraPorts)
 					}
-					_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%v\t%d\t%s\t%s\n",
-						p.Name, p.DisplayName, p.Group, p.Enabled, p.Port, p.CertRef, extra)
+					_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
+						p.Name, p.DisplayName, p.Group, boolEnabledLabel(p.Enabled), p.Port, p.CertRef, extra)
 				}
 				return tw.Flush()
 			})
@@ -64,9 +64,10 @@ func newProtoToggleCommand(opts *Options, enable bool) *cobra.Command {
 		action = "启用协议"
 	}
 	var (
-		randomPort bool
-		preferCDN  bool
-		force      bool
+		randomPort  bool
+		randomAlias bool
+		preferCDN   bool
+		force       bool
 	)
 	cmd := &cobra.Command{
 		Use:   use,
@@ -81,7 +82,7 @@ func newProtoToggleCommand(opts *Options, enable bool) *cobra.Command {
 			if enable {
 				res, err = svc.ProtoEnableWithOptions(cmd.Context(), args[0], service.ProtoEnableOptions{
 					Force:      force,
-					RandomPort: randomPort,
+					RandomPort: randomPort || randomAlias,
 					PreferCDN:  preferCDN,
 				})
 			} else {
@@ -95,7 +96,8 @@ func newProtoToggleCommand(opts *Options, enable bool) *cobra.Command {
 	}
 	if enable {
 		cmd.Flags().BoolVar(&randomPort, "random-port", false, "原端口被占用时自动分配随机空闲端口")
-		cmd.Flags().BoolVar(&preferCDN, "cdn-port", false, "配合 --random-port 优先挑选 Cloudflare CDN 标准端口")
+		cmd.Flags().BoolVar(&randomAlias, "random", false, "自动分配随机空闲端口（--random-port 的等价别名）")
+		cmd.Flags().BoolVar(&preferCDN, "cdn-port", false, "配合 --random-port / --random 优先挑选 Cloudflare CDN 标准端口")
 		cmd.Flags().BoolVar(&force, "force", false, "跳过宿主机实时端口占用检测")
 	}
 	return cmd
@@ -369,9 +371,10 @@ func newPortHopCommand(opts *Options) *cobra.Command {
 		},
 	})
 	cmd.AddCommand(&cobra.Command{
-		Use:   "del <proto> <port-or-range>",
-		Short: "移除 UDP 跳跃端口/区间或额外复用端口",
-		Args:  exactArgs(2),
+		Use:     "del <proto> <port-or-range>",
+		Aliases: []string{"rm", "delete"},
+		Short:   "移除 UDP 跳跃端口/区间或额外复用端口",
+		Args:    exactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res, err := opts.service().PortHopDel(cmd.Context(), args[0], args[1])
 			if err != nil {

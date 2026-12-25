@@ -41,7 +41,7 @@ func newSubShowCommand(opts *Options) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "show",
-		Short: "本地渲染订阅内容（uri / sbox / mihomo / base64 / qr）",
+		Short: "本地渲染订阅内容（uri / sbox[sing-box] / mihomo[clash] / base64 / qr）",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			st, err := opts.store().Load()
@@ -56,7 +56,7 @@ func newSubShowCommand(opts *Options) *cobra.Command {
 				renderOpts.PublicBaseURL = strings.TrimSpace(st.Subscription.Server.PublicURL)
 			}
 
-			fmtName := strings.ToLower(strings.TrimSpace(format))
+			fmtName := normalizeSubFormat(format)
 			switch fmtName {
 			case "uri":
 				links, err := render.RenderShareLinks(st, renderOpts)
@@ -161,15 +161,26 @@ func newSubShowCommand(opts *Options) *cobra.Command {
 					return nil
 				})
 			default:
-				return app.UsageError("invalid_format", fmt.Sprintf("不支持的订阅格式 %q（可选: uri / sbox / mihomo / base64 / qr）", format), nil)
+				return app.UsageError("invalid_format", fmt.Sprintf("不支持的订阅格式 %q（可选: uri / sbox[sing-box] / mihomo[clash] / base64 / qr）", format), nil)
 			}
 		},
 	}
 
-	cmd.Flags().StringVar(&format, "format", "uri", "输出格式（uri / sbox / mihomo / base64 / qr）")
+	cmd.Flags().StringVar(&format, "format", "uri", "输出格式（uri / sbox[sing-box] / mihomo[clash] / base64 / qr）")
 	cmd.Flags().StringSliceVar(&protos, "proto", nil, "仅输出指定协议（可重复或逗号分隔）")
 	cmd.Flags().StringVar(&publicURL, "public-url", "", "覆盖 self-hosted 规则集对外基础 URL")
 	return cmd
+}
+
+func normalizeSubFormat(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "sing-box", "singbox":
+		return "sbox"
+	case "clash":
+		return "mihomo"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
 }
 
 func newSubServerManageCommand(opts *Options) *cobra.Command {

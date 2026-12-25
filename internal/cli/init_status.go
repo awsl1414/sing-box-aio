@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/awsl1414/sing-box-aio/internal/service"
+	"github.com/awsl1414/sing-box-aio/internal/state"
 )
 
 func newInitCommand(opts *Options) *cobra.Command {
@@ -29,7 +30,7 @@ func newInitCommand(opts *Options) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "执行一键初始化（探测环境、生成自签证书、渲染校验并启动主力 3 协议）",
+		Short: "一键初始化（自动探测环境、生成安全证书、开启主力 3 协议并启动订阅服务）",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			initOpts := service.InitOptions{
@@ -55,48 +56,106 @@ func newInitCommand(opts *Options) *cobra.Command {
 				return err
 			}
 			return writeOutput(cmd, opts, res, func(w io.Writer) error {
-				_, _ = fmt.Fprintf(w, "初始化完成\n")
-				_, _ = fmt.Fprintf(w, "  状态文件:   %s\n", res.StatePath)
-				_, _ = fmt.Fprintf(w, "  配置文件:   %s\n", res.ConfigPath)
-				if res.CoreVersion != "" {
-					_, _ = fmt.Fprintf(w, "  内核版本:   %s (新安装=%v)\n", res.CoreVersion, res.CoreInstalled)
-				}
-				if len(res.EnabledProtocols) > 0 {
-					_, _ = fmt.Fprintf(w, "  已启用协议: %s\n", strings.Join(res.EnabledProtocols, ", "))
-				}
-				if geo := formatGeoSummary(res.Host.Geo.Country, res.Host.Geo.Region, res.Host.Geo.ASN, res.Host.Geo.Org); geo != "" {
-					_, _ = fmt.Fprintf(w, "  公网归属地: %s\n", geo)
-				}
-				if res.Host.IPv6Only {
-					_, _ = fmt.Fprintf(w, "  网络栈:     纯 IPv6 (NAT64 自动适配)\n")
-				}
-				_, _ = fmt.Fprintf(w, "  服务状态:   sing-box=%v sub-server=%v\n", res.SingBoxStarted, res.SubServerStarted)
-				if len(res.SchedulesConfigured) > 0 {
-					_, _ = fmt.Fprintf(w, "  定时任务:   %s\n", strings.Join(res.SchedulesConfigured, ", "))
-				}
-				for _, warn := range res.Warnings {
-					_, _ = fmt.Fprintf(w, "  警告:       %s\n", warn)
-				}
-				return nil
+				return renderInitHumanSummary(w, opts.StatePath, res)
 			})
 		},
 	}
 
 	f := cmd.Flags()
-	f.StringVar(&version, "version", "", "指定安装的 sing-box 内核版本")
-	f.BoolVar(&beta, "beta", false, "安装最新测试版内核")
-	f.BoolVar(&skipCoreInstall, "skip-core-install", false, "跳过内核下载安装")
-	f.StringVar(&sni, "sni", "", "内置 ECDSA P-256 自签证书 SNI")
-	f.StringVar(&hostnameTag, "hostname-tag", "", "节点名称主机前缀标签")
-	f.IntVar(&vlessPort, "vless-port", 0, "VLESS-Reality 监听端口（默认 443，被占用时自动回退）")
-	f.IntVar(&subPort, "sub-port", 0, "独立订阅服务监听端口")
-	f.BoolVar(&noSubServer, "no-sub-server", false, "初始化时不启用独立订阅服务")
-	f.StringVar(&nat64DNS, "nat64-dns", "", "纯 IPv6 NAT64 DNS64 解析器地址（如 2a00:1098:2b::1）")
-	f.BoolVar(&disableNAT64, "disable-nat64", false, "禁用纯 IPv6 自动 NAT64 适配")
-	f.BoolVar(&enableKTLS, "enable-ktls", false, "启用内核级 TLS 加速（需 Linux 5.1+）")
+	f.StringVar(&version, "version", "", "指定安装的 sing-box 内核版本（默认自动安装最新稳定版）")
+	f.BoolVar(&beta, "beta", false, "安装最新测试版 sing-box 内核")
+	f.BoolVar(&skipCoreInstall, "skip-core-install", false, "跳过自动下载安装内核（默认会自动安装）")
+	f.StringVar(&sni, "sni", "", "内置安全证书 SNI（ECDSA P-256，免域名即开即用）")
+	f.StringVar(&hostnameTag, "hostname-tag", "", "服务器名称标签（留空自动使用系统主机名）")
+	f.IntVar(&vlessPort, "vless-port", 0, "VLESS-Reality 监听端口（默认 443，被占用时自动避让且不影响既有网站）")
+	f.IntVar(&subPort, "sub-port", 0, "内置订阅服务监听端口（默认自动分配）")
+	f.BoolVar(&noSubServer, "no-sub-server", false, "不开启内置订阅服务（默认自动开启）")
+	f.StringVar(&nat64DNS, "nat64-dns", "", "纯 IPv6 兼容模式 (NAT64) 使用的 DNS64 地址（如 2a00:1098:2b::1）")
+	f.BoolVar(&disableNAT64, "disable-nat64", false, "关闭纯 IPv6 自动兼容模式 (NAT64)（默认自动开启）")
+	f.BoolVar(&enableKTLS, "enable-ktls", false, "开启内核级 TLS 加速（需 Linux 5.1+）")
 	f.StringVar(&configPath, "config", "", "sing-box 服务端配置文件路径（默认 /etc/sing-box/config.json）")
-	f.BoolVar(&force, "force", false, "覆盖已有 state.json 重新初始化")
+	f.BoolVar(&force, "force", false, "强制覆盖现有配置重新初始化")
 	return cmd
+}
+
+func renderInitHumanSummary(w io.Writer, fallbackStatePath string, res *service.InitResult) error {
+	_, _ = fmt.Fprintln(w, "✓ 初始化完成")
+	if addr := formatPublicAddressSummary(res.Host.PublicIPv4, res.Host.PublicIPv6); addr != "" {
+		_, _ = fmt.Fprintf(w, "  公网地址:   %s\n", addr)
+	}
+	if geo := formatGeoSummary(res.Host.Geo.Country, res.Host.Geo.Region, res.Host.Geo.ASN, res.Host.Geo.Org); geo != "" {
+		_, _ = fmt.Fprintf(w, "  公网归属地: %s\n", geo)
+	}
+	if res.Host.IPv6Only {
+		_, _ = fmt.Fprintln(w, "  网络栈:     纯 IPv6（已自动开启 NAT64 兼容）")
+	}
+	if res.CoreVersion != "" {
+		installNote := "已存在"
+		if res.CoreInstalled {
+			installNote = "新安装"
+		}
+		_, _ = fmt.Fprintf(w, "  内核版本:   %s（%s）\n", res.CoreVersion, installNote)
+	}
+	_, _ = fmt.Fprintf(w, "  服务状态:   sing-box %s · 内置订阅服务 %s\n",
+		boolRunningLabel(res.SingBoxStarted), boolRunningLabel(res.SubServerStarted))
+	_, _ = fmt.Fprintf(w, "  状态文件:   %s\n", res.StatePath)
+	_, _ = fmt.Fprintf(w, "  配置文件:   %s\n", res.ConfigPath)
+
+	statePath := strings.TrimSpace(res.StatePath)
+	if statePath == "" {
+		statePath = strings.TrimSpace(fallbackStatePath)
+	}
+	var st *state.State
+	if statePath != "" {
+		if loaded, err := state.NewStore(statePath).Load(); err == nil {
+			st = loaded
+		}
+	}
+
+	if len(res.EnabledProtocols) > 0 {
+		_, _ = fmt.Fprintln(w, "  已启用协议:")
+		for _, protoName := range res.EnabledProtocols {
+			label := protocolFriendlyName(protoName)
+			port := protocolPortFromState(st, protoName)
+			if port > 0 {
+				_, _ = fmt.Fprintf(w, "    - %s [%s] · 端口 %d\n", label, protoName, port)
+			} else {
+				_, _ = fmt.Fprintf(w, "    - %s [%s]\n", label, protoName)
+			}
+		}
+	}
+
+	if st != nil && (st.Subscription.Server.Enabled || res.SubServerStarted) {
+		if subURL := service.ResolveSubscriptionURL(st); subURL != "" {
+			_, _ = fmt.Fprintf(w, "  订阅链接:   %s\n", subURL)
+		}
+	}
+	if len(res.SchedulesConfigured) > 0 {
+		_, _ = fmt.Fprintf(w, "  定时任务:   %s\n", strings.Join(res.SchedulesConfigured, ", "))
+	}
+
+	if len(res.Warnings) > 0 {
+		_, _ = fmt.Fprintln(w, "\n⚠ 注意事项:")
+		hasPortFallback := false
+		for _, warn := range res.Warnings {
+			if strings.Contains(warn, "443") || strings.Contains(warn, "占用") || strings.Contains(warn, "回退") {
+				hasPortFallback = true
+				break
+			}
+		}
+		if hasPortFallback {
+			_, _ = fmt.Fprintln(w, "  • 提示：端口自动避让仅调整代理监听端口，不影响宿主机既有网站服务。")
+		}
+		for _, warn := range res.Warnings {
+			_, _ = fmt.Fprintf(w, "  • %s\n", warn)
+		}
+	}
+
+	_, _ = fmt.Fprintln(w, "\n下一步:")
+	_, _ = fmt.Fprintln(w, "  1. sbaio sub show --format qr      终端扫码导入手机/电脑客户端")
+	_, _ = fmt.Fprintln(w, "  2. sbaio sub show --format sbox    导出完整客户端配置（也可用 --format mihomo）")
+	_, _ = fmt.Fprintln(w, "  3. sudo sbaio                      打开交互式图形管理面板")
+	return nil
 }
 
 func newStatusCommand(opts *Options) *cobra.Command {
@@ -112,37 +171,41 @@ func newStatusCommand(opts *Options) *cobra.Command {
 			return writeOutput(cmd, opts, report, func(w io.Writer) error {
 				coreVer := report.CoreVersion
 				if coreVer == "" {
-					coreVer = "unknown"
+					coreVer = "未检测到"
 				}
-				svcState := report.SingBoxService.State
-				if svcState == "" {
-					svcState = "unknown"
+				svcLabel := boolRunningLabel(report.SingBoxService.Active)
+				if svcState := strings.TrimSpace(report.SingBoxService.State); svcState != "" && svcState != "active" && svcState != "inactive" && svcState != "unknown" {
+					svcLabel = fmt.Sprintf("%s（%s）", svcLabel, svcState)
 				}
-				_, _ = fmt.Fprintf(w, "sing-box 内核: %s | 服务: %s (active=%v)\n", coreVer, svcState, report.SingBoxService.Active)
+				_, _ = fmt.Fprintf(w, "sing-box 内核: %s | 服务: %s\n", coreVer, svcLabel)
 				if report.CoreError != "" {
 					_, _ = fmt.Fprintf(w, "  内核错误: %s\n", report.CoreError)
 				}
-				_, _ = fmt.Fprintf(w, "Control API:   enabled=%v available=%v listen=%s conns=%d\n",
-					report.API.Enabled, report.API.Available, report.API.Listen, report.API.ConnectionCount)
-				_, _ = fmt.Fprintf(w, "防火墙后端:    %s\n", report.FirewallBackend)
+				if report.API.Enabled {
+					_, _ = fmt.Fprintf(w, "管理接口 (Control API): %s | 状态: %s | 监听: %s | 连接数: %d\n",
+						boolEnabledLabel(true), boolAvailableLabel(report.API.Available), report.API.Listen, report.API.ConnectionCount)
+				} else {
+					_, _ = fmt.Fprintf(w, "管理接口 (Control API): %s\n", boolEnabledLabel(false))
+				}
+				_, _ = fmt.Fprintf(w, "防火墙后端:             %s\n", report.FirewallBackend)
 				if geo := formatGeoSummary(report.GeoCountry, report.GeoRegion, report.GeoASN, report.GeoOrg); geo != "" {
-					_, _ = fmt.Fprintf(w, "公网归属地:    %s\n", geo)
+					_, _ = fmt.Fprintf(w, "公网归属地:             %s\n", geo)
 				}
 				if report.NAT64Enabled {
-					_, _ = fmt.Fprintf(w, "NAT64 DNS64:   enabled=true dns=%s\n", report.NAT64DNS)
+					_, _ = fmt.Fprintf(w, "纯 IPv6 兼容 (NAT64):   %s（DNS64: %s）\n", boolEnabledLabel(true), report.NAT64DNS)
 				} else {
-					_, _ = fmt.Fprintf(w, "NAT64 DNS64:   enabled=false\n")
+					_, _ = fmt.Fprintf(w, "纯 IPv6 兼容 (NAT64):   %s\n", boolEnabledLabel(false))
 				}
-				_, _ = fmt.Fprintf(w, "订阅服务:      enabled=%v listen=%s tls=%s gitlab=%v telegram=%v\n",
-					report.Subscription.Enabled, report.Subscription.Listen, report.Subscription.TLSMode,
-					report.Subscription.GitLabEnabled, report.Subscription.TelegramEnabled)
-				_, _ = fmt.Fprintf(w, "隧道与出口:    cloudflared=%v warp=%v external_outbounds=%d\n",
-					report.CloudflaredOn, report.WARPEnabled, report.ExternalOutbound)
+				_, _ = fmt.Fprintf(w, "内置订阅服务:           %s | 监听: %s | TLS: %s | GitLab: %s | Telegram: %s\n",
+					boolEnabledLabel(report.Subscription.Enabled), report.Subscription.Listen, report.Subscription.TLSMode,
+					boolEnabledLabel(report.Subscription.GitLabEnabled), boolEnabledLabel(report.Subscription.TelegramEnabled))
+				_, _ = fmt.Fprintf(w, "隧道与出口:             Cloudflared %s | WARP %s | 外部出口: %d\n",
+					boolEnabledLabel(report.CloudflaredOn), boolEnabledLabel(report.WARPEnabled), report.ExternalOutbound)
 
 				if len(report.Protocols) > 0 {
 					_, _ = fmt.Fprintln(w, "\n协议状态:")
 					tw := newTabWriter(w)
-					_, _ = fmt.Fprintln(tw, "  PROTOCOL\tENABLED\tPORT\tCERT\tEXTRA")
+					_, _ = fmt.Fprintln(tw, "  PROTOCOL\tSTATUS\tPORT\tCERT\tEXTRA")
 					for _, p := range report.Protocols {
 						extra := ""
 						if len(p.HopPorts) > 0 {
@@ -150,7 +213,7 @@ func newStatusCommand(opts *Options) *cobra.Command {
 						} else if len(p.ExtraPorts) > 0 {
 							extra = fmt.Sprintf("extra=%v", p.ExtraPorts)
 						}
-						_, _ = fmt.Fprintf(tw, "  %s\t%v\t%d\t%s\t%s\n", p.Name, p.Enabled, p.Port, p.CertRef, extra)
+						_, _ = fmt.Fprintf(tw, "  %s\t%s\t%d\t%s\t%s\n", p.Name, boolEnabledLabel(p.Enabled), p.Port, p.CertRef, extra)
 					}
 					_ = tw.Flush()
 				}
@@ -189,4 +252,64 @@ func formatGeoSummary(country, region, asn, org string) string {
 		parts = append(parts, o)
 	}
 	return strings.Join(parts, " / ")
+}
+
+func formatPublicAddressSummary(ipv4, ipv6 string) string {
+	var parts []string
+	if v4 := strings.TrimSpace(ipv4); v4 != "" {
+		parts = append(parts, "IPv4 "+v4)
+	}
+	if v6 := strings.TrimSpace(ipv6); v6 != "" {
+		parts = append(parts, "IPv6 "+v6)
+	}
+	return strings.Join(parts, " · ")
+}
+
+func protocolFriendlyName(name string) string {
+	switch name {
+	case "vless_reality":
+		return "VLESS-Reality（推荐主力）"
+	case "hysteria2":
+		return "Hysteria-2（高速抗丢包）"
+	case "anytls":
+		return "AnyTLS（低特征直连）"
+	case "tuic_v5":
+		return "TUIC-v5"
+	case "vmess_ws":
+		return "VMess-WS(TLS)"
+	case "naive":
+		return "NaiveProxy"
+	case "shadowtls_ss2022":
+		return "ShadowTLS v3 + SS2022"
+	case "vless_httpupgrade_ech":
+		return "VLESS-HTTPUpgrade + ECH"
+	default:
+		return name
+	}
+}
+
+func protocolPortFromState(st *state.State, name string) int {
+	if st == nil {
+		return 0
+	}
+	switch name {
+	case "vless_reality":
+		return st.Protocols.VLESSReality.Port
+	case "hysteria2":
+		return st.Protocols.Hysteria2.Port
+	case "anytls":
+		return st.Protocols.AnyTLS.Port
+	case "tuic_v5":
+		return st.Protocols.TUICv5.Port
+	case "vmess_ws":
+		return st.Protocols.VMessWS.Port
+	case "naive":
+		return st.Protocols.Naive.Port
+	case "shadowtls_ss2022":
+		return st.Protocols.ShadowTLSSS2022.Port
+	case "vless_httpupgrade_ech":
+		return st.Protocols.VLESSHTTPUpgradeECH.Port
+	default:
+		return 0
+	}
 }

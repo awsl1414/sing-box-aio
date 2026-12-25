@@ -70,6 +70,10 @@ func newStateExportCommand(opts *Options) *cobra.Command {
 				return err
 			}
 
+			if !redact && !opts.JSON {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "提示：当前导出包含完整密钥与凭据，请妥善保管；如需脱敏分享请加 --redact")
+			}
+
 			if outputPath != "" {
 				if err := writeFileAtomic0600(outputPath, buf.Bytes()); err != nil {
 					return app.SystemError("export_write_failed", err.Error(), err)

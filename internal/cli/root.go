@@ -51,7 +51,7 @@ func NewRootCommand(opts *Options) *cobra.Command {
 				return opts.RunTUI(cmd.Context(), opts)
 			}
 			if opts.IsTTY() {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "提示：交互式 TUI 将在 M5 阶段启用；当前可使用 CLI 子命令（示例：sbaio --help）。")
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "提示：当前终端未挂载交互界面；请直接运行 sbaio --help 查看全部命令。")
 				_, _ = fmt.Fprintln(cmd.OutOrStdout())
 			}
 			return cmd.Help()
@@ -99,6 +99,9 @@ func Execute(ctx context.Context, opts *Options, args []string, stdout, stderr i
 			_ = app.WriteJSONError(stdout, appErr)
 		} else {
 			_, _ = fmt.Fprintf(stderr, "error [%s]: %s\n", appErr.Code, appErr.Error())
+			if hint := errorHint(appErr.Code); hint != "" {
+				_, _ = fmt.Fprintln(stderr, hint)
+			}
 		}
 		return appErr.ExitCode
 	}
@@ -129,8 +132,12 @@ func writeApplyResult(cmd *cobra.Command, opts *Options, action string, res *ser
 			_, err := fmt.Fprintf(w, "%s 完成\n", action)
 			return err
 		}
-		if _, err := fmt.Fprintf(w, "%s 已生效（config=%s, reload=%s, firewall=%v）\n",
-			action, res.ConfigPath, res.ReloadAction, res.FirewallSynced); err != nil {
+		fwState := "未同步"
+		if res.FirewallSynced {
+			fwState = "已同步"
+		}
+		if _, err := fmt.Fprintf(w, "%s 已生效（配置=%s, 重载=%s, 防火墙=%s）\n",
+			action, res.ConfigPath, res.ReloadAction, fwState); err != nil {
 			return err
 		}
 		for _, warn := range res.Warnings {
@@ -144,6 +151,38 @@ func writeApplyResult(cmd *cobra.Command, opts *Options, action string, res *ser
 
 func newTabWriter(w io.Writer) *tabwriter.Writer {
 	return tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+}
+
+func boolEnabledLabel(b bool) string {
+	if b {
+		return "已启用"
+	}
+	return "已禁用"
+}
+
+func boolRunningLabel(b bool) string {
+	if b {
+		return "运行中"
+	}
+	return "已停止"
+}
+
+func boolAvailableLabel(b bool) string {
+	if b {
+		return "正常"
+	}
+	return "不可用"
+}
+
+func errorHint(code string) string {
+	switch code {
+	case "state_not_found":
+		return "提示：尚未初始化，请运行 sudo sbaio init 或直接运行 sudo sbaio 启动引导"
+	case "already_initialized":
+		return "提示：已完成初始化；查看状态请运行 sbaio status，如需覆盖重初始化请加 --force"
+	default:
+		return ""
+	}
 }
 
 func normalizeError(err error) *app.AppError {
