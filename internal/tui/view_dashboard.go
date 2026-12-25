@@ -5,224 +5,390 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/awsl1414/sing-box-aio/internal/render"
 	"github.com/awsl1414/sing-box-aio/internal/service"
+	"github.com/awsl1414/sing-box-aio/internal/state"
 	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
 
 func (m Model) updateDashboard(key string) (tea.Model, tea.Cmd) {
-	switch key {
-	case "i":
-		return m, m.openInitForm()
-	case "d":
-		if m.busy {
+	if m.uninitialized {
+		switch key {
+		case "up", "k":
+			m.welcomeCursor = moveCursor(m.welcomeCursor, -1, 2)
 			return m, nil
-		}
-		return m, m.runDoctorCmd(sys.DoctorOptions{})
-	case "D":
-		if m.busy {
+		case "down", "j":
+			m.welcomeCursor = moveCursor(m.welcomeCursor, 1, 2)
 			return m, nil
-		}
-		return m, m.openDoctorForm()
-	case "enter":
-		if m.uninitialized {
+		case "enter", "space":
+			if m.welcomeCursor == 0 {
+				return m, m.runInitCmd(service.InitOptions{})
+			}
 			return m, m.openInitForm()
-		}
-		return m, nil
-	case "s":
-		if m.uninitialized || m.busy {
+		case "d":
+			if m.busy {
+				return m, nil
+			}
+			return m, m.runDoctorCmd(sys.DoctorOptions{})
+		case "a":
+			return m, m.openWelcomeActionMenu()
+		default:
 			return m, nil
 		}
-		return m, m.runAction("正在重载 sing-box...", "sing-box 已重载", true, func(ctx context.Context) error {
-			_, err := m.svc.CoreReload(ctx)
-			return err
-		})
+	}
+
+	switch key {
+	case "enter":
+		m.activeTab = viewSubscription
+		m.refreshSubPreview()
+		return m, nil
+	case "a":
+		return m, m.openDashboardActionMenu()
 	default:
 		return m, nil
 	}
 }
 
+func (m *Model) openWelcomeActionMenu() tea.Cmd {
+	return m.openActionMenu(
+		"首次部署快捷操作",
+		"推荐直接选择一键极速部署，全自动完成安装与配置",
+		helpWelcome,
+		[]actionItem{
+			{Label: "★ 一键极速部署（推荐）", Desc: "全自动零配置，约 30 秒完成", Value: "quick_init"},
+			{Label: "⚙ 自定义参数部署（进阶）", Desc: "可调整服务器名称、端口与高级选项", Value: "custom_init"},
+			{Label: "只读网络体检", Desc: "检测网络与加速能力（不改动配置）", Value: "doctor"},
+			{Label: "指定目标网络体检", Desc: "对指定域名或 IP 进行连通探测", Value: "doctor_form"},
+		},
+		func(action string) tea.Cmd {
+			switch action {
+			case "quick_init":
+				return m.runInitCmd(service.InitOptions{})
+			case "custom_init":
+				return m.openInitForm()
+			case "doctor":
+				return m.runDoctorCmd(sys.DoctorOptions{})
+			case "doctor_form":
+				return m.openDoctorForm()
+			default:
+				return nil
+			}
+		},
+	)
+}
+
+func (m *Model) openDashboardActionMenu() tea.Cmd {
+	return m.openActionMenu(
+		"仪表盘快捷操作",
+		"选择要执行的常用操作",
+		helpDashboard,
+		[]actionItem{
+			{Label: "查看订阅与二维码", Desc: "直达订阅页复制链接或扫码导入", Value: "sub"},
+			{Label: "平滑重载服务", Desc: "校验配置并热重载代理服务", Value: "reload"},
+			{Label: "只读网络体检", Desc: "检查系统加速能力与当前网络状况", Value: "doctor"},
+			{Label: "指定目标网络体检", Desc: "填写目标地址与端口执行连通探测", Value: "doctor_form"},
+			{Label: "重新部署向导", Desc: "打开自定义部署表单（可选覆盖配置）", Value: "reinit"},
+		},
+		func(action string) tea.Cmd {
+			switch action {
+			case "sub":
+				m.activeTab = viewSubscription
+				m.refreshSubPreview()
+				return nil
+			case "reload":
+				return m.runAction("正在重载代理服务...", "代理服务已平滑重载", true, func(ctx context.Context) error {
+					_, err := m.svc.CoreReload(ctx)
+					return err
+				})
+			case "doctor":
+				return m.runDoctorCmd(sys.DoctorOptions{})
+			case "doctor_form":
+				return m.openDoctorForm()
+			case "reinit":
+				return m.openInitForm()
+			default:
+				return nil
+			}
+		},
+	)
+}
+
 func (m *Model) runDoctorCmd(opts sys.DoctorOptions) tea.Cmd {
+	alreadyBusy := m.busy
 	m.busy = true
+	m.busyWrite = false
 	m.busyLabel = "正在执行只读网络体检..."
+	m.busySteps = nil
+	m.busyStartedAt = time.Now()
 	svc := m.svc
-	return func() tea.Msg {
+	work := func() tea.Msg {
 		report, err := svc.Doctor(context.Background(), opts)
 		return doctorLoadedMsg{report: report, err: err}
 	}
+	if alreadyBusy {
+		return work
+	}
+	return tea.Batch(m.spinner.Tick, work)
 }
 
 func (m *Model) openDoctorForm() tea.Cmd {
 	peer := ""
 	portStr := "443"
 	countStr := "10"
-	af := newActiveForm(
-		"只读网络体检 (Doctor)",
-		"严格只读，不修改宿主机状态；Peer 留空时仅检查内核网络能力",
-		m.width,
-		func() tea.Cmd {
-			port, _ := strconv.Atoi(strings.TrimSpace(portStr))
-			count, _ := strconv.Atoi(strings.TrimSpace(countStr))
-			return m.runDoctorCmd(sys.DoctorOptions{
-				Peer:     strings.TrimSpace(peer),
-				PeerPort: port,
-				Count:    count,
-			})
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "指定目标网络体检",
+			hint:   "严格只读，不会修改任何配置；对端地址留空时仅检查本机网络能力",
+			helpID: helpFormDefault,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				port, _ := strconv.Atoi(strings.TrimSpace(portStr))
+				count, _ := strconv.Atoi(strings.TrimSpace(countStr))
+				return m.runDoctorCmd(sys.DoctorOptions{
+					Peer:     strings.TrimSpace(peer),
+					PeerPort: port,
+					Count:    count,
+				})
+			},
 		},
 		huh.NewGroup(
-			huh.NewInput().Title("对端主机名或 IP (可选)").Placeholder("如 1.1.1.1 或 example.com").Value(&peer),
-			huh.NewInput().Title("TCP 探测端口").Placeholder("443").Value(&portStr).Validate(validateOptionalPort),
-			huh.NewInput().Title("探测次数 (1-50)").Placeholder("10").Value(&countStr).Validate(validateOptionalInt("探测次数", 1)),
+			huh.NewInput().Title("对端域名或 IP（可选）").Placeholder("例如 1.1.1.1 或 example.com").Value(&peer),
+			huh.NewInput().Title("检测端口").Placeholder("443").Value(&portStr).Validate(validateOptionalPort),
+			huh.NewInput().Title("探测次数（1–50）").Placeholder("10").Value(&countStr).Validate(validateOptionalInt("探测次数", 1)),
 		),
 	)
 	return m.openForm(af)
 }
 
+func (m *Model) runInitCmd(opts service.InitOptions) tea.Cmd {
+	steps := []string{"检测服务器环境与公网网络"}
+	if !opts.SkipCoreInstall {
+		steps = append(steps, "自动下载并安装 sing-box 程序")
+	}
+	steps = append(steps,
+		"生成内置安全证书与主力 3 协议配置",
+		"自动检查端口并避让既有服务",
+		"启动代理服务、订阅服务并同步防火墙",
+	)
+	tick := m.beginBusy("正在执行一键部署…", steps)
+	svc := m.svc
+	fallbackStatePath := m.statePath
+	work := func() tea.Msg {
+		res, err := svc.Init(context.Background(), opts)
+		if err != nil {
+			return initSuccessMsg{Err: err}
+		}
+		out := initSuccessMsg{Result: res}
+		sp := fallbackStatePath
+		if res != nil && strings.TrimSpace(res.StatePath) != "" {
+			sp = res.StatePath
+		}
+		if st, loadErr := state.NewStore(sp).Load(); loadErr == nil && st != nil {
+			if st.Subscription.Server.Enabled || (res != nil && res.SubServerStarted) {
+				out.SubURL = service.ResolveSubscriptionURL(st)
+				if out.SubURL != "" {
+					if qr, qrErr := render.RenderQRCode(out.SubURL); qrErr == nil {
+						out.QRCode = qr
+					}
+				}
+			}
+		}
+		return out
+	}
+	return tea.Batch(tick, work)
+}
+
 func (m *Model) openInitForm() tea.Cmd {
 	hostname := ""
+	autoInstallCore := true
+	enableSubServer := true
+	showAdvanced := false
+
 	sni := "www.bing.com"
 	subPort := "39481"
+	enableNAT64 := true
 	nat64DNS := ""
-	disableNAT64 := false
-	force := m.uninitialized == false
-	skipCore := false
-	disableSub := false
+	forceOverwrite := !m.uninitialized
 
-	af := newActiveForm(
-		"一键初始化 sing-box-aio",
-		"将探测宿主机环境、生成 ECDSA P-256 自签证书并启用默认主力 3 协议",
-		m.width,
-		func() tea.Cmd {
-			opts := service.InitOptions{
-				Force:            force,
-				HostnameTag:      strings.TrimSpace(hostname),
-				SelfSignSNI:      strings.TrimSpace(sni),
-				DisableSubServer: disableSub,
-				NAT64DNS:         strings.TrimSpace(nat64DNS),
-				DisableNAT64:     disableNAT64,
-				SkipCoreInstall:  skipCore,
-			}
-			if p, err := strconv.Atoi(strings.TrimSpace(subPort)); err == nil && p > 0 {
-				opts.SubPort = p
-			}
-			return m.runAction("正在初始化...", "初始化完成", true, func(ctx context.Context) error {
-				_, err := m.svc.Init(ctx, opts)
-				return err
-			})
-		},
+	groups := []*huh.Group{
 		huh.NewGroup(
-			huh.NewInput().Title("节点主机标签 (HostnameTag)").Placeholder("留空使用系统主机名").Value(&hostname),
-			huh.NewInput().Title("自签证书 SNI").Placeholder("www.bing.com").Value(&sni),
-			huh.NewInput().Title("订阅服务端口").Placeholder("39481").Value(&subPort).Validate(validateOptionalPort),
-			huh.NewInput().Title("自定义 DNS64 地址 (可选)").Placeholder("纯 IPv6 默认 2a00:1098:2b::1").Value(&nat64DNS),
-			huh.NewConfirm().Title("禁用纯 IPv6 自动 NAT64").Value(&disableNAT64),
-			huh.NewConfirm().Title("跳过内核下载安装").Value(&skipCore),
-			huh.NewConfirm().Title("禁用内置订阅服务").Value(&disableSub),
-			huh.NewConfirm().Title("覆盖已有 state.json (Force)").Value(&force),
-		),
+			huh.NewInput().
+				Title("给这台服务器起个名字（可选）").
+				Placeholder("留空自动使用系统主机名").
+				Value(&hostname),
+			huh.NewConfirm().
+				Title("自动下载并安装 sing-box 程序").
+				Affirmative("安装").
+				Negative("跳过").
+				Value(&autoInstallCore),
+			huh.NewConfirm().
+				Title("开启手机/电脑订阅链接服务").
+				Affirmative("开启").
+				Negative("不开启").
+				Value(&enableSubServer),
+			huh.NewConfirm().
+				Title("是否调整高级选项？（伪装域名 / 订阅端口 / IPv6 兼容）").
+				Affirmative("展开高级").
+				Negative("直接开始").
+				Value(&showAdvanced),
+		).Title("第 1 步 · 基础设置"),
+		huh.NewGroup(
+			huh.NewInput().
+				Title("伪装域名（一般无需修改）").
+				Placeholder("www.bing.com").
+				Value(&sni),
+			huh.NewInput().
+				Title("订阅服务端口（留空自动分配）").
+				Placeholder("39481").
+				Value(&subPort).
+				Validate(validateOptionalPort),
+			huh.NewConfirm().
+				Title("纯 IPv6 服务器自动开启兼容模式 (NAT64)").
+				Affirmative("开启").
+				Negative("关闭").
+				Value(&enableNAT64),
+		).Title("第 2 步 · 高级选项").WithHideFunc(func() bool {
+			return !showAdvanced
+		}),
+		huh.NewGroup(
+			huh.NewInput().
+				Title("自定义 DNS64 地址（选填）").
+				Placeholder("留空使用默认 2a00:1098:2b::1").
+				Value(&nat64DNS),
+		).Title("第 2 步 · IPv6 兼容解析器").WithHideFunc(func() bool {
+			return !showAdvanced || !enableNAT64
+		}),
+	}
+
+	// 仅在已初始化态展示覆盖选项，未初始化态彻底隐藏。
+	if !m.uninitialized {
+		groups = append(groups, huh.NewGroup(
+			huh.NewConfirm().
+				Title("覆盖现有配置重新部署").
+				Affirmative("覆盖部署").
+				Negative("保留取消").
+				Value(&forceOverwrite),
+		).Title("重新部署确认"))
+	}
+
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "自定义参数部署（进阶）",
+			hint:   "所有选项均已填入推荐默认值，按 Tab/Enter 逐项确认，随时按 F1 查看帮助",
+			helpID: helpFormInit,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				opts := service.InitOptions{
+					Force:            !m.uninitialized && forceOverwrite,
+					HostnameTag:      strings.TrimSpace(hostname),
+					SelfSignSNI:      strings.TrimSpace(sni),
+					DisableSubServer: !enableSubServer,
+					NAT64DNS:         strings.TrimSpace(nat64DNS),
+					DisableNAT64:     !enableNAT64,
+					SkipCoreInstall:  !autoInstallCore,
+				}
+				if p, err := strconv.Atoi(strings.TrimSpace(subPort)); err == nil && p > 0 {
+					opts.SubPort = p
+				}
+				return m.runInitCmd(opts)
+			},
+		},
+		groups...,
 	)
 	return m.openForm(af)
 }
 
 func (m Model) renderDashboard(w int) string {
 	if !m.loaded {
-		return m.theme.renderCard("加载中", m.spinner.View()+" 正在采集宿主机、内核、协议与证书状态...", w, true)
+		return m.theme.renderCard("正在加载", m.spinner.View()+" 正在采集服务器环境、服务与证书状态...", w, true)
 	}
 	if m.uninitialized || m.status == nil {
-		body := strings.Join([]string{
-			m.theme.warnText.Render("未检测到初始化状态文件: " + m.statePath),
-			"",
-			"请按 " + m.theme.keyHint.Render("i") + " 或 " + m.theme.keyHint.Render("Enter") + " 启动一键初始化向导。",
-			"按 " + m.theme.keyHint.Render("d") + " / " + m.theme.keyHint.Render("D") + " 可在不初始化的情况下执行只读网络体检。",
-			"初始化将探测 OS/架构/双栈 IP/kTLS，生成 ECDSA P-256 自签证书，并默认启用主力 3 协议（VLESS-Reality / Hysteria-2 / AnyTLS）。",
-		}, "\n")
-		out := m.theme.renderCard("尚未初始化", body, w, true)
-		if m.doctorReport != nil {
-			out += "\n" + m.renderDoctorCard(w)
-		}
-		return out
+		return m.renderWelcomeOnboarding(w)
 	}
 
 	st := m.status
 	var sections []string
 
-	// 14 天证书到期预警横幅。
+	// 证书到期预警横幅。
 	if len(st.ExpiringCerts) > 0 {
 		items := make([]string, 0, len(st.ExpiringCerts))
 		for _, c := range st.ExpiringCerts {
 			if c.Expired {
-				items = append(items, fmt.Sprintf("%s(已过期)", c.Tag))
+				items = append(items, fmt.Sprintf("%s（已过期）", c.Tag))
 			} else {
-				items = append(items, fmt.Sprintf("%s(剩%d天)", c.Tag, c.DaysRemaining))
+				items = append(items, fmt.Sprintf("%s（剩%d天）", c.Tag, c.DaysRemaining))
 			}
 		}
-		warnMsg := fmt.Sprintf("⚠ 证书到期预警（阈值 %d 天）: %s  —  按 3 进入证书中心处理", st.WarnBeforeDays, strings.Join(items, ", "))
+		warnMsg := fmt.Sprintf("⚠ 证书到期预警（阈值 %d 天）: %s  —  按 3 进入证书中心处理", st.WarnBeforeDays, strings.Join(items, "、"))
 		sections = append(sections, m.theme.bannerWarn.Width(max(w-2, 20)).Render(truncateVisual(warnMsg, max(w-6, 20))))
 	}
 
-	// 顶部双列卡片：宿主机环境 + 内核与 API。
+	// 顶部双列卡片：服务器环境 + 代理服务与管理接口。
 	geoText := formatGeoText(st.GeoCountry, st.GeoRegion, st.GeoASN, st.GeoOrg)
-	nat64Text := m.theme.muted.Render("关闭")
+	nat64Text := m.theme.muted.Render("已禁用")
 	if st.NAT64Enabled {
 		dnsLabel := orDash(st.NAT64DNS)
 		nat64Text = m.theme.okText.Render("已启用") + " (" + dnsLabel + ")"
 	}
 	hostBody := strings.Join([]string{
-		m.theme.kv("OS", fmt.Sprintf("%s %s", orDash(st.Host.OSName), st.Host.OSVersion)),
-		m.theme.kv("架构/Init", fmt.Sprintf("%s / %s", orDash(st.Host.Arch), orDash(string(st.Host.InitSystem)))),
+		m.theme.kv("系统", fmt.Sprintf("%s %s", orDash(st.Host.OSName), st.Host.OSVersion)),
 		m.theme.kv("IPv4", orDash(st.Host.PublicIPv4)),
 		m.theme.kv("IPv6", orDash(st.Host.PublicIPv6)),
 		m.theme.kv("归属地", orDash(geoText)),
-		m.theme.kv("NAT64", nat64Text),
-		m.theme.kv("kTLS", boolText(m.theme, st.Host.KTLSSupported, "支持", "不支持")),
+		m.theme.kv("IPv6 兼容", nat64Text),
+		m.theme.kv("高速传输", boolText(m.theme, st.Host.KTLSSupported, "支持 (kTLS)", "不支持")),
 		m.theme.kv("防火墙", orDash(st.FirewallBackend)),
 	}, "\n")
 
-	svcBadge := m.theme.statusBadge("stop", orDash(st.SingBoxService.State))
+	svcBadge := m.theme.statusBadge("stop", "已停止")
 	if st.SingBoxService.Active {
-		svcBadge = m.theme.statusBadge("run", "RUNNING")
+		svcBadge = m.theme.statusBadge("run", "运行中")
 	} else if st.SingBoxService.State == "unknown" {
-		svcBadge = m.theme.statusBadge("warn", "UNKNOWN")
+		svcBadge = m.theme.statusBadge("warn", "未知")
 	}
-	apiLine := m.theme.statusBadge("stop", "OFF")
+	apiLine := m.theme.statusBadge("stop", "已禁用")
 	if st.API.Enabled {
 		if st.API.Available {
-			apiLine = fmt.Sprintf("%s %d 连接 (↓%s ↑%s)", m.theme.statusBadge("run", "UP"), st.API.ConnectionCount, formatBytes(st.API.DownloadTotal), formatBytes(st.API.UploadTotal))
+			apiLine = fmt.Sprintf("%s %d 连接 (↓%s ↑%s)", m.theme.statusBadge("run", "正常"), st.API.ConnectionCount, formatBytes(st.API.DownloadTotal), formatBytes(st.API.UploadTotal))
 		} else {
-			apiLine = m.theme.statusBadge("warn", "UNREACHABLE") + " " + truncateVisual(orDash(st.API.Error), 26)
+			apiLine = m.theme.statusBadge("warn", "异常") + " " + truncateVisual(orDash(st.API.Error), 24)
 		}
 	}
 	coreVer := orDash(st.CoreVersion)
 	if st.CoreError != "" {
-		coreVer += " " + m.theme.warnText.Render("(异常)")
+		coreVer += " " + m.theme.warnText.Render("（异常）")
 	}
 	coreBody := strings.Join([]string{
-		m.theme.kv("sing-box", coreVer),
+		m.theme.kv("内核版本", coreVer),
 		m.theme.kv("服务状态", svcBadge),
-		m.theme.kv("Control API", apiLine),
-		m.theme.kv("Cloudflared", boolText(m.theme, st.CloudflaredOn, "已启用", "关闭")),
-		m.theme.kv("WARP 出口", boolText(m.theme, st.WARPEnabled, "已启用", "关闭")),
-		m.theme.kv("外部出口数", fmt.Sprintf("%d", st.ExternalOutbound)),
+		m.theme.kv("管理接口", apiLine),
+		m.theme.kv("固定隧道", boolText(m.theme, st.CloudflaredOn, "已启用", "已禁用")),
+		m.theme.kv("WARP 出口", boolText(m.theme, st.WARPEnabled, "已启用", "已禁用")),
+		m.theme.kv("外部出口", fmt.Sprintf("%d 个", st.ExternalOutbound)),
 	}, "\n")
 
 	if w >= 88 {
 		half := (w - 1) / 2
 		row := lipgloss.JoinHorizontal(lipgloss.Top,
-			m.theme.renderCard("宿主机环境", hostBody, half, false),
+			m.theme.renderCard("服务器环境", hostBody, half, false),
 			" ",
-			m.theme.renderCard("内核与 Control API", coreBody, w-half-1, false),
+			m.theme.renderCard("服务与运行状态", coreBody, w-half-1, false),
 		)
 		sections = append(sections, row)
 	} else {
-		sections = append(sections, m.theme.renderCard("宿主机环境", hostBody, w, false))
-		sections = append(sections, m.theme.renderCard("内核与 Control API", coreBody, w, false))
+		sections = append(sections, m.theme.renderCard("服务器环境", hostBody, w, false))
+		sections = append(sections, m.theme.renderCard("服务与运行状态", coreBody, w, false))
 	}
 
-	// 已启用协议与端口总览。
+	// 已启用协议与端口总览（padVisualRight 对齐 CJK 显示列宽）。
 	enabledCount := 0
 	var protoLines []string
 	for _, p := range st.Protocols {
@@ -236,34 +402,34 @@ func (m Model) renderDashboard(w int) string {
 		} else if len(p.ExtraPorts) > 0 {
 			extra = fmt.Sprintf(" · 额外:%v", p.ExtraPorts)
 		}
-		protoLines = append(protoLines, fmt.Sprintf("%s %-20s 端口:%-5d 传输:%s%s",
-			m.theme.statusBadge("run", "ON"),
-			p.DisplayName,
-			p.Port,
-			p.Transport,
+		protoLines = append(protoLines, fmt.Sprintf("%s %s %s  %s%s",
+			m.theme.statusBadge("run", "已启用"),
+			padVisualRight(truncateVisual(p.DisplayName, 22), 22),
+			padVisualRight(fmt.Sprintf("端口:%d", p.Port), 11),
+			"传输:"+p.Transport,
 			extra,
 		))
 	}
 	if len(protoLines) == 0 {
-		protoLines = append(protoLines, m.theme.muted.Render("当前无已启用协议 — 按 2 进入协议管理"))
+		protoLines = append(protoLines, m.theme.muted.Render("当前暂无已启用协议 — 按 2 进入协议与端口管理"))
 	}
-	protoTitle := fmt.Sprintf("已启用协议与端口 (%d/%d)", enabledCount, len(st.Protocols))
-	sections = append(sections, m.theme.renderCard(protoTitle, strings.Join(protoLines, "\n"), w, false))
+	protoTitle := fmt.Sprintf("已启用协议与端口 (%d/%d)  ·  按 Enter 查看订阅与二维码，按 a 快捷操作", enabledCount, len(st.Protocols))
+	sections = append(sections, m.theme.renderCard(protoTitle, strings.Join(protoLines, "\n"), w, true))
 
 	// 订阅服务 + 证书健康概要。
-	subSvc := m.theme.statusBadge("stop", "OFF")
-	if st.Subscription.Enabled {
-		if st.Subscription.Service.Active {
-			subSvc = m.theme.statusBadge("run", "RUNNING")
-		} else {
-			subSvc = m.theme.statusBadge("warn", orDash(st.Subscription.Service.State))
-		}
+	subSvc := m.theme.statusBadge("stop", "已停止")
+	if !st.Subscription.Enabled {
+		subSvc = m.theme.statusBadge("stop", "已禁用")
+	} else if st.Subscription.Service.Active {
+		subSvc = m.theme.statusBadge("run", "运行中")
+	} else if st.Subscription.Service.State != "" && st.Subscription.Service.State != "inactive" {
+		subSvc = m.theme.statusBadge("warn", "异常")
 	}
 	subBody := strings.Join([]string{
-		m.theme.kv("sub-server", subSvc),
-		m.theme.kv("监听/TLS", fmt.Sprintf("%s (%s)", orDash(st.Subscription.Listen), orDash(st.Subscription.TLSMode))),
-		m.theme.kv("对外地址", orDash(st.Subscription.PublicURL)),
-		m.theme.kv("GitLab/TG", fmt.Sprintf("GitLab:%s · Telegram:%s", boolText(m.theme, st.Subscription.GitLabEnabled, "ON", "OFF"), boolText(m.theme, st.Subscription.TelegramEnabled, "ON", "OFF"))),
+		m.theme.kv("订阅服务", subSvc),
+		m.theme.kv("监听/安全", fmt.Sprintf("%s (%s)", orDash(st.Subscription.Listen), orDash(st.Subscription.TLSMode))),
+		m.theme.kv("对外地址", truncateVisual(orDash(st.Subscription.PublicURL), max(w/2-18, 20))),
+		m.theme.kv("远端推送", fmt.Sprintf("GitLab %s · Telegram %s", boolText(m.theme, st.Subscription.GitLabEnabled, "已启用", "已禁用"), boolText(m.theme, st.Subscription.TelegramEnabled, "已启用", "已禁用"))),
 	}, "\n")
 
 	certOK, certWarn, certErr := 0, 0, 0
@@ -278,11 +444,11 @@ func (m Model) renderDashboard(w int) string {
 		}
 	}
 	certBody := strings.Join([]string{
-		m.theme.kv("证书总数", fmt.Sprintf("%d", len(st.Certificates))),
-		m.theme.kv("健康状态", fmt.Sprintf("%s %d  %s %d  %s %d",
-			m.theme.okText.Render("正常"), certOK,
-			m.theme.warnText.Render("预警"), certWarn,
-			m.theme.errText.Render("异常"), certErr,
+		m.theme.kv("证书总数", fmt.Sprintf("%d 张", len(st.Certificates))),
+		m.theme.kv("健康统计", fmt.Sprintf("%s %d  %s %d  %s %d",
+			m.theme.statusBadge("run", "正常"), certOK,
+			m.theme.statusBadge("warn", "预警"), certWarn,
+			m.theme.statusBadge("err", "异常"), certErr,
 		)),
 		m.theme.kv("预警阈值", fmt.Sprintf("到期前 %d 天", st.WarnBeforeDays)),
 	}, "\n")
@@ -311,6 +477,225 @@ func (m Model) renderDashboard(w int) string {
 	return strings.Join(sections, "\n")
 }
 
+func (m Model) renderWelcomeOnboarding(w int) string {
+	boxWidth := min(max(w-6, 50), 82)
+	innerWidth := max(boxWidth-6, 40)
+
+	sysSummary := "部署时自动识别系统并匹配安装方式"
+	netSummary := "部署时自动检测公网 IPv4 / IPv6 网络"
+	accelSummary := "部署时自动检测内核高速传输能力"
+	if m.doctorReport != nil {
+		k := m.doctorReport.Kernel
+		if strings.TrimSpace(k.KernelVersion) != "" {
+			sysSummary = "当前内核版本 " + k.KernelVersion
+		}
+		if k.SupportsKTLS {
+			accelSummary = "支持高速传输加速 (kTLS / BBR)"
+		} else if k.BBREnabled {
+			accelSummary = "已开启 BBR 拥塞控制加速"
+		} else {
+			accelSummary = "常规传输模式（可在体检详情查看建议）"
+		}
+		netParts := []string{}
+		if m.doctorReport.IPv4 != nil {
+			netParts = append(netParts, "IPv4 就绪")
+		}
+		if m.doctorReport.IPv6 != nil {
+			netParts = append(netParts, "IPv6 就绪")
+		}
+		if len(netParts) > 0 {
+			netSummary = strings.Join(netParts, " / ")
+		}
+	}
+
+	optionLines := make([]string, 0, 2)
+	choices := []struct {
+		label string
+		desc  string
+	}{
+		{
+			label: "★ 一键极速部署（推荐，全自动零配置）",
+			desc:  "自动安装程序、生成内置安全证书、启用主力 3 协议并启动订阅服务",
+		},
+		{
+			label: "⚙ 自定义参数部署（进阶）",
+			desc:  "两步向导：可按需修改服务器名称、伪装域名、订阅端口等选项",
+		},
+	}
+	for i, c := range choices {
+		if i == m.welcomeCursor {
+			optionLines = append(optionLines,
+				m.theme.rowActive.Render("▸ "+c.label),
+				m.theme.muted.Render("    "+truncateVisual(c.desc, max(innerWidth-4, 20))),
+			)
+		} else {
+			optionLines = append(optionLines,
+				m.theme.rowIdle.Render("  "+c.label),
+				m.theme.muted.Render("    "+truncateVisual(c.desc, max(innerWidth-4, 20))),
+			)
+		}
+	}
+
+	lines := []string{
+		m.theme.cardTitle.Render("欢迎使用 sing-box-aio"),
+		m.theme.muted.Render("无需记忆复杂参数，约 30 秒即可完成部署并获得扫码订阅链接。"),
+		"",
+		m.theme.tableHead.Render("环境预检摘要"),
+		m.theme.kv("系统", truncateVisual(sysSummary, max(innerWidth-8, 20))),
+		m.theme.kv("公网网络", truncateVisual(netSummary, max(innerWidth-12, 20))),
+		m.theme.kv("加速能力", truncateVisual(accelSummary, max(innerWidth-12, 20))),
+		m.theme.kv("端口安全", "优先 443，如被占用将自动避让，不影响现有网站"),
+		"",
+		m.theme.renderDivider(innerWidth),
+		m.theme.tableHead.Render("请选择部署方式（默认已选中推荐项，直接按 Enter 即可开始）："),
+		"",
+	}
+	lines = append(lines, optionLines...)
+	lines = append(lines,
+		"",
+		m.theme.muted.Render("按 d 可先执行只读网络体检 · 按 a 打开菜单 · 按 F1/? 查看帮助"),
+	)
+
+	card := m.theme.modal.Width(boxWidth).Render(strings.Join(lines, "\n"))
+	placed := lipgloss.Place(w, max(m.height-10, 14), lipgloss.Center, lipgloss.Center, card)
+	if m.doctorReport != nil {
+		return placed + "\n" + m.renderDoctorCard(w)
+	}
+	return placed
+}
+
+func (m Model) renderDashboardInitSuccess(w int) string {
+	res := m.initSuccess
+	subURL := strings.TrimSpace(res.SubURL)
+	boxWidth := min(max(w-6, 52), 92)
+	if needed := lipgloss.Width(subURL) + 8; subURL != "" && needed > boxWidth {
+		boxWidth = min(needed, max(w-2, 52))
+	}
+	innerWidth := max(boxWidth-6, 40)
+
+	lines := []string{
+		m.theme.okText.Render("✓ 部署成功 · 立即连接"),
+		m.theme.muted.Render("已自动完成配置校验并启动服务，现在可以直接导入客户端使用。"),
+		"",
+	}
+
+	if res.Result != nil && len(res.Result.EnabledProtocols) > 0 {
+		lines = append(lines, m.theme.tableHead.Render("已启用主力协议"))
+		for _, protoName := range res.Result.EnabledProtocols {
+			label := friendlyProtocolName(protoName)
+			port := m.resolveProtocolPort(protoName)
+			if port > 0 {
+				lines = append(lines, fmt.Sprintf("  • %s  %s",
+					padVisualRight(label, 28),
+					m.theme.accent.Render(fmt.Sprintf("端口 %d", port)),
+				))
+			} else {
+				lines = append(lines, "  • "+label)
+			}
+		}
+		lines = append(lines, "")
+	}
+
+	if res.Result != nil && len(res.Result.Warnings) > 0 {
+		warnLines := []string{"⚠ 注意事项"}
+		hasPortFallback := false
+		for _, warn := range res.Result.Warnings {
+			if strings.Contains(warn, "443") || strings.Contains(warn, "占用") || strings.Contains(warn, "避让") || strings.Contains(warn, "回退") {
+				hasPortFallback = true
+			}
+			warnLines = append(warnLines, "• "+truncateVisual(warn, max(innerWidth-6, 20)))
+		}
+		if hasPortFallback {
+			warnLines = append(warnLines, "• 提示：443 端口自动避让仅调整代理监听端口，不影响既有网站。")
+		}
+		lines = append(lines, m.theme.bannerWarn.Width(innerWidth).Render(strings.Join(warnLines, "\n")), "")
+	}
+
+	if subURL != "" {
+		lines = append(lines,
+			m.theme.tableHead.Render("通用订阅链接（复制后直接导入客户端）"),
+			m.theme.accent.Render(subURL),
+			"",
+		)
+	}
+
+	if qr := strings.TrimRight(res.QRCode, "\n"); strings.TrimSpace(qr) != "" {
+		qrLines := strings.Split(qr, "\n")
+		// 高度不足时优雅降级，避免二维码撑爆终端。
+		if m.height >= len(qrLines)+20 {
+			lines = append(lines, m.theme.tableHead.Render("手机扫码导入"), qr, "")
+		} else {
+			lines = append(lines, m.theme.warnText.Render("提示：当前终端高度不足以完整显示二维码，按 s 可进入订阅页全屏查看。"), "")
+		}
+	}
+
+	lines = append(lines,
+		m.theme.tableHead.Render("客户端导入 3 步指引（Shadowrocket / sing-box / Mihomo / v2rayN）"),
+		m.theme.rowIdle.Render("  1. 复制上方通用订阅链接（或使用手机扫描二维码）"),
+		m.theme.rowIdle.Render("  2. 打开客户端 → 新增订阅 / 扫码导入"),
+		m.theme.rowIdle.Render("  3. 更新订阅并选择延迟最低的节点即可连接"),
+		"",
+		m.theme.renderDivider(innerWidth),
+		m.theme.hint("Enter", "进入主管理面板")+"  ·  "+m.theme.hint("s", "查看全部订阅格式"),
+	)
+
+	box := m.theme.modal.Width(boxWidth).Render(strings.Join(lines, "\n"))
+	return lipgloss.Place(w, max(m.height-8, 12), lipgloss.Center, lipgloss.Center, box)
+}
+
+func (m Model) resolveProtocolPort(name string) int {
+	for _, p := range m.protocols {
+		if p.Name == name && p.Port > 0 {
+			return p.Port
+		}
+	}
+	if m.rawState != nil {
+		pr := m.rawState.Protocols
+		switch name {
+		case "vless_reality":
+			return pr.VLESSReality.Port
+		case "hysteria2":
+			return pr.Hysteria2.Port
+		case "anytls":
+			return pr.AnyTLS.Port
+		case "tuic_v5":
+			return pr.TUICv5.Port
+		case "vmess_ws":
+			return pr.VMessWS.Port
+		case "naive":
+			return pr.Naive.Port
+		case "shadowtls_ss2022":
+			return pr.ShadowTLSSS2022.Port
+		case "vless_httpupgrade_ech":
+			return pr.VLESSHTTPUpgradeECH.Port
+		}
+	}
+	return 0
+}
+
+func friendlyProtocolName(name string) string {
+	switch name {
+	case "vless_reality":
+		return "VLESS-Reality（推荐主力）"
+	case "hysteria2":
+		return "Hysteria-2（高速抗丢包）"
+	case "anytls":
+		return "AnyTLS（低特征直连）"
+	case "tuic_v5":
+		return "TUIC-v5"
+	case "vmess_ws":
+		return "VMess-WS(TLS)"
+	case "naive":
+		return "NaiveProxy"
+	case "shadowtls_ss2022":
+		return "ShadowTLS v3 + SS2022"
+	case "vless_httpupgrade_ech":
+		return "VLESS-HTTPUpgrade + ECH"
+	default:
+		return name
+	}
+}
+
 func (m Model) renderDoctorCard(w int) string {
 	r := m.doctorReport
 	if r == nil {
@@ -318,9 +703,11 @@ func (m Model) renderDoctorCard(w int) string {
 	}
 	k := r.Kernel
 	lines := []string{
-		m.theme.kv("内核能力", fmt.Sprintf("kernel=%s · bbr=%v(%s) · fq=%v(%s) · kTLS=%v · tcp_brutal=%v",
-			orDash(k.KernelVersion), k.BBREnabled, orDash(k.CongestionControl),
-			k.FQEnabled, orDash(k.DefaultQdisc), k.SupportsKTLS, k.TCPBrutalAvailable)),
+		m.theme.kv("内核能力", fmt.Sprintf("内核=%s · BBR=%s(%s) · fq=%s(%s) · kTLS=%s · Brutal=%s",
+			orDash(k.KernelVersion),
+			boolLabel(k.BBREnabled), orDash(k.CongestionControl),
+			boolLabel(k.FQEnabled), orDash(k.DefaultQdisc),
+			boolLabel(k.SupportsKTLS), boolLabel(k.TCPBrutalAvailable))),
 	}
 	if r.IPv4 != nil {
 		lines = append(lines, m.theme.kv("IPv4 ("+r.IPv4.Target+")", formatDoctorStack(r.IPv4)))
@@ -329,22 +716,21 @@ func (m Model) renderDoctorCard(w int) string {
 		lines = append(lines, m.theme.kv("IPv6 ("+r.IPv6.Target+")", formatDoctorStack(r.IPv6)))
 	}
 	if len(r.Advices) == 0 {
-		lines = append(lines, m.theme.okText.Render("[INFO] 当前内核与已探测链路未发现明显风险。"))
+		lines = append(lines, m.theme.okText.Render("[正常] 当前内核与已探测链路未发现明显风险。"))
 	} else {
 		for _, adv := range r.Advices {
 			tag := strings.ToUpper(strings.TrimSpace(adv.Level))
-			line := fmt.Sprintf("[%s] %s", tag, adv.Message)
 			switch tag {
 			case "WARN":
-				lines = append(lines, m.theme.warnText.Render(line))
+				lines = append(lines, m.theme.warnText.Render("[预警] "+adv.Message))
 			case "RECOMMEND":
-				lines = append(lines, m.theme.accent.Render(line))
+				lines = append(lines, m.theme.accent.Render("[建议] "+adv.Message))
 			default:
-				lines = append(lines, m.theme.muted.Render(line))
+				lines = append(lines, m.theme.muted.Render("[提示] "+adv.Message))
 			}
 		}
 	}
-	return m.theme.renderCard("网络诊断体检 (Doctor · 只读)", strings.Join(lines, "\n"), w, false)
+	return m.theme.renderCard("网络诊断体检（只读，未修改任何配置）", strings.Join(lines, "\n"), w, false)
 }
 
 func formatDoctorStack(s *sys.StackProbeSummary) string {
@@ -353,12 +739,12 @@ func formatDoctorStack(s *sys.StackProbeSummary) string {
 	}
 	var parts []string
 	if s.ICMP.Available {
-		parts = append(parts, fmt.Sprintf("ICMP loss=%.1f%% avg=%.1fms", s.ICMP.LossPercent, s.ICMP.AvgMs))
+		parts = append(parts, fmt.Sprintf("ICMP 丢包=%.1f%% 平均=%.1fms", s.ICMP.LossPercent, s.ICMP.AvgMs))
 	} else if s.ICMP.Error != "" {
 		parts = append(parts, "ICMP 不可用")
 	}
 	if s.TCP.Available {
-		parts = append(parts, fmt.Sprintf("TCP loss=%.1f%% p90=%.1fms syn_retrans~=%d", s.TCP.LossPercent, s.TCP.P90Ms, s.TCP.SuspectedSYNRetrans))
+		parts = append(parts, fmt.Sprintf("TCP 丢包=%.1f%% P90=%.1fms 疑似重传=%d", s.TCP.LossPercent, s.TCP.P90Ms, s.TCP.SuspectedSYNRetrans))
 	} else if s.TCP.Error != "" {
 		parts = append(parts, "TCP 不可用")
 	}
@@ -366,6 +752,13 @@ func formatDoctorStack(s *sys.StackProbeSummary) string {
 		return "-"
 	}
 	return strings.Join(parts, " · ")
+}
+
+func boolLabel(on bool) string {
+	if on {
+		return "已开启"
+	}
+	return "未开启"
 }
 
 func boolText(t theme, on bool, onText, offText string) string {

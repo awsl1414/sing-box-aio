@@ -22,48 +22,122 @@ func (m Model) updateCerts(key string) (tea.Model, tea.Cmd) {
 	case "k", "up":
 		m.certCursor = moveCursor(m.certCursor, -1, len(m.certs))
 		return m, nil
-	case "g":
-		return m, m.openSelfSignForm()
-	case "p":
-		return m, m.openCertProviderAddForm()
-	case "P":
-		return m, m.openCertProviderDelForm()
-	case "i":
-		return m, m.openCertImportLocalForm()
-	case "I":
-		return m, m.openCertImportRemoteForm()
-	case "s":
-		tag := ""
-		if len(m.certs) > 0 && m.certs[safeIndex(m.certCursor, len(m.certs))].Kind == "managed" {
-			tag = m.certs[safeIndex(m.certCursor, len(m.certs))].Tag
-		}
-		return m, m.openCertSyncForm(tag)
-	case "R":
-		return m, m.runAction("正在校验并重载证书...", "证书预检与服务重载完成", true, func(ctx context.Context) error {
-			_, err := m.svc.CertReload(ctx)
-			return err
-		})
-	case "t":
-		return m, m.openCertScheduleForm()
-	case "b":
-		tag := "self_signed"
-		if len(m.certs) > 0 {
-			tag = m.certs[safeIndex(m.certCursor, len(m.certs))].Tag
-		}
-		return m, m.openCertBindForm(tag)
-	case "d":
+	case "enter", "a":
+		return m, m.openCertActionMenu()
+	case "backspace", "delete":
 		if len(m.certs) == 0 {
 			return m, nil
 		}
-		c := m.certs[safeIndex(m.certCursor, len(m.certs))]
-		if c.Kind == "self_signed" {
-			m.setNotice(noticeWarn, "内置自签证书不可删除，可使用 g 重新生成")
-			return m, m.clearNoticeLater()
-		}
-		return m, m.openCertRemoveForm(c.Tag)
+		return m, m.confirmCertRemove(m.certs[safeIndex(m.certCursor, len(m.certs))])
 	default:
 		return m, nil
 	}
+}
+
+func (m *Model) openCertActionMenu() tea.Cmd {
+	selectedTag := "self_signed"
+	managedTag := ""
+	hasSelected := len(m.certs) > 0
+	var selCert cert.CertStatus
+	if hasSelected {
+		selCert = m.certs[safeIndex(m.certCursor, len(m.certs))]
+		selectedTag = selCert.Tag
+		if selCert.Kind == "managed" {
+			managedTag = selCert.Tag
+		}
+	}
+
+	items := []actionItem{
+		{Label: "重新生成内置安全证书", Desc: "免域名即可使用（ECDSA P-256）", Value: "self_sign"},
+		{Label: "绑定证书至协议或订阅服务", Desc: "将所选证书应用到指定服务", Value: "bind"},
+		{Label: "导入本地证书文件", Desc: "支持托管复制或原地引用", Value: "import_local"},
+		{Label: "导入远端托管证书", Desc: "支持 HTTP / WebDAV / S3", Value: "import_remote"},
+		{Label: "同步托管证书", Desc: "拉取更新并自动重载服务", Value: "sync"},
+		{Label: "校验并重载证书生效", Desc: "执行安全预检并热重载", Value: "reload"},
+		{Label: "添加自动签发服务商 (Provider)", Desc: "ACME 自动签发或 Cloudflare Origin CA", Value: "provider_add"},
+		{Label: "删除自动签发服务商", Desc: "移除已配置的 Provider", Value: "provider_del"},
+		{Label: "设置定时同步与预警周期", Desc: "自动同步证书并配置到期提醒", Value: "schedule"},
+	}
+	if hasSelected && selCert.Kind != "self_signed" {
+		items = append(items, actionItem{
+			Label: "删除当前选中证书",
+			Desc:  "移除 " + selCert.Tag + "（需二次确认）",
+			Value: "remove",
+		})
+	}
+
+	return m.openActionMenu(
+		"证书中心操作",
+		"选择要执行的证书管理操作",
+		helpCerts,
+		items,
+		func(action string) tea.Cmd {
+			switch action {
+			case "self_sign":
+				return m.openSelfSignForm()
+			case "bind":
+				return m.openCertBindForm(selectedTag)
+			case "import_local":
+				return m.openCertImportLocalForm()
+			case "import_remote":
+				return m.openCertImportRemoteForm()
+			case "sync":
+				return m.openCertSyncForm(managedTag)
+			case "reload":
+				return m.runAction("正在校验并重载证书...", "证书预检与服务重载完成", true, func(ctx context.Context) error {
+					_, err := m.svc.CertReload(ctx)
+					return err
+				})
+			case "provider_add":
+				return m.openCertProviderAddForm()
+			case "provider_del":
+				return m.openCertProviderDelForm()
+			case "schedule":
+				return m.openCertScheduleForm()
+			case "remove":
+				return m.confirmCertRemove(selCert)
+			default:
+				return nil
+			}
+		},
+	)
+}
+
+func (m *Model) confirmCertRemove(c cert.CertStatus) tea.Cmd {
+	if c.Kind == "self_signed" {
+		m.setNotice(noticeWarn, "内置安全证书不可删除，请在操作菜单中选择「重新生成内置安全证书」")
+		return m.clearNoticeLater()
+	}
+	if len(c.BoundTargets) > 0 {
+		return m.openConfirmDialog(
+			"强制解除绑定并删除证书 "+c.Tag+"？",
+			"该证书当前正被以下服务使用："+strings.Join(c.BoundTargets, "、")+"。确认后将强制移除。",
+			"强制解除并删除",
+			"取消",
+			helpFormCert,
+			false,
+			func() tea.Cmd {
+				return m.runAction("正在强制删除证书...", "已移除证书 "+c.Tag, true, func(ctx context.Context) error {
+					_, err := m.svc.CertRemove(ctx, c.Tag, true)
+					return err
+				})
+			},
+		)
+	}
+	return m.openConfirmDialog(
+		"确认删除证书 "+c.Tag+"？",
+		"该证书未被任何服务绑定，删除后不会影响当前在线连接。",
+		"确认删除",
+		"取消",
+		helpFormCert,
+		false,
+		func() tea.Cmd {
+			return m.runAction("正在删除证书...", "已移除证书 "+c.Tag, true, func(ctx context.Context) error {
+				_, err := m.svc.CertRemove(ctx, c.Tag, false)
+				return err
+			})
+		},
+	)
 }
 
 func (m *Model) openSelfSignForm() tea.Cmd {
@@ -72,22 +146,26 @@ func (m *Model) openSelfSignForm() tea.Cmd {
 		sni = m.rawState.Certificates.SelfSigned.SNI
 	}
 	daysStr := strconv.Itoa(cert.DefaultSelfSignedValidDays)
-	af := newActiveForm(
-		"重新生成 ECDSA P-256 自签证书",
-		"禁止 Ed25519，自动同步指纹并原子 Apply",
-		m.width,
-		func() tea.Cmd {
-			days, _ := strconv.Atoi(strings.TrimSpace(daysStr))
-			return m.runAction("正在生成自签证书...", "已重新生成自签证书并生效", true, func(ctx context.Context) error {
-				_, err := m.svc.CertSelfSign(ctx, service.CertSelfSignOptions{
-					SNI:       strings.TrimSpace(sni),
-					ValidDays: days,
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "重新生成内置安全证书（ECDSA P-256）",
+			hint:   "免域名即开即用，会自动同步指纹并热重载生效",
+			helpID: helpFormCert,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				days, _ := strconv.Atoi(strings.TrimSpace(daysStr))
+				return m.runAction("正在生成内置安全证书...", "已重新生成内置安全证书并生效", true, func(ctx context.Context) error {
+					_, err := m.svc.CertSelfSign(ctx, service.CertSelfSignOptions{
+						SNI:       strings.TrimSpace(sni),
+						ValidDays: days,
+					})
+					return err
 				})
-				return err
-			})
+			},
 		},
 		huh.NewGroup(
-			huh.NewInput().Title("证书 SNI").Value(&sni).Validate(validateNonEmpty("SNI")),
+			huh.NewInput().Title("证书伪装域名 (SNI)").Value(&sni).Validate(validateNonEmpty("伪装域名")),
 			huh.NewInput().Title("有效天数").Value(&daysStr).Validate(validateOptionalInt("有效天数", 1)),
 		),
 	)
@@ -106,59 +184,73 @@ func (m *Model) openCertProviderAddForm() tea.Cmd {
 	dnsAPIToken := ""
 	originCAKey := ""
 
-	af := newActiveForm(
-		"添加原生 Certificate Provider (1.14+)",
-		"key_type 仅允许 ECDSA P-256/P-384 或 RSA（严禁 Ed25519）",
-		m.width,
-		func() tea.Cmd {
-			p := state.CertProvider{
-				Tag:           strings.TrimSpace(tag),
-				Type:          pType,
-				Domains:       splitCSV(domains),
-				KeyType:       keyType,
-				Challenge:     challenge,
-				Email:         strings.TrimSpace(email),
-				DataDirectory: strings.TrimSpace(dataDir),
-				DNSProvider:   strings.TrimSpace(dnsProvider),
-				DNSAPIToken:   strings.TrimSpace(dnsAPIToken),
-				OriginCAKey:   strings.TrimSpace(originCAKey),
-			}
-			return m.runAction("正在添加 Provider...", "已保存 Provider "+p.Tag, true, func(ctx context.Context) error {
-				_, err := m.svc.CertProviderAdd(ctx, p)
-				return err
-			})
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "添加自动签发服务商 (Provider)",
+			hint:   "根据所选类型与验证方式动态显示所需字段；公钥算法仅支持 ECDSA / RSA",
+			helpID: helpFormCert,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				p := state.CertProvider{
+					Tag:           strings.TrimSpace(tag),
+					Type:          pType,
+					Domains:       splitCSV(domains),
+					KeyType:       keyType,
+					Challenge:     challenge,
+					Email:         strings.TrimSpace(email),
+					DataDirectory: strings.TrimSpace(dataDir),
+					DNSProvider:   strings.TrimSpace(dnsProvider),
+					DNSAPIToken:   strings.TrimSpace(dnsAPIToken),
+					OriginCAKey:   strings.TrimSpace(originCAKey),
+				}
+				return m.runAction("正在添加签发服务商...", "已保存 Provider "+p.Tag, true, func(ctx context.Context) error {
+					_, err := m.svc.CertProviderAdd(ctx, p)
+					return err
+				})
+			},
 		},
 		huh.NewGroup(
-			huh.NewInput().Title("Tag").Value(&tag).Validate(validateNonEmpty("Tag")),
-			huh.NewSelect[string]().Title("类型").Options(
-				huh.NewOption("ACME 自动签发", "acme"),
+			huh.NewInput().Title("名称标签").Value(&tag).Validate(validateNonEmpty("名称标签")),
+			huh.NewSelect[string]().Title("签发类型").Options(
+				huh.NewOption("ACME 自动签发（Let's Encrypt 等）", "acme"),
 				huh.NewOption("Cloudflare Origin CA", "cloudflare_origin_ca"),
 			).Value(&pType),
-			huh.NewInput().Title("域名列表 (逗号分隔)").Placeholder("example.com,*.example.com").Value(&domains).Validate(validateNonEmpty("域名")),
+			huh.NewInput().Title("域名列表（逗号分隔）").Placeholder("example.com,*.example.com").Value(&domains).Validate(validateNonEmpty("域名")),
 			huh.NewSelect[string]().Title("公钥算法").Options(
-				huh.NewOption("ecdsa-p256 (推荐)", "ecdsa-p256"),
+				huh.NewOption("ecdsa-p256（推荐）", "ecdsa-p256"),
 				huh.NewOption("ecdsa-p384", "ecdsa-p384"),
 				huh.NewOption("rsa-2048", "rsa-2048"),
 			).Value(&keyType),
-			huh.NewSelect[string]().Title("验证方式").Options(
-				huh.NewOption("http01", "http01"),
-				huh.NewOption("dns01", "dns01"),
-			).Value(&challenge),
-		),
+		).Title("第 1 步 · 基础信息"),
 		huh.NewGroup(
-			huh.NewInput().Title("ACME Email (可选)").Value(&email),
-			huh.NewInput().Title("ACME 数据目录 data_directory (可选)").Value(&dataDir),
-			huh.NewInput().Title("DNS-01 Provider (如 cloudflare，可选)").Value(&dnsProvider),
-			huh.NewInput().Title("DNS-01 API Token (可选)").EchoMode(huh.EchoModePassword).Value(&dnsAPIToken),
-			huh.NewInput().Title("Origin CA Key (cloudflare_origin_ca 可选)").EchoMode(huh.EchoModePassword).Value(&originCAKey),
-		),
+			huh.NewSelect[string]().Title("域名验证方式").Options(
+				huh.NewOption("HTTP-01（需开放 80 端口）", "http01"),
+				huh.NewOption("DNS-01（支持泛域名）", "dns01"),
+			).Value(&challenge),
+			huh.NewInput().Title("ACME 联系邮箱（选填）").Value(&email),
+			huh.NewInput().Title("证书数据目录（选填）").Value(&dataDir),
+		).Title("ACME 专属设置").WithHideFunc(func() bool {
+			return pType != "acme"
+		}),
+		huh.NewGroup(
+			huh.NewInput().Title("DNS-01 服务商（如 cloudflare）").Value(&dnsProvider),
+			huh.NewInput().Title("DNS-01 API Token").EchoMode(huh.EchoModePassword).Value(&dnsAPIToken),
+		).Title("DNS-01 验证凭据").WithHideFunc(func() bool {
+			return pType != "acme" || challenge != "dns01"
+		}),
+		huh.NewGroup(
+			huh.NewInput().Title("Cloudflare Origin CA Key").EchoMode(huh.EchoModePassword).Value(&originCAKey),
+		).Title("Origin CA 专属凭据").WithHideFunc(func() bool {
+			return pType != "cloudflare_origin_ca"
+		}),
 	)
 	return m.openForm(af)
 }
 
 func (m *Model) openCertProviderDelForm() tea.Cmd {
 	if len(m.providers) == 0 {
-		m.setNotice(noticeWarn, "当前无原生 Certificate Provider")
+		m.setNotice(noticeWarn, "当前暂无已配置的自动签发服务商")
 		return m.clearNoticeLater()
 	}
 	tag := m.providers[0].Tag
@@ -167,19 +259,23 @@ func (m *Model) openCertProviderDelForm() tea.Cmd {
 	for _, p := range m.providers {
 		opts = append(opts, huh.NewOption(fmt.Sprintf("%s (%s)", p.Tag, p.Type), p.Tag))
 	}
-	af := newActiveForm(
-		"删除原生 Certificate Provider",
-		"被启用协议引用且未勾选强制删除时将被安全拦截",
-		m.width,
-		func() tea.Cmd {
-			return m.runAction("正在删除 Provider...", "已删除 Provider "+tag, true, func(ctx context.Context) error {
-				_, err := m.svc.CertProviderDel(ctx, tag, force)
-				return err
-			})
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "删除自动签发服务商",
+			hint:   "若仍被启用协议引用且未选择强制移除，系统会安全拦截",
+			helpID: helpFormCert,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				return m.runAction("正在删除签发服务商...", "已删除 Provider "+tag, true, func(ctx context.Context) error {
+					_, err := m.svc.CertProviderDel(ctx, tag, force)
+					return err
+				})
+			},
 		},
 		huh.NewGroup(
-			huh.NewSelect[string]().Title("选择 Provider").Options(opts...).Value(&tag),
-			huh.NewConfirm().Title("强制删除 (Force)").Value(&force),
+			huh.NewSelect[string]().Title("选择要删除的服务商").Options(opts...).Value(&tag),
+			huh.NewConfirm().Title("若仍被引用，是否强制移除？").Affirmative("强制移除").Negative("安全取消").Value(&force),
 		),
 	)
 	return m.openForm(af)
@@ -192,31 +288,35 @@ func (m *Model) openCertImportLocalForm() tea.Cmd {
 	mode := "copy"
 	force := false
 
-	af := newActiveForm(
-		"导入本地证书",
-		"支持 copy 托管复制或 reference 原地引用外部续期路径",
-		m.width,
-		func() tea.Cmd {
-			return m.runAction("正在导入本地证书...", "已导入证书 "+tag, true, func(ctx context.Context) error {
-				_, err := m.svc.CertImportLocal(ctx, cert.ImportLocalOptions{
-					Tag:      strings.TrimSpace(tag),
-					CertPath: strings.TrimSpace(certPath),
-					KeyPath:  strings.TrimSpace(keyPath),
-					Mode:     mode,
-					Force:    force,
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "导入本地证书文件",
+			hint:   "支持托管复制（独立管理）或原地引用（跟随外部续期）",
+			helpID: helpFormCert,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				return m.runAction("正在导入本地证书...", "已导入证书 "+tag, true, func(ctx context.Context) error {
+					_, err := m.svc.CertImportLocal(ctx, cert.ImportLocalOptions{
+						Tag:      strings.TrimSpace(tag),
+						CertPath: strings.TrimSpace(certPath),
+						KeyPath:  strings.TrimSpace(keyPath),
+						Mode:     mode,
+						Force:    force,
+					})
+					return err
 				})
-				return err
-			})
+			},
 		},
 		huh.NewGroup(
-			huh.NewInput().Title("证书 Tag").Value(&tag).Validate(validateNonEmpty("Tag")),
-			huh.NewInput().Title("Cert PEM 路径").Value(&certPath).Validate(validateNonEmpty("证书路径")),
-			huh.NewInput().Title("Key PEM 路径").Value(&keyPath).Validate(validateNonEmpty("私钥路径")),
+			huh.NewInput().Title("证书名称标签").Value(&tag).Validate(validateNonEmpty("证书标签")),
+			huh.NewInput().Title("证书文件 (PEM) 路径").Value(&certPath).Validate(validateNonEmpty("证书路径")),
+			huh.NewInput().Title("私钥文件 (KEY) 路径").Value(&keyPath).Validate(validateNonEmpty("私钥路径")),
 			huh.NewSelect[string]().Title("导入模式").Options(
-				huh.NewOption("托管复制 (copy)", "copy"),
-				huh.NewOption("原地引用 (reference)", "reference"),
+				huh.NewOption("托管复制（推荐）", "copy"),
+				huh.NewOption("原地引用（外部自动续期）", "reference"),
 			).Value(&mode),
-			huh.NewConfirm().Title("强制覆盖 (Force)").Value(&force),
+			huh.NewConfirm().Title("若存在同名证书，是否覆盖？").Affirmative("覆盖").Negative("不覆盖").Value(&force),
 		),
 	)
 	return m.openForm(af)
@@ -234,47 +334,55 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 	secretKey := ""
 	force := false
 
-	af := newActiveForm(
-		"导入远端托管证书 (HTTP / WebDAV / S3)",
-		"默认强制 HTTPS；凭据仅落盘于 0600 权限的 state.json",
-		m.width,
-		func() tea.Cmd {
-			return m.runAction("正在拉取远端证书...", "已导入远端证书 "+tag, true, func(ctx context.Context) error {
-				_, err := m.svc.CertImportRemote(ctx, cert.ImportRemoteOptions{
-					Tag:        strings.TrimSpace(tag),
-					SourceType: sourceType,
-					Remote: state.ManagedCertRemote{
-						Endpoint:  strings.TrimSpace(endpoint),
-						Bucket:    strings.TrimSpace(bucket),
-						Region:    strings.TrimSpace(region),
-						CertKey:   strings.TrimSpace(certKey),
-						KeyKey:    strings.TrimSpace(keyKey),
-						AccessKey: strings.TrimSpace(accessKey),
-						SecretKey: strings.TrimSpace(secretKey),
-					},
-					Force: force,
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "导入远端托管证书",
+			hint:   "默认要求 HTTPS 传输；凭据仅安全保存在本机",
+			helpID: helpFormCert,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				return m.runAction("正在拉取远端证书...", "已导入远端证书 "+tag, true, func(ctx context.Context) error {
+					_, err := m.svc.CertImportRemote(ctx, cert.ImportRemoteOptions{
+						Tag:        strings.TrimSpace(tag),
+						SourceType: sourceType,
+						Remote: state.ManagedCertRemote{
+							Endpoint:  strings.TrimSpace(endpoint),
+							Bucket:    strings.TrimSpace(bucket),
+							Region:    strings.TrimSpace(region),
+							CertKey:   strings.TrimSpace(certKey),
+							KeyKey:    strings.TrimSpace(keyKey),
+							AccessKey: strings.TrimSpace(accessKey),
+							SecretKey: strings.TrimSpace(secretKey),
+						},
+						Force: force,
+					})
+					return err
 				})
-				return err
-			})
+			},
 		},
 		huh.NewGroup(
-			huh.NewInput().Title("证书 Tag").Value(&tag).Validate(validateNonEmpty("Tag")),
-			huh.NewSelect[string]().Title("源类型").Options(
+			huh.NewInput().Title("证书名称标签").Value(&tag).Validate(validateNonEmpty("证书标签")),
+			huh.NewSelect[string]().Title("远端源类型").Options(
 				huh.NewOption("HTTP(S)", "http"),
 				huh.NewOption("WebDAV", "webdav"),
-				huh.NewOption("S3 兼容 (R2/MinIO/OSS)", "s3"),
+				huh.NewOption("S3 兼容（R2 / MinIO / OSS）", "s3"),
 			).Value(&sourceType),
-			huh.NewInput().Title("Endpoint URL").Placeholder("https://...").Value(&endpoint).Validate(validateNonEmpty("Endpoint")),
-			huh.NewInput().Title("Bucket (S3 可选)").Value(&bucket),
-			huh.NewInput().Title("Region (S3 可选)").Value(&region),
-		),
+			huh.NewInput().Title("服务地址 (Endpoint URL)").Placeholder("https://...").Value(&endpoint).Validate(validateNonEmpty("服务地址")),
+		).Title("第 1 步 · 远端来源"),
 		huh.NewGroup(
-			huh.NewInput().Title("Cert 对象键/路径").Value(&certKey).Validate(validateNonEmpty("Cert Key")),
-			huh.NewInput().Title("Key 对象键/路径").Value(&keyKey).Validate(validateNonEmpty("Key Key")),
-			huh.NewInput().Title("AccessKey / 用户名").Value(&accessKey),
-			huh.NewInput().Title("SecretKey / 密码 / Token").EchoMode(huh.EchoModePassword).Value(&secretKey),
-			huh.NewConfirm().Title("强制覆盖 (Force)").Value(&force),
-		),
+			huh.NewInput().Title("存储桶 (Bucket)").Value(&bucket),
+			huh.NewInput().Title("区域 (Region)").Value(&region),
+		).Title("S3 存储配置").WithHideFunc(func() bool {
+			return sourceType != "s3"
+		}),
+		huh.NewGroup(
+			huh.NewInput().Title("证书文件路径 / 对象键").Value(&certKey).Validate(validateNonEmpty("证书路径")),
+			huh.NewInput().Title("私钥文件路径 / 对象键").Value(&keyKey).Validate(validateNonEmpty("私钥路径")),
+			huh.NewInput().Title("用户名 / AccessKey（选填）").Value(&accessKey),
+			huh.NewInput().Title("密码 / Token / SecretKey（选填）").EchoMode(huh.EchoModePassword).Value(&secretKey),
+			huh.NewConfirm().Title("若存在同名证书，是否覆盖？").Affirmative("覆盖").Negative("不覆盖").Value(&force),
+		).Title("第 2 步 · 路径与凭据"),
 	)
 	return m.openForm(af)
 }
@@ -282,29 +390,39 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 func (m *Model) openCertSyncForm(defaultTag string) tea.Cmd {
 	tag := defaultTag
 	force := false
-	af := newActiveForm(
-		"同步托管证书",
-		"Tag 留空将同步全部托管证书，有更新时自动预检并重载受影响服务",
-		m.width,
-		func() tea.Cmd {
-			return m.runAction("正在同步证书...", "证书同步完成", true, func(ctx context.Context) error {
-				report, err := m.svc.CertSync(ctx, strings.TrimSpace(tag), cert.SyncOptions{Force: force})
-				if err != nil {
-					return err
-				}
-				if report != nil {
-					for _, r := range report.Results {
-						if r != nil && r.Err != nil {
-							return fmt.Errorf("证书 %s 同步异常: %v", r.Tag, r.ErrorMessage)
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "同步托管证书",
+			hint:   "标签留空将同步全部托管证书，有更新时自动预检并重载生效",
+			helpID: helpFormCert,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				return m.runLongAction(
+					"正在同步托管证书…",
+					"托管证书同步完成",
+					[]string{"拉取远端最新证书与私钥", "校验算法与有效期", "平滑重载受影响服务"},
+					true,
+					func(ctx context.Context) error {
+						report, err := m.svc.CertSync(ctx, strings.TrimSpace(tag), cert.SyncOptions{Force: force})
+						if err != nil {
+							return err
 						}
-					}
-				}
-				return nil
-			})
+						if report != nil {
+							for _, r := range report.Results {
+								if r != nil && r.Err != nil {
+									return fmt.Errorf("证书 %s 同步异常: %v", r.Tag, r.ErrorMessage)
+								}
+							}
+						}
+						return nil
+					},
+				)
+			},
 		},
 		huh.NewGroup(
-			huh.NewInput().Title("指定 Tag (留空同步全部)").Value(&tag),
-			huh.NewConfirm().Title("强制重拉并覆盖 (Force)").Value(&force),
+			huh.NewInput().Title("指定证书标签（留空同步全部）").Value(&tag),
+			huh.NewConfirm().Title("是否强制重新拉取并覆盖？").Affirmative("强制覆盖").Negative("按需更新").Value(&force),
 		),
 	)
 	return m.openForm(af)
@@ -324,28 +442,36 @@ func (m *Model) openCertScheduleForm() tea.Cmd {
 			warnDays = strconv.Itoa(sc.WarnBeforeDays)
 		}
 	}
-	af := newActiveForm(
-		"证书定时同步周期配置",
-		"自动同步至 systemd timer 或 Alpine cron",
-		m.width,
-		func() tea.Cmd {
-			if !enabled {
-				return m.runAction("正在禁用定时同步...", "已禁用证书定时同步", true, func(ctx context.Context) error {
-					_, err := m.svc.CertScheduleDisable(ctx)
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "证书定时同步与预警设置",
+			hint:   "自动写入系统定时器，到期前将在仪表盘醒目提醒",
+			helpID: helpFormCert,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				if !enabled {
+					return m.runAction("正在关闭定时同步...", "已禁用证书定时同步", true, func(ctx context.Context) error {
+						_, err := m.svc.CertScheduleDisable(ctx)
+						return err
+					})
+				}
+				wd, _ := strconv.Atoi(strings.TrimSpace(warnDays))
+				return m.runAction("正在设置定时同步...", "已更新证书定时同步周期 "+interval, true, func(ctx context.Context) error {
+					_, err := m.svc.CertScheduleSet(ctx, interval, wd)
 					return err
 				})
-			}
-			wd, _ := strconv.Atoi(strings.TrimSpace(warnDays))
-			return m.runAction("正在设置定时同步...", "已更新证书定时同步周期 "+interval, true, func(ctx context.Context) error {
-				_, err := m.svc.CertScheduleSet(ctx, interval, wd)
-				return err
-			})
+			},
 		},
 		huh.NewGroup(
-			huh.NewConfirm().Title("启用定时同步").Value(&enabled),
-			huh.NewInput().Title("同步周期 (如 6h / 12h / 1d)").Value(&interval).Validate(validateInterval),
-			huh.NewInput().Title("到期预警天数").Value(&warnDays).Validate(validateOptionalInt("预警天数", 1)),
+			huh.NewConfirm().Title("启用证书定时自动同步").Affirmative("开启").Negative("禁用").Value(&enabled),
 		),
+		huh.NewGroup(
+			huh.NewInput().Title("同步周期（如 6h / 12h / 1d）").Value(&interval).Validate(validateInterval),
+			huh.NewInput().Title("到期预警阈值（天）").Value(&warnDays).Validate(validateOptionalInt("预警天数", 1)),
+		).WithHideFunc(func() bool {
+			return !enabled
+		}),
 	)
 	return m.openForm(af)
 }
@@ -353,51 +479,31 @@ func (m *Model) openCertScheduleForm() tea.Cmd {
 func (m *Model) openCertBindForm(defaultTag string) tea.Cmd {
 	target := "hysteria2"
 	tag := defaultTag
-	af := newActiveForm(
-		"绑定证书至协议或订阅服务",
-		"Hysteria-2 绑定时会自动拦截 Ed25519 公钥证书",
-		m.width,
-		func() tea.Cmd {
-			return m.runAction("正在绑定证书...", fmt.Sprintf("已将 %s 绑定到 %s", target, tag), true, func(ctx context.Context) error {
-				_, err := m.svc.CertBind(ctx, target, strings.TrimSpace(tag))
-				return err
-			})
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:  "绑定证书至协议或订阅服务",
+			hint:   "为确保客户端兼容，系统会自动拦截不兼容的 Ed25519 证书",
+			helpID: helpFormCert,
+			width:  m.width,
+			isDark: m.hasDarkBg,
+			onSubmit: func() tea.Cmd {
+				return m.runAction("正在绑定证书...", fmt.Sprintf("已将 %s 绑定到 %s", target, tag), true, func(ctx context.Context) error {
+					_, err := m.svc.CertBind(ctx, target, strings.TrimSpace(tag))
+					return err
+				})
+			},
 		},
 		huh.NewGroup(
-			huh.NewSelect[string]().Title("目标协议/服务").Options(
-				huh.NewOption("hysteria2", "hysteria2"),
-				huh.NewOption("anytls", "anytls"),
-				huh.NewOption("tuic_v5", "tuic_v5"),
-				huh.NewOption("vmess_ws", "vmess_ws"),
-				huh.NewOption("naive", "naive"),
-				huh.NewOption("vless_httpupgrade_ech", "vless_httpupgrade_ech"),
-				huh.NewOption("sub-server", "sub-server"),
+			huh.NewSelect[string]().Title("目标协议或服务").Options(
+				huh.NewOption("Hysteria-2", "hysteria2"),
+				huh.NewOption("AnyTLS", "anytls"),
+				huh.NewOption("TUIC-v5", "tuic_v5"),
+				huh.NewOption("VMess-WS", "vmess_ws"),
+				huh.NewOption("NaiveProxy", "naive"),
+				huh.NewOption("VLESS-HTTPUpgrade + ECH", "vless_httpupgrade_ech"),
+				huh.NewOption("内置订阅服务", "sub-server"),
 			).Value(&target),
-			huh.NewInput().Title("证书引用 (self_signed / provider 或 managed tag)").Value(&tag).Validate(validateNonEmpty("证书引用")),
-		),
-	)
-	return m.openForm(af)
-}
-
-func (m *Model) openCertRemoveForm(tag string) tea.Cmd {
-	confirm := false
-	force := false
-	af := newActiveForm(
-		"删除证书: "+tag,
-		"若证书仍被启用协议绑定且未勾选 Force，将被安全拒绝",
-		m.width,
-		func() tea.Cmd {
-			if !confirm {
-				return nil
-			}
-			return m.runAction("正在删除证书...", "已移除证书 "+tag, true, func(ctx context.Context) error {
-				_, err := m.svc.CertRemove(ctx, tag, force)
-				return err
-			})
-		},
-		huh.NewGroup(
-			huh.NewConfirm().Title("确认删除证书 "+tag+"？").Value(&confirm),
-			huh.NewConfirm().Title("强制移除 (Force)").Value(&force),
+			huh.NewInput().Title("证书引用（self_signed 或证书标签）").Value(&tag).Validate(validateNonEmpty("证书引用")),
 		),
 	)
 	return m.openForm(af)
@@ -408,8 +514,8 @@ func (m Model) renderCerts(w int) string {
 
 	if m.rawState != nil {
 		sc := m.rawState.Certificates.SyncSchedule
-		schedInfo := fmt.Sprintf("定时同步: %s  ·  周期: %s  ·  预警阈值: %d 天  ·  原生 Provider 数: %d",
-			boolText(m.theme, sc.Enabled, "ON", "OFF"),
+		schedInfo := fmt.Sprintf("定时同步: %s  ·  周期: %s  ·  预警阈值: %d 天  ·  自动签发服务商: %d 个",
+			boolText(m.theme, sc.Enabled, "已启用", "已禁用"),
 			orDash(sc.Interval),
 			sc.WarnBeforeDays,
 			len(m.providers),
@@ -418,31 +524,32 @@ func (m Model) renderCerts(w int) string {
 	}
 
 	if len(m.certs) == 0 {
-		sections = append(sections, m.theme.renderCard("统一证书看板", m.theme.muted.Render("暂无证书记录，按 g 生成自签、p 添加 Provider 或 i/I 导入证书。"), w, true))
+		sections = append(sections, m.theme.renderCard("证书列表", m.theme.muted.Render("暂无证书记录 — 按 a 打开证书操作菜单。"), w, true))
 		return strings.Join(sections, "\n")
 	}
 
-	head := m.theme.tableHead.Render(fmt.Sprintf("  %-6s %-18s %-12s %-12s %-8s %s", "状态", "Tag", "类型", "算法", "剩余", "绑定目标"))
+	head := m.theme.tableHead.Render("  " +
+		padVisualRight("状态", 7) + " " +
+		padVisualRight("标签", 18) + " " +
+		padVisualRight("类型", 14) + " " +
+		padVisualRight("算法", 12) + " " +
+		padVisualRight("剩余", 8) + " " +
+		"绑定目标")
 	lines := []string{head}
 	for i, c := range m.certs {
 		prefix := "  "
 		if i == m.certCursor {
 			prefix = "▸ "
 		}
-		badge := m.theme.statusBadge("run", "OK  ")
+		badge := m.theme.statusBadge("run", "正常")
 		switch {
 		case c.Expired || c.InspectError != "":
-			badge = m.theme.statusBadge("err", "ERR ")
+			badge = m.theme.statusBadge("err", "异常")
 		case c.ExpiringSoon || c.LastError != "":
-			badge = m.theme.statusBadge("warn", "WARN")
+			badge = m.theme.statusBadge("warn", "预警")
 		}
-		kindLabel := c.Kind
-		if c.Kind == "managed" && c.SourceType != "" {
-			kindLabel = c.SourceType
-		} else if c.Kind == "provider" && c.ProviderType != "" {
-			kindLabel = c.ProviderType
-		}
-		days := fmt.Sprintf("%dd", c.DaysRemaining)
+		kindLabel := certKindLabel(c)
+		days := fmt.Sprintf("%d 天", c.DaysRemaining)
 		if c.NotAfter.IsZero() {
 			days = "-"
 		}
@@ -450,29 +557,27 @@ func (m Model) renderCerts(w int) string {
 		if len(c.BoundTargets) > 0 {
 			bound = strings.Join(c.BoundTargets, ",")
 		}
-		row := fmt.Sprintf("%s%s %-18s %-12s %-12s %-8s %s",
-			prefix,
-			badge,
-			truncateVisual(c.Tag, 18),
-			truncateVisual(kindLabel, 12),
-			truncateVisual(orDash(c.KeyAlgorithm), 12),
-			days,
-			bound,
-		)
+		row := prefix +
+			padVisualRight(badge, 7) + " " +
+			padVisualRight(truncateVisual(c.Tag, 18), 18) + " " +
+			padVisualRight(truncateVisual(kindLabel, 14), 14) + " " +
+			padVisualRight(truncateVisual(orDash(c.KeyAlgorithm), 12), 12) + " " +
+			padVisualRight(days, 8) + " " +
+			bound
 		if i == m.certCursor {
 			lines = append(lines, m.theme.rowActive.Render(row))
 		} else {
 			lines = append(lines, m.theme.rowIdle.Render(row))
 		}
 	}
-	sections = append(sections, m.theme.renderCard("统一证书看板", strings.Join(lines, "\n"), w, true))
+	sections = append(sections, m.theme.renderCard("统一证书看板（Enter/a 证书操作 · Del 安全删除）", strings.Join(lines, "\n"), w, true))
 
 	sel := m.certs[safeIndex(m.certCursor, len(m.certs))]
 	detail := []string{
-		m.theme.kv("Tag / 类型", fmt.Sprintf("%s (%s)", sel.Tag, sel.Kind)),
+		m.theme.kv("标签 / 类型", fmt.Sprintf("%s（%s）", sel.Tag, certKindLabel(sel))),
 		m.theme.kv("证书路径", orDash(sel.CertPath)),
-		m.theme.kv("域名 SAN", orDash(strings.Join(append(sel.Domains, sel.DNSNames...), ", "))),
-		m.theme.kv("SHA-256", truncateVisual(orDash(sel.SHA256), 44)),
+		m.theme.kv("覆盖域名", orDash(strings.Join(append(sel.Domains, sel.DNSNames...), ", "))),
+		m.theme.kv("指纹摘要", truncateVisual(orDash(sel.SHA256), 44)),
 		m.theme.kv("最后同步", orDash(sel.LastSyncAt)),
 	}
 	if sel.LastError != "" {
@@ -481,7 +586,26 @@ func (m Model) renderCerts(w int) string {
 	if sel.InspectError != "" {
 		detail = append(detail, m.theme.kv("体检错误", m.theme.errText.Render(sel.InspectError)))
 	}
-	sections = append(sections, m.theme.renderCard("选中证书详情: "+sel.Tag, strings.Join(detail, "\n"), w, false))
+	sections = append(sections, m.theme.renderCard("证书详情 · "+sel.Tag, strings.Join(detail, "\n"), w, false))
 
 	return strings.Join(sections, "\n")
+}
+
+func certKindLabel(c cert.CertStatus) string {
+	switch c.Kind {
+	case "self_signed":
+		return "内置安全证书"
+	case "managed":
+		if c.SourceType != "" {
+			return "托管/" + c.SourceType
+		}
+		return "托管证书"
+	case "provider":
+		if c.ProviderType != "" {
+			return "自动/" + c.ProviderType
+		}
+		return "自动签发"
+	default:
+		return orDash(c.Kind)
+	}
 }
