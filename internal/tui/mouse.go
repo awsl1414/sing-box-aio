@@ -538,6 +538,8 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	hoverZone, hoverOK := m.zones.hitAt(msg.X, msg.Y)
+
 	switch m.activeTab {
 	case viewDashboard:
 		if m.uninitialized {
@@ -552,6 +554,11 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 			m.certCursor = moveCursor(m.certCursor, delta, len(m.certs))
 		}
 	case viewRouting:
+		if hoverOK && (hoverZone == "route:sidebar" || strings.HasPrefix(hoverZone, "route:sub:")) {
+			m.routeSub = routeSubTab((int(m.routeSub) + delta + int(routeSubCount)) % int(routeSubCount))
+			m.routeCursor = 0
+			return m, nil
+		}
 		if n := m.routeListLen(); n > 0 {
 			m.routeCursor = moveCursor(m.routeCursor, delta, n)
 		}
@@ -562,6 +569,17 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 			m.subViewport.ScrollDown(wheelScrollLines)
 		}
 	case viewCore:
+		if hoverOK && (hoverZone == "core:sidebar" || strings.HasPrefix(hoverZone, "core:sub:")) {
+			m.coreSub = coreSubTab((int(m.coreSub) + delta + int(coreSubCount)) % int(coreSubCount))
+			m.syncViewports()
+			if m.coreSub == coreSubLogs && m.logContent == "" {
+				return m, m.fetchLogsCmd()
+			}
+			if m.coreSub == coreSubState {
+				m.refreshOverridePreview()
+			}
+			return m, nil
+		}
 		if m.coreSub == coreSubLogs {
 			if delta < 0 {
 				m.logViewport.ScrollUp(wheelScrollLines)

@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/awsl1414/sing-box-aio/internal/protocol"
 	"github.com/awsl1414/sing-box-aio/internal/service"
@@ -572,8 +573,10 @@ func (m *Model) openPortHopDelForm(p service.ProtocolSummary) tea.Cmd {
 }
 
 func (m Model) renderProtocols(w int) string {
+	ctx := m.layoutContext()
 	if len(m.protocols) == 0 {
-		return m.theme.renderCard("协议与端口管理", m.theme.muted.Render("暂无协议数据，请先完成初始化或按 r 刷新。"), w, true)
+		empty := centerBlock(m.theme.muted.Render("暂无协议数据，请先完成初始化或按 r 刷新。"), viewportContentWidth(w), max(ctx.bodyH-cardChromeLines, 3))
+		return m.theme.renderCardSized("协议与端口管理", empty, w, ctx.bodyH, true)
 	}
 
 	tableW := w
@@ -581,18 +584,35 @@ func (m Model) renderProtocols(w int) string {
 		tableW, _ = splitWidths(w, protoLeftRatio, 0, 0)
 	}
 	tableInnerW := viewportContentWidth(tableW)
-	showHopCol := tableInnerW >= 78
-	nameColW := 22
-	certColW := 12
-	if tableInnerW < 68 {
-		nameColW = 18
-		certColW = 8
+
+	// 根据实际数据动态计算协议名与证书列宽，避免宽屏下无谓截断长协议名。
+	nameColW := 18
+	certColW := 8
+	for _, p := range m.protocols {
+		if lw := lipgloss.Width(p.DisplayName); lw > nameColW {
+			nameColW = lw
+		}
+		if cw := lipgloss.Width(displayCertRef(p.CertRef)); cw > certColW {
+			certColW = cw
+		}
 	}
+	const fixedCols = 2 + 8 + 1 + 1 + 4 + 1 + 5 + 1 + 7 + 1 // prefix + badge + group(4) + port(5) + transport(7) + gaps
+	availFlex := max(tableInnerW-fixedCols, 18)
+	if nameColW+certColW > availFlex {
+		certColW = min(certColW, max(availFlex/3, 8))
+		if nameColW > availFlex-certColW {
+			nameColW = max(availFlex-certColW, 12)
+		}
+		if nameColW+certColW > availFlex {
+			certColW = max(availFlex-nameColW, 6)
+		}
+	}
+	showHopCol := availFlex-nameColW-certColW >= 11
 
 	headStr := "  " +
 		padVisualRight("状态", 8) + " " +
 		padVisualRight("协议", nameColW) + " " +
-		padVisualRight("分组", 5) + " " +
+		padVisualRight("分组", 4) + " " +
 		padVisualRight("端口", 5) + " " +
 		padVisualRight("传输", 7) + " " +
 		padVisualRight("证书", certColW)
@@ -618,7 +638,7 @@ func (m Model) renderProtocols(w int) string {
 			hop = strings.Join(strs, ",")
 		}
 		nameCell := padVisualRight(truncateVisual(p.DisplayName, nameColW), nameColW)
-		groupCell := padVisualRight(displayProtocolGroup(p.Group), 5)
+		groupCell := padVisualRight(displayProtocolGroup(p.Group), 4)
 		portCell := padVisualRight(strconv.Itoa(p.Port), 5)
 		transCell := padVisualRight(displayTransport(p.Transport), 7)
 		certCell := padVisualRight(truncateVisual(displayCertRef(p.CertRef), certColW), certColW)
@@ -640,7 +660,13 @@ func (m Model) renderProtocols(w int) string {
 		m.zones.mark("proto:toggle", m.theme.btnPrimary("启停/配置启用 Space")),
 		m.zones.mark("proto:menu", m.theme.btnSecondary("快捷操作 a")),
 	)
-	lines = append(lines, "", protoBtns, m.theme.muted.Render("提示：单击选中行 · 双击打开操作菜单 · e 编辑参数"))
+	footerBlock := strings.Join([]string{protoBtns, m.theme.muted.Render("提示：单击选中行 · 双击打开操作菜单 · e 编辑参数")}, "\n")
+	leftBody := strings.Join(lines, "\n")
+	if w >= wideBreakpoint {
+		leftBody = pinBottomInCard(leftBody, footerBlock, ctx.bodyH, true)
+	} else {
+		leftBody = leftBody + "\n\n" + footerBlock
+	}
 
 	sel := m.protocols[safeIndex(m.protoCursor, len(m.protocols))]
 	detailLines := []string{
@@ -711,11 +737,16 @@ func (m Model) renderProtocols(w int) string {
 			)
 		}
 	}
+	detailW := w
+	if w >= wideBreakpoint {
+		_, detailW = splitWidths(w, protoLeftRatio, 0, 0)
+	}
+	detailValW := max(viewportContentWidth(detailW)-12, 16)
 	if len(sel.ClientSupport) > 0 {
-		detailLines = append(detailLines, m.theme.kv("客户端兼容", strings.Join(sel.ClientSupport, " / ")))
+		detailLines = append(detailLines, m.theme.kv("客户端兼容", wrapTextVisual(strings.Join(sel.ClientSupport, " / "), detailValW)))
 	}
 	if strings.TrimSpace(sel.CompatNote) != "" {
-		detailLines = append(detailLines, m.theme.warnText.Render("兼容提示："+sel.CompatNote))
+		detailLines = append(detailLines, m.theme.warnText.Render(wrapTextVisual("兼容提示："+sel.CompatNote, viewportContentWidth(detailW))))
 	}
 	if len(sel.Checks) > 0 {
 		detailLines = append(detailLines, "", m.theme.tableHead.Render("启用条件"))
@@ -731,11 +762,17 @@ func (m Model) renderProtocols(w int) string {
 			}
 		}
 	}
-	detailLines = append(detailLines, "", m.theme.muted.Render("按 Space 切换启停或配置启用 · 按 e 编辑参数 · 按 a 更多操作"))
+	detailHint := m.theme.muted.Render(wrapTextVisual("按 Space 切换启停或配置启用 · 按 e 编辑参数 · 按 a 更多操作", viewportContentWidth(detailW)))
+	detailBody := strings.Join(detailLines, "\n")
+	if w >= wideBreakpoint {
+		detailBody = pinBottomInCard(detailBody, detailHint, ctx.bodyH, true)
+	} else {
+		detailBody = detailBody + "\n\n" + detailHint
+	}
 
-	return renderSplitPanes(m.theme, w, 0, protoLeftRatio,
-		paneSpec{title: "协议与端口列表", body: strings.Join(lines, "\n"), active: true},
-		paneSpec{title: "协议详情 · " + sel.DisplayName, body: strings.Join(detailLines, "\n")},
+	return renderSplitPanes(m.theme, w, ctx.bodyH, protoLeftRatio,
+		paneSpec{title: "协议与端口列表", body: leftBody, active: true},
+		paneSpec{title: "协议详情 · " + sel.DisplayName, body: detailBody},
 	)
 }
 

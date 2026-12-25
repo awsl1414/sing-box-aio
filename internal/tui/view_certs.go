@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/awsl1414/sing-box-aio/internal/cert"
 	"github.com/awsl1414/sing-box-aio/internal/service"
@@ -510,6 +511,7 @@ func (m *Model) openCertBindForm(defaultTag string) tea.Cmd {
 }
 
 func (m Model) renderCerts(w int) string {
+	ctx := m.layoutContext()
 	leftW, rightW := w, w
 	if w >= wideBreakpoint {
 		leftW, rightW = splitWidths(w, certLeftRatio, 0, 0)
@@ -533,19 +535,34 @@ func (m Model) renderCerts(w int) string {
 
 	certBtns := renderToolbar(m.zones.mark("cert:menu", m.theme.btnPrimary("证书操作 a")))
 
-	// 左栏：证书列表 + 自动签发服务商摘要 + 按钮。
+	// 左栏：证书列表 + 自动签发服务商摘要 + 底部操作栏。
 	var listLines []string
 	if len(m.certs) == 0 {
 		listLines = append(listLines, m.theme.muted.Render("暂无证书记录 — 点击「证书操作」或按 a 添加。"))
 	} else {
-		showBoundCol := leftInnerW >= 72
-		tagColW := 16
+		tagColW := 14
 		kindColW := 12
 		algColW := 10
-		if leftInnerW < 64 {
-			tagColW = 14
-			kindColW = 10
+		for _, c := range m.certs {
+			if lw := lipgloss.Width(c.Tag); lw > tagColW {
+				tagColW = lw
+			}
+			if kw := lipgloss.Width(certKindLabel(c)); kw > kindColW {
+				kindColW = kw
+			}
+			if aw := lipgloss.Width(orDash(c.KeyAlgorithm)); aw > algColW {
+				algColW = aw
+			}
 		}
+		const fixedCols = 2 + 7 + 1 + 1 + 1 + 1 + 7 + 1 // prefix + badge + gaps + days
+		availFlex := max(leftInnerW-fixedCols, 24)
+		if tagColW+kindColW+algColW > availFlex {
+			tagColW = min(tagColW, max(availFlex/3, 10))
+			kindColW = min(kindColW, max(availFlex/3, 10))
+			algColW = min(algColW, max(availFlex-tagColW-kindColW, 8))
+		}
+		showBoundCol := availFlex-tagColW-kindColW-algColW >= 10
+
 		head := "  " +
 			padVisualRight("状态", 7) + " " +
 			padVisualRight("标签", tagColW) + " " +
@@ -603,24 +620,32 @@ func (m Model) renderCerts(w int) string {
 	} else {
 		for _, p := range m.providers {
 			doms := orDash(strings.Join(p.Domains, ", "))
-			listLines = append(listLines, fmt.Sprintf("  • %s  (%s)  %s", p.Tag, p.Type, truncateVisual(doms, max(leftInnerW-24, 16))))
+			listLines = append(listLines, fmt.Sprintf("  • %s  (%s)  %s", p.Tag, p.Type, wrapTextVisual(doms, max(leftInnerW-24, 16))))
 		}
 	}
-	listLines = append(listLines, "", certBtns, m.theme.muted.Render("提示：单击选中 · 双击打开证书操作 · Del 安全删除"))
+	footerBlock := strings.Join([]string{certBtns, m.theme.muted.Render("提示：单击选中 · 双击打开证书操作 · Del 安全删除")}, "\n")
+	leftBody := strings.Join(listLines, "\n")
+	if w >= wideBreakpoint {
+		leftBody = pinBottomInCard(leftBody, footerBlock, ctx.bodyH, true)
+	} else {
+		leftBody = leftBody + "\n\n" + footerBlock
+	}
 
-	// 右栏：当前选中证书详情 + 调度概况。
+	// 右栏：当前选中证书详情 + 调度概况（充分利用宽屏宽度完整展示路径与指纹）。
 	rightTitle := "调度与到期预警"
 	var rightLines []string
+	valMaxW := max(rightInnerW-12, 16)
 	if len(m.certs) > 0 {
 		sel := m.certs[safeIndex(m.certCursor, len(m.certs))]
 		rightTitle = "证书详情 · " + sel.Tag
+		domainsVal := orDash(strings.Join(append(append([]string(nil), sel.Domains...), sel.DNSNames...), ", "))
 		rightLines = append(rightLines,
 			m.theme.kv("标签 / 类型", fmt.Sprintf("%s（%s）", sel.Tag, certKindLabel(sel))),
 			m.theme.kv("公钥算法", orDash(sel.KeyAlgorithm)),
 			m.theme.kv("绑定目标", orDash(strings.Join(sel.BoundTargets, ", "))),
-			m.theme.kv("证书路径", truncateVisual(orDash(sel.CertPath), max(rightInnerW-12, 16))),
-			m.theme.kv("覆盖域名", truncateVisual(orDash(strings.Join(append(sel.Domains, sel.DNSNames...), ", ")), max(rightInnerW-12, 16))),
-			m.theme.kv("指纹摘要", truncateVisual(orDash(sel.SHA256), max(rightInnerW-12, 16))),
+			m.theme.kv("证书路径", wrapTextVisual(orDash(sel.CertPath), valMaxW)),
+			m.theme.kv("覆盖域名", wrapTextVisual(domainsVal, valMaxW)),
+			m.theme.kv("指纹摘要", wrapTextVisual(orDash(sel.SHA256), valMaxW)),
 			m.theme.kv("最后同步", orDash(sel.LastSyncAt)),
 		)
 		if sel.LastError != "" {
@@ -633,8 +658,8 @@ func (m Model) renderCerts(w int) string {
 	}
 	rightLines = append(rightLines, schedLines...)
 
-	return renderSplitPanes(m.theme, w, 0, certLeftRatio,
-		paneSpec{title: "统一证书看板", body: strings.Join(listLines, "\n"), active: true},
+	return renderSplitPanes(m.theme, w, ctx.bodyH, certLeftRatio,
+		paneSpec{title: "统一证书看板", body: leftBody, active: true},
 		paneSpec{title: rightTitle, body: strings.Join(rightLines, "\n")},
 	)
 }

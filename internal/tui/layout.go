@@ -3,48 +3,48 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 )
 
 // 全局布局断点与结构常量：全应用唯一事实源，禁止各视图硬编码零散魔数。
 const (
-	minTermWidth     = 40
-	minTermHeight    = 16
-	maxContentWidth  = 168
-	wideBreakpoint   = 112
-	paneGap          = 1
-	cardBorderLines  = 2
-	cardTitleLines   = 1
-	cardChromeLines  = cardBorderLines + cardTitleLines
-	cardHorizChrome  = 4 // 左右边框 2 + Padding(0,1) 2
-	subBarLinesWide  = 1
-	subBarLinesTight = 2
-	subBarWrapWidth  = 64
-	toolbarGap       = "  "
-	defaultMinLeftW  = 22
-	defaultMinRightW = 22
-	subLeftRatio     = 0.42
-	protoLeftRatio   = 0.58
-	certLeftRatio    = 0.58
-	coreStateRatio   = 0.48
-	dashTopRatio     = 0.50
-	dashBottomRatio  = 0.55
-	routeProfRatio   = 0.48
-	routeRSListRatio = 0.58
-	routeListRatio   = 0.56
-	routeTunnelRatio = 0.50
-	coreDetailRatio  = 0.52
-	subFormatBarRows = 2 // 格式标签行 + 空行
+	minTermWidth      = 40
+	minTermHeight     = 16
+	sidebarBreakpoint = 100
+	sidebarWidth      = 22
+	wideBreakpoint    = 96
+	paneGap           = 1
+	cardBorderLines   = 2
+	cardTitleLines    = 1
+	cardChromeLines   = cardBorderLines + cardTitleLines
+	cardHorizChrome   = 4 // 左右边框 2 + Padding(0,1) 2
+	toolbarGap        = "  "
+	defaultMinLeftW   = 22
+	defaultMinRightW  = 22
+	subLeftRatio      = 0.44
+	protoLeftRatio    = 0.58
+	certLeftRatio     = 0.56
+	coreStateRatio    = 0.46
+	dashTopRatio      = 0.50
+	dashBottomRatio   = 0.50
+	routeProfRatio    = 0.46
+	routeRSListRatio  = 0.56
+	routeListRatio    = 0.54
+	routeTunnelRatio  = 0.50
+	coreDetailRatio   = 0.52
+	subFormatBarRows  = 2 // 格式标签行 + 空行
 )
 
 // layoutContext 汇总当前帧的终端、画布与可用高度预算，供所有视图与 viewport 共享。
 type layoutContext struct {
-	termW    int
-	termH    int
-	contentW int
-	bodyH    int
-	isWide   bool
+	termW      int
+	termH      int
+	contentW   int
+	bodyH      int
+	isWide     bool
+	useSidebar bool
 }
 
 func (m Model) layoutContext() layoutContext {
@@ -52,19 +52,17 @@ func (m Model) layoutContext() layoutContext {
 	termH := max(m.height, minTermHeight)
 	cw := contentWidth(termW)
 	return layoutContext{
-		termW:    termW,
-		termH:    termH,
-		contentW: cw,
-		bodyH:    m.availBodyHeight(),
-		isWide:   cw >= wideBreakpoint,
+		termW:      termW,
+		termH:      termH,
+		contentW:   cw,
+		bodyH:      m.availBodyHeight(),
+		isWide:     cw >= wideBreakpoint,
+		useSidebar: cw >= sidebarBreakpoint,
 	}
 }
 
 func contentWidth(w int) int {
-	if w < minTermWidth {
-		return minTermWidth
-	}
-	return min(w, maxContentWidth)
+	return max(w, minTermWidth)
 }
 
 func splitWidths(totalW int, leftRatio float64, minLeft, minRight int) (leftW, rightW int) {
@@ -88,6 +86,17 @@ func joinSplit(left, right string) string {
 	return lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", paneGap), right)
 }
 
+// centerBlock 将内容块在指定宽高中居中（height <= 0 时仅水平居中）。
+// 供二维码、空状态卡片、部署成功页与浮层弹窗复用。
+func centerBlock(content string, width, height int) string {
+	w := max(width, lipgloss.Width(content))
+	if height > 0 {
+		h := max(height, lipgloss.Height(content))
+		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, content)
+	}
+	return lipgloss.PlaceHorizontal(w, lipgloss.Center, content)
+}
+
 // paneSpec 描述双栏/堆叠布局中的单张语义卡片。
 type paneSpec struct {
 	title  string
@@ -96,20 +105,155 @@ type paneSpec struct {
 }
 
 // renderSplitPanes 是全应用统一的自适应分栏原语：
-// 宽屏（totalW >= wideBreakpoint）自动等高左右并排，窄屏自动上下堆叠。
-func renderSplitPanes(t uiTheme, totalW, minH int, leftRatio float64, left, right paneSpec) string {
+// 宽屏（totalW >= wideBreakpoint）自动等高左右并排并至少撑满 targetH，窄屏自动上下堆叠。
+func renderSplitPanes(t uiTheme, totalW, targetH int, leftRatio float64, left, right paneSpec) string {
 	if totalW >= wideBreakpoint {
 		leftW, rightW := splitWidths(totalW, leftRatio, 0, 0)
 		leftNat := lipgloss.Height(t.renderCard(left.title, left.body, leftW, left.active))
 		rightNat := lipgloss.Height(t.renderCard(right.title, right.body, rightW, right.active))
-		targetH := max(max(leftNat, rightNat), minH)
+		h := max(max(leftNat, rightNat), targetH)
 		return joinSplit(
-			t.renderCardSized(left.title, left.body, leftW, targetH, left.active),
-			t.renderCardSized(right.title, right.body, rightW, targetH, right.active),
+			t.renderCardSized(left.title, left.body, leftW, h, left.active),
+			t.renderCardSized(right.title, right.body, rightW, h, right.active),
 		)
 	}
 	return t.renderCard(left.title, left.body, totalW, left.active) + "\n" +
 		t.renderCard(right.title, right.body, totalW, right.active)
+}
+
+// sidebarSpec 描述二级导航工作区（宽屏左侧竖排侧边栏 / 窄屏顶部横排标签条）。
+type sidebarSpec struct {
+	title       string
+	labels      []string
+	activeIdx   int
+	zonePrefix  string
+	sidebarZone string
+	actionBtn   string
+	actionLabel string
+	summary     []string
+}
+
+// workspaceMetrics 记录二级导航扣除后的右侧/下方主工作区精确尺寸，供渲染与 syncViewports 共用。
+type workspaceMetrics struct {
+	useSidebar bool
+	barHeight  int
+	mainW      int
+	mainH      int
+}
+
+func estimateSubBarHeight(labels []string, actionLabel string, width int) int {
+	leftW := 0
+	for i, lbl := range labels {
+		if i > 0 {
+			leftW++
+		}
+		// subActive / subIdle 使用 Padding(0, 1)，每项额外占用 2 列。
+		leftW += lipgloss.Width(lbl) + 2
+	}
+	if strings.TrimSpace(actionLabel) == "" {
+		return 1
+	}
+	// btnPrimary / btnSecondary 使用 Padding(0, 1)。
+	rightW := lipgloss.Width(actionLabel) + 2
+	if leftW+2+rightW <= width {
+		return 1
+	}
+	return 2
+}
+
+func sidebarWorkspaceMetrics(ctx layoutContext, labels []string, actionLabel string) workspaceMetrics {
+	if ctx.useSidebar {
+		mainW := max(ctx.contentW-sidebarWidth-paneGap, 24)
+		return workspaceMetrics{
+			useSidebar: true,
+			barHeight:  0,
+			mainW:      mainW,
+			mainH:      ctx.bodyH,
+		}
+	}
+	barH := estimateSubBarHeight(labels, actionLabel, ctx.contentW)
+	return workspaceMetrics{
+		useSidebar: false,
+		barHeight:  barH,
+		mainW:      ctx.contentW,
+		mainH:      max(ctx.bodyH-barH, cardChromeLines+1),
+	}
+}
+
+// renderSidebarWorkspace 是全应用统一的二级导航原语：
+// 宽屏（w >= sidebarBreakpoint）渲染「左侧竖排全高导航栏 + 右侧全高主工作区」，
+// 窄屏（w < sidebarBreakpoint）自动切换为「顶部紧凑横排二级标签条 + 下方主工作区」。
+func renderSidebarWorkspace(
+	t uiTheme,
+	zones *hitRegistry,
+	ctx layoutContext,
+	spec sidebarSpec,
+	mainFn func(mainW, mainH int) string,
+) string {
+	metrics := sidebarWorkspaceMetrics(ctx, spec.labels, spec.actionLabel)
+	if !metrics.useSidebar {
+		subBar := renderSubTabRow(t, spec.labels, spec.activeIdx, spec.zonePrefix, zones, spec.actionBtn, ctx.contentW)
+		actualBarH := lipgloss.Height(subBar)
+		mainH := max(ctx.bodyH-actualBarH, cardChromeLines+1)
+		mainBody := mainFn(ctx.contentW, mainH)
+		return renderPageFrame(subBar, mainBody)
+	}
+
+	innerW := max(sidebarWidth-cardHorizChrome, 12)
+	topLines := make([]string, 0, len(spec.labels))
+	for i, lbl := range spec.labels {
+		var row string
+		if i == spec.activeIdx {
+			txt := padVisualRight(truncateVisual("▸ "+lbl, innerW), innerW)
+			row = lipgloss.NewStyle().
+				Foreground(t.accentFg).
+				Background(t.accentColor).
+				Bold(true).
+				Render(txt)
+		} else {
+			txt := padVisualRight(truncateVisual("  "+lbl, innerW), innerW)
+			row = t.rowIdle.Render(txt)
+		}
+		if zones != nil && spec.zonePrefix != "" {
+			row = zones.mark(fmt.Sprintf("%s%d", spec.zonePrefix, i), row)
+		}
+		topLines = append(topLines, row)
+	}
+
+	bottomLines := make([]string, 0, len(spec.summary)+3)
+	if strings.TrimSpace(spec.actionBtn) != "" || len(spec.summary) > 0 {
+		bottomLines = append(bottomLines, t.renderDivider(innerW))
+		if strings.TrimSpace(spec.actionBtn) != "" {
+			bottomLines = append(bottomLines, spec.actionBtn)
+		}
+		if len(spec.summary) > 0 {
+			for _, s := range spec.summary {
+				bottomLines = append(bottomLines, t.muted.Render(truncateVisual(s, innerW)))
+			}
+		}
+	}
+
+	chromeLines := cardBorderLines
+	if spec.title != "" {
+		chromeLines = cardChromeLines
+	}
+	innerH := max(ctx.bodyH-chromeLines, len(topLines)+len(bottomLines))
+	spacerH := max(innerH-len(topLines)-len(bottomLines), 0)
+	var sideLines []string
+	sideLines = append(sideLines, topLines...)
+	for range spacerH {
+		sideLines = append(sideLines, "")
+	}
+	sideLines = append(sideLines, bottomLines...)
+	sideContent := clampLinesCount(strings.Join(sideLines, "\n"), max(ctx.bodyH-chromeLines, 1))
+
+	sidebar := t.renderCardSized(spec.title, sideContent, sidebarWidth, ctx.bodyH, false)
+	if zones != nil && spec.sidebarZone != "" {
+		sidebar = zones.mark(spec.sidebarZone, sidebar)
+	}
+
+	mainBody := mainFn(metrics.mainW, metrics.mainH)
+	return joinSplit(sidebar, mainBody)
 }
 
 // renderSubTabRow 统一生成带鼠标热区与右对齐动作按钮的二级子导航栏。
@@ -158,13 +302,41 @@ func viewportContentWidth(paneW int) int {
 	return max(paneW-cardHorizChrome, 24)
 }
 
-func estimatedSubBarLines(contentW int) int {
-	if contentW < subBarWrapWidth {
-		return subBarLinesTight
+// wrapTextVisual 按终端显示列宽软折行（CJK 双列安全），避免长 URL 与说明文案出现无谓截断。
+func wrapTextVisual(s string, maxWidth int) string {
+	if maxWidth <= 0 || s == "" {
+		return s
 	}
-	return subBarLinesWide
+	inLines := strings.Split(s, "\n")
+	out := make([]string, 0, len(inLines))
+	for _, line := range inLines {
+		if lipgloss.Width(line) <= maxWidth {
+			out = append(out, line)
+			continue
+		}
+		var b strings.Builder
+		curW := 0
+		for i := 0; i < len(line); {
+			r, size := utf8.DecodeRuneInString(line[i:])
+			chunk := line[i : i+size]
+			rw := lipgloss.Width(chunk)
+			if curW > 0 && curW+rw > maxWidth {
+				out = append(out, b.String())
+				b.Reset()
+				curW = 0
+			}
+			b.WriteRune(r)
+			curW += rw
+			i += size
+		}
+		if b.Len() > 0 {
+			out = append(out, b.String())
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
+// clampLinesCount 将渲染文本限制在 maxLines 行以内，防止溢出遮挡底栏。
 func clampLinesCount(s string, maxLines int) string {
 	if maxLines <= 0 {
 		return ""
@@ -174,6 +346,31 @@ func clampLinesCount(s string, maxLines int) string {
 		return s
 	}
 	return strings.Join(lines[:maxLines], "\n")
+}
+
+// pinBottomInCard 按实际渲染行数将底部内容贴合卡片内框底边，防止折行元素导致总高度溢出 1~2 行。
+func pinBottomInCard(topBody, bottomBody string, cardH int, hasTitle bool) string {
+	chrome := cardBorderLines
+	if hasTitle {
+		chrome = cardChromeLines
+	}
+	innerH := max(cardH-chrome, 2)
+	topH := 0
+	if topBody != "" {
+		topH = lipgloss.Height(topBody)
+	}
+	botH := 0
+	if bottomBody != "" {
+		botH = lipgloss.Height(bottomBody)
+	}
+	spacer := max(innerH-topH-botH, 0)
+	if topBody == "" {
+		return bottomBody
+	}
+	if bottomBody == "" {
+		return topBody
+	}
+	return topBody + strings.Repeat("\n", spacer+1) + bottomBody
 }
 
 // measureLabelColWidth 计算两列清单左侧标签列显示宽度，并约束在 [minW, maxW]。

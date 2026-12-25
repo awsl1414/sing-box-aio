@@ -429,17 +429,17 @@ func (m Model) renderHelpOverlay(w int) string {
 	}
 
 	// 3. 底部可点击翻页/关闭控件 + 精简全局与鼠标操作说明。
-	prevBtn := m.zones.mark("help:prev", m.theme.uiButton("[ ← 上一页 ]", false))
-	nextBtn := m.zones.mark("help:next", m.theme.uiButton("[ 下一页 → ]", false))
-	closeBtn := m.zones.mark("help:close", m.theme.uiButton("[ 关闭 Esc ]", true))
+	prevBtn := m.zones.mark("help:prev", m.theme.btnSecondary("← 上一页"))
+	nextBtn := m.zones.mark("help:next", m.theme.btnSecondary("下一页 →"))
+	closeBtn := m.zones.mark("help:close", m.theme.btnPrimary("关闭 Esc"))
 	sections = append(sections,
 		"",
-		prevBtn+"  "+nextBtn+"  "+closeBtn,
+		renderToolbar(prevBtn, nextBtn, closeBtn),
 		m.theme.renderDivider(innerWidth),
 		m.theme.muted.Render(truncateVisual("全局导航：1-6 切页 · Tab/Shift+Tab 前后切 · r 刷新 · c 复制订阅 · q 退出", innerWidth)),
 		m.theme.muted.Render(truncateVisual("鼠标交互：单击选行/切页/按钮 · 双击开菜单 · 滚轮滚动/翻页 · F2/ctrl+g 切换划词", innerWidth)),
 	)
 
 	box := m.zones.mark("help:box", m.theme.modal.Width(boxWidth).Render(strings.Join(sections, "\n")))
-	return lipgloss.Place(w, max(m.height-8, 12), lipgloss.Center, lipgloss.Center, box)
+	return centerBlock(box, w, max(m.availBodyHeight(), 12))
 }

@@ -529,8 +529,7 @@ func (m Model) renderSubscription(w int) string {
 			}
 		}
 		leftLines = append(leftLines,
-			m.theme.tableHead.Render("通用订阅链接"),
-			m.theme.accent.Render(truncateVisual(subURL, leftInnerW)),
+			m.theme.accent.Render(wrapTextVisual(subURL, leftInnerW)),
 			"",
 			m.theme.kv("服务状态", svcBadge),
 			m.theme.kv("监听地址", orDash(sub.Listen)),
@@ -556,17 +555,19 @@ func (m Model) renderSubscription(w int) string {
 			leftLines = append(leftLines, m.theme.warnText.Render("⚠ 含访问令牌，切勿外泄"))
 		}
 		for _, l := range m.gitlabLinks {
-			leftLines = append(leftLines, truncateVisual(fmt.Sprintf("%s: %s", l.Path, l.URL), leftInnerW))
+			leftLines = append(leftLines, wrapTextVisual(fmt.Sprintf("%s: %s", l.Path, l.URL), leftInnerW))
 		}
 	}
 
-	// 宽屏左栏剩余高度足够时直接内嵌手机扫码二维码。
+	// 宽屏左栏剩余高度足够时，将「手机扫码导入」与二维码优雅水平+垂直居中。
 	if isSplit && subURL != "-" {
-		usedH := lipgloss.Height(strings.Join(leftLines, "\n")) + cardChromeLines
+		headerUsed := lipgloss.Height(strings.Join(leftLines, "\n")) + 2 + cardChromeLines // 空行 + 分割线 + 卡片边框标题
+		qrAreaH := max(availH-headerUsed, 0)
 		if qr, err := render.RenderQRCode(subURL); err == nil && strings.TrimSpace(qr) != "" {
 			qrTrim := strings.TrimRight(qr, "\n")
-			if usedH+cardChromeLines+lipgloss.Height(qrTrim) <= availH && lipgloss.Width(qrTrim) <= leftInnerW {
-				leftLines = append(leftLines, "", m.theme.renderDivider(max(leftInnerW, 18)), m.theme.tableHead.Render("手机扫码导入"), qrTrim)
+			qrBlock := lipgloss.JoinVertical(lipgloss.Center, m.theme.tableHead.Render("手机扫码导入"), qrTrim)
+			if qrAreaH >= lipgloss.Height(qrBlock) && leftInnerW >= lipgloss.Width(qrBlock) {
+				leftLines = append(leftLines, "", m.theme.renderDivider(max(leftInnerW, 18)), centerBlock(qrBlock, leftInnerW, qrAreaH))
 			} else {
 				leftLines = append(leftLines, "", m.theme.muted.Render("提示：当前空间较紧，点击右侧「终端 QR 二维码」查看。"))
 			}
