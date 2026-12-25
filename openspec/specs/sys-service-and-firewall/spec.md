@@ -50,3 +50,10 @@ The `internal/sys` package SHALL manage firewall port allowances and UDP multi-p
 #### Scenario: iptables custom chains are idempotent and leave zero residue
 - **WHEN** applying a `FirewallPlan` multiple times with the `iptables` backend and then calling `Cleanup`
 - **THEN** `Apply` SHALL manage only custom chains `SING_BOX_AIO_IN` (filter) and `SING_BOX_AIO_NAT` (nat `PREROUTING`), ensure each parent chain contains exactly one jump rule, MUST NOT invoke bare `iptables -F`, and `Cleanup` SHALL remove the jump rules and flush/delete only the custom chains.
+
+### Requirement: Sub-server systemd unit supports SIGHUP reload and safe path quoting
+`sys.DefaultSubServerServiceSpec` SHALL define `ExecReload` as `"/bin/kill -HUP $MAINPID"`, and default service spec builders SHALL quote systemd `ExecStart` path arguments containing whitespace or special characters.
+
+#### Scenario: Rendered sub-server unit includes ExecReload and quotes spaced paths
+- **WHEN** installing `sing-box-aio-sub` via `SystemdManager` with paths containing spaces
+- **THEN** the generated `.service` file SHALL include `ExecReload=/bin/kill -HUP $MAINPID` and double-quoted path arguments in `ExecStart`.
