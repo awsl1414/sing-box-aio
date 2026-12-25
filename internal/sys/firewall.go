@@ -237,21 +237,87 @@ func BuildFirewallPlan(st *state.State) FirewallPlan {
 	return NormalizeFirewallPlan(plan)
 }
 
-// DetectFirewallBackend 按 nftables > ufw / firewalld > iptables 优先级探测防火墙后端。
+// DetectFirewallBackend 按运行态优先探测防火墙后端：
+// 活跃的 ufw / firewalld 优先于仅静态安装但未接管的 nftables / iptables；命令报错或未激活时安全回落。
 func DetectFirewallBackend(runner Runner) FirewallBackend {
 	r := defaultRunner(runner)
+	ctx := context.Background()
+	if hasCmd(r, "ufw") {
+		if out, err := r.Run(ctx, "ufw", "status"); err == nil && isUFWActiveOutput(out) {
+			return FirewallUFW
+		}
+	}
+	if hasCmd(r, "firewall-cmd") {
+		if out, err := r.Run(ctx, "firewall-cmd", "--state"); err == nil && isFirewalldRunningOutput(out) {
+			return FirewallFirewalld
+		}
+	}
 	switch {
 	case hasCmd(r, "nft"):
 		return FirewallNFTables
-	case hasCmd(r, "ufw"):
-		return FirewallUFW
-	case hasCmd(r, "firewall-cmd"):
-		return FirewallFirewalld
 	case hasCmd(r, "iptables"):
 		return FirewallIPTables
 	default:
 		return FirewallNone
 	}
+}
+
+func isUFWActiveOutput(out string) bool {
+	return strings.Contains(strings.ToLower(out), "status: active")
+}
+
+func isFirewalldRunningOutput(out string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(out))
+	if trimmed == "running" {
+		return true
+	}
+	for _, line := range strings.Split(trimmed, "\n") {
+		if strings.TrimSpace(line) == "running" {
+			return true
+		}
+	}
+	return false
+}
+
+// CleanupAllManagedFirewalls 跨所有可用防火墙后端清理本程序独占命名空间，
+// 防止运行期切换过 UFW / firewalld 后卸载留下孤儿规则，绝不触碰非托管规则。
+func CleanupAllManagedFirewalls(ctx context.Context, runner Runner, rootDir string) error {
+	r := defaultRunner(runner)
+	root := normalizeRootDir(rootDir)
+	var errs []error
+
+	if hasCmd(r, "nft") {
+		if err := NewNFTablesManager(r).Cleanup(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	iptMgr := NewIPTablesManager(r, WithFirewallRootDir(root))
+	if hasCmd(r, "ufw") {
+		if _, err := r.Run(ctx, "ufw", "status"); err == nil {
+			if err := iptMgr.cleanupUFWAllows(ctx); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	if hasCmd(r, "firewall-cmd") && fileExists(iptMgr.firewalldServicePath()) {
+		if err := iptMgr.cleanupFirewalldAllows(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, tool := range []string{"iptables", "ip6tables"} {
+		if !hasCmd(r, tool) {
+			continue
+		}
+		if err := iptMgr.cleanupChain(ctx, tool, "", "INPUT", IPTablesInChain); err != nil {
+			errs = append(errs, err)
+		}
+		if err := iptMgr.cleanupChain(ctx, tool, "nat", "PREROUTING", IPTablesNatChain); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // NewFirewallManager 根据宿主机探测结果创建对应的隔离防火墙管理器。
@@ -310,7 +376,8 @@ func RenderNFTablesScript(plan FirewallPlan) (string, error) {
 		b.WriteString("\tchain prerouting {\n")
 		b.WriteString("\t\ttype nat hook prerouting priority dstnat; policy accept;\n")
 		for _, h := range norm.UDPHops {
-			fmt.Fprintf(&b, "\t\tudp dport %s redirect to :%d\n", formatNFTPort(h.From, h.To), h.TargetPort)
+			// 限定非回环且目的地址为本机，防止劫持 lo 或 Docker / Tailscale 等转发流量。
+			fmt.Fprintf(&b, "\t\tiifname != \"lo\" fib daddr type local udp dport %s redirect to :%d\n", formatNFTPort(h.From, h.To), h.TargetPort)
 		}
 		b.WriteString("\t}\n")
 	}
@@ -491,6 +558,9 @@ func (m *IPTablesManager) applyNatChain(ctx context.Context, tool string, hops [
 			ctx, tool,
 			"-t", "nat",
 			"-A", IPTablesNatChain,
+			"!", "-i", "lo",
+			"-m", "addrtype",
+			"--dst-type", "LOCAL",
 			"-p", "udp",
 			"--dport", formatIPTablesPort(h.From, h.To),
 			"-j", "REDIRECT",

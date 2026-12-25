@@ -111,6 +111,7 @@ type Deps struct {
 	ServiceManager  sys.ServiceManager
 	ScheduleManager sys.ScheduleManager
 	Firewall        sys.FirewallManager
+	FirewallCleanup func(ctx context.Context) error
 	SubRefresher    SubscriptionRefresher
 	SubRenderer     SubscriptionRenderer
 	APIClient       func(st *state.State) ControlAPI
@@ -129,6 +130,7 @@ type Deps struct {
 	ProbeOptions    sys.ProbeOptions
 	SelfBinaryPath  string
 	CertDir         string
+	CacheDBPath     string
 }
 
 // Service 是 CLI 与 TUI 100% 共享的应用编排层。
@@ -225,9 +227,12 @@ func NewDefaultService(statePath string) *Service {
 		ServiceManager:  svcMgr,
 		ScheduleManager: schedMgr,
 		Firewall:        fwMgr,
-		ProbeOptions:    sys.ProbeOptions{Runner: runner},
-		SelfBinaryPath:  selfBin,
-		CertDir:         cert.DefaultManagedCertDir,
+		FirewallCleanup: func(ctx context.Context) error {
+			return sys.CleanupAllManagedFirewalls(ctx, runner, "/")
+		},
+		ProbeOptions:   sys.ProbeOptions{Runner: runner},
+		SelfBinaryPath: selfBin,
+		CertDir:        cert.DefaultManagedCertDir,
 	})
 }
 
@@ -250,6 +255,65 @@ func (s *Service) certDir() string {
 		return p
 	}
 	return cert.DefaultManagedCertDir
+}
+
+func (s *Service) cacheDBPath(st *state.State) string {
+	if p := strings.TrimSpace(s.deps.CacheDBPath); p != "" {
+		return p
+	}
+	if root := strings.TrimSpace(s.deps.SysRootDir); root != "" && filepath.Clean(root) != "/" {
+		return filepath.Join(root, strings.TrimPrefix(render.DefaultCacheDBPath, "/"))
+	}
+	if st != nil {
+		if cacheDir := strings.TrimSpace(st.Routing.Ruleset.CacheDir); cacheDir != "" &&
+			filepath.Clean(cacheDir) != filepath.Clean(routing.DefaultCacheDir) {
+			return filepath.Join(filepath.Dir(cacheDir), "cache.db")
+		}
+	}
+	if certDir := s.certDir(); filepath.Clean(certDir) != filepath.Clean(cert.DefaultManagedCertDir) {
+		return filepath.Join(filepath.Dir(certDir), "cache.db")
+	}
+	if s.deps.Store != nil {
+		if sp := strings.TrimSpace(s.deps.Store.Path()); sp != "" &&
+			filepath.Clean(sp) != filepath.Clean(state.DefaultStatePath) &&
+			filepath.Clean(configPathOf(st)) != filepath.Clean(DefaultConfigPath) {
+			return filepath.Join(filepath.Dir(sp), "cache.db")
+		}
+	}
+	return render.DefaultCacheDBPath
+}
+
+// FirewallSyncResult 描述一次仅防火墙规则同步的结果。
+type FirewallSyncResult struct {
+	Synced      bool   `json:"synced"`
+	Backend     string `json:"backend,omitempty"`
+	AllowCount  int    `json:"allow_count"`
+	UDPHopCount int    `json:"udp_hop_count"`
+}
+
+// SyncFirewall 仅加载 state.json 并同步自有防火墙规则，绝不重载或重启 sing-box（避免 ExecStartPre 死锁）。
+func (s *Service) SyncFirewall(ctx context.Context) (*FirewallSyncResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	plan := sys.BuildFirewallPlan(st)
+	res := &FirewallSyncResult{
+		AllowCount:  len(plan.AllowRules),
+		UDPHopCount: len(plan.UDPHops),
+	}
+	if s.deps.Firewall == nil {
+		return res, nil
+	}
+	res.Backend = string(s.deps.Firewall.Backend())
+	if err := s.deps.Firewall.Apply(ctx, plan); err != nil {
+		return res, app.SystemError("firewall_sync_failed", fmt.Sprintf("同步防火墙规则失败: %v", err), err)
+	}
+	res.Synced = true
+	return res, nil
 }
 
 func (s *Service) selfBinaryPath() string {
@@ -671,6 +735,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 
 	if s.deps.ServiceManager != nil {
 		sbSpec := sys.DefaultSingBoxServiceSpec(st.Core.BinaryPath, configPathOf(st))
+		sbSpec.ExecStartPre = []string{sys.FormatSyncFirewallExecStartPre(s.selfBinaryPath(), res.StatePath)}
 		if err := s.deps.ServiceManager.Install(ctx, sbSpec); err != nil {
 			emitInitStep(onProgress, 5, "error", fmt.Sprintf("安装 sing-box 服务单元失败: %v", err))
 			return nil, app.SystemError("init_install_singbox_failed", fmt.Sprintf("安装 sing-box 服务单元失败: %v", err), err)

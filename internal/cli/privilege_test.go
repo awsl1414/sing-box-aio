@@ -130,6 +130,11 @@ func TestPrivilegeGuardLinuxNonRootSystemPaths(t *testing.T) {
 			wantSudo: "sudo sbaio core start",
 		},
 		{
+			name:     "core sync-firewall",
+			args:     []string{"core", "sync-firewall"},
+			wantSudo: "sudo sbaio core sync-firewall",
+		},
+		{
 			name:     "uninstall",
 			args:     []string{"uninstall"},
 			wantSudo: "sudo sbaio uninstall",

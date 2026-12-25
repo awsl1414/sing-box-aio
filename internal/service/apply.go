@@ -83,6 +83,10 @@ func (s *Service) ApplyWithOptions(ctx context.Context, st *state.State, opts Ap
 	if err := os.MkdirAll(filepath.Dir(configPath), configDirMode); err != nil {
 		return nil, app.SystemError("apply_mkdir_failed", fmt.Sprintf("创建配置目录失败: %s", filepath.Dir(configPath)), err)
 	}
+	cacheDBPath := s.cacheDBPath(st)
+	if err := os.MkdirAll(filepath.Dir(cacheDBPath), configDirMode); err != nil {
+		return nil, app.SystemError("apply_mkdir_cache_failed", fmt.Sprintf("创建缓存目录失败: %s", filepath.Dir(cacheDBPath)), err)
+	}
 	if err := writeFileSync(tmpPath, rendered, configFileMode); err != nil {
 		return nil, app.SystemError("apply_write_tmp_failed", fmt.Sprintf("写入临时配置文件失败: %s", tmpPath), err)
 	}
@@ -304,8 +308,9 @@ func (s *Service) renderServerConfig(st *state.State) ([]byte, error) {
 	}
 
 	opts := render.ServerRenderOptions{
-		Registry:    s.registry(),
-		RuleSetURLs: buildRuleSetURLOverrides(st),
+		Registry:      s.registry(),
+		RuleSetURLs:   buildRuleSetURLOverrides(st),
+		CacheFilePath: s.cacheDBPath(st),
 	}
 	if s.deps.Cert != nil {
 		opts.CertResolver = certResolverAdapter{st: st, manager: s.deps.Cert}

@@ -32,6 +32,9 @@ const (
 	DefaultRulesetCacheDir = "/var/lib/sing-box-aio/rulesets"
 
 	DefaultDashboardDir = "/var/lib/sing-box-aio/dashboard"
+
+	// DefaultCacheDBPath 是服务端 SQLite 缓存库的默认绝对路径，避免 sing-box 在 / 下生成 /cache.db。
+	DefaultCacheDBPath = "/var/lib/sing-box-aio/cache.db"
 )
 
 // ServerRenderOptions 控制服务端配置渲染的可注入外部依赖与覆写项。
@@ -39,6 +42,7 @@ type ServerRenderOptions struct {
 	Registry          *protocol.Registry
 	CertResolver      protocol.CertResolver
 	ExternalUIDir     string
+	CacheFilePath     string
 	ECHKeyPath        string
 	ECHKeys           []string
 	RuleSetURLs       map[string]string
@@ -950,10 +954,15 @@ func parseECHKeyLines(raw string) []string {
 }
 
 func buildExperimental(st *state.State, opts ServerRenderOptions) map[string]any {
+	cachePath := strings.TrimSpace(opts.CacheFilePath)
+	if cachePath == "" {
+		cachePath = DefaultCacheDBPath
+	}
 	exp := map[string]any{
 		"cache_file": map[string]any{
 			"enabled":   true,
 			"store_dns": true,
+			"path":      cachePath,
 		},
 	}
 	if st.Core.API.Enabled {

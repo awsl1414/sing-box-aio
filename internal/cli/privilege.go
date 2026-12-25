@@ -40,6 +40,17 @@ func markPrivilegeNone(cmd *cobra.Command) *cobra.Command {
 	return cmd
 }
 
+func markPrivilegeSystem(cmd *cobra.Command) *cobra.Command {
+	if cmd == nil {
+		return nil
+	}
+	if cmd.Annotations == nil {
+		cmd.Annotations = make(map[string]string)
+	}
+	cmd.Annotations[annotationPrivilege] = privilegeSystem
+	return cmd
+}
+
 func (o *Options) effectiveUID() int {
 	if o != nil && o.EffectiveUID != nil {
 		return o.EffectiveUID()
