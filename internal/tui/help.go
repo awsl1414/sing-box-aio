@@ -396,14 +396,12 @@ func (m Model) renderHelpOverlay(w int) string {
 		navStrip = truncateVisual(navStrip, innerWidth)
 	}
 
-	// 2. 当前页/表单大白话说明 + padVisualRight 两列对齐操作表。
-	keyColWidth := 14
-	for _, it := range spec.Items {
-		if kw := lipgloss.Width(it.Key); kw+2 > keyColWidth {
-			keyColWidth = kw + 2
-		}
+	// 2. 当前页/表单大白话说明 + 与动作菜单共用的两列对齐原语。
+	keys := make([]string, len(spec.Items))
+	for i, it := range spec.Items {
+		keys[i] = it.Key
 	}
-	keyColWidth = min(keyColWidth, 22)
+	keyColWidth := measureLabelColWidth(keys, 12, 20) + 2
 
 	sections := []string{
 		m.theme.cardTitle.Render("快捷键与操作说明 · " + spec.Title),
@@ -414,8 +412,8 @@ func (m Model) renderHelpOverlay(w int) string {
 	}
 
 	for _, it := range spec.Items {
-		keyCell := m.theme.keyHint.Render(padVisualRight(it.Key, keyColWidth))
 		descMax := max(innerWidth-keyColWidth-1, 16)
+		keyCell := m.theme.keyHint.Render(padVisualRight(it.Key, keyColWidth))
 		descCell := m.theme.rowIdle.Render(truncateVisual(it.Desc, descMax))
 		sections = append(sections, keyCell+" "+descCell)
 	}

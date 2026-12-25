@@ -77,8 +77,8 @@ func (a *activeForm) view(theme uiTheme, zones *hitRegistry, innerWidth int) str
 }
 
 func (a *activeForm) modalChromeButtons(theme uiTheme, zones *hitRegistry) string {
-	helpBtn := zones.mark("modal:help", theme.uiButton("[ 帮助 F1 ]", false))
-	cancelBtn := zones.mark("modal:cancel", theme.uiButton("[ 取消 Esc ]", false))
+	helpBtn := zones.mark("modal:help", theme.btnSecondary("帮助 F1"))
+	cancelBtn := zones.mark("modal:cancel", theme.btnSecondary("取消 Esc"))
 	return helpBtn + "  " + cancelBtn
 }
 
@@ -93,6 +93,13 @@ func (a *activeForm) viewActionMenu(theme uiTheme, zones *hitRegistry, innerWidt
 	a.ensureMenuVisible()
 	start := a.menuOffset
 	end := min(start+vis, total)
+
+	// 按全部菜单项标签最大视觉列宽统一补齐，与帮助页共用对齐原语。
+	labels := make([]string, len(a.menuItems))
+	for i, it := range a.menuItems {
+		labels[i] = it.Label
+	}
+	labelColW := measureLabelColWidth(labels, 0, max(innerWidth/2, 16))
 
 	if start > 0 {
 		lines = append(lines, theme.muted.Render(fmt.Sprintf("  ↑ 上方还有 %d 项（滚轮或 ↑ 查看）", start)))
@@ -109,7 +116,7 @@ func (a *activeForm) viewActionMenu(theme uiTheme, zones *hitRegistry, innerWidt
 		}
 		text := it.Label
 		if strings.TrimSpace(it.Desc) != "" {
-			text = fmt.Sprintf("%s  —  %s", it.Label, it.Desc)
+			text = alignTwoColumn(it.Label, "  —  ", it.Desc, labelColW)
 		}
 		rowText := padVisualRight(truncateVisual(cursor+numPrefix+text, innerWidth), innerWidth)
 		var styled string
@@ -147,9 +154,8 @@ func (a *activeForm) viewConfirm(theme uiTheme, zones *hitRegistry, innerWidth i
 		neg = "取消"
 	}
 
-	// 左对齐双按钮，遵循双主题品牌配色且无荧光粉。
-	yesBtn := zones.mark("modal:confirm:yes", theme.uiButton("  "+aff+"  ", a.confirmValue))
-	noBtn := zones.mark("modal:confirm:no", theme.uiButton("  "+neg+"  ", !a.confirmValue))
+	yesBtn := zones.mark("modal:confirm:yes", theme.uiButton(" "+aff+" ", a.confirmValue))
+	noBtn := zones.mark("modal:confirm:no", theme.uiButton(" "+neg+" ", !a.confirmValue))
 	lines = append(lines, yesBtn+"  "+noBtn, "", theme.renderDivider(innerWidth), a.modalChromeButtons(theme, zones))
 	return strings.Join(lines, "\n")
 }

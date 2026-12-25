@@ -186,13 +186,17 @@ func (m *Model) openActionMenu(title, desc, helpID string, items []actionItem, o
 	themeDark := new(bool)
 	*themeDark = m.hasDarkBg
 	copied := append([]actionItem(nil), items...)
+	hint := ""
+	if strings.TrimSpace(desc) == "" {
+		hint = "↑/↓ 或滚轮选择，1-9/单击执行，Esc 取消"
+	}
 	af := &activeForm{
 		title:          title,
-		hint:           "使用 ↑/↓ 或滚轮选择，1-9/单击立即执行，Esc 取消。",
+		hint:           hint,
 		helpID:         helpID,
 		kind:           formKindActionMenu,
 		menuItems:      copied,
-		menuDesc:       desc,
+		menuDesc:       strings.TrimSpace(desc),
 		menuMaxVisible: menuMaxVisibleForHeight(m.height),
 		menuSelect:     onSelect,
 		themeDark:      themeDark,

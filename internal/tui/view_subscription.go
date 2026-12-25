@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/awsl1414/sing-box-aio/internal/render"
 	"github.com/awsl1414/sing-box-aio/internal/service"
@@ -505,7 +506,18 @@ func (m Model) subEndpointURL() string {
 }
 
 func (m Model) renderSubscription(w int) string {
-	statusLine := m.theme.muted.Render("未加载订阅状态")
+	ctx := m.layoutContext()
+	availH := ctx.bodyH
+	isSplit := w >= wideBreakpoint
+	leftW, rightW := w, w
+	if isSplit {
+		leftW, rightW = splitWidths(w, subLeftRatio, 0, 0)
+	}
+	leftInnerW := viewportContentWidth(leftW)
+	rightInnerW := viewportContentWidth(rightW)
+
+	subURL := orDash(m.subEndpointURL())
+	var leftLines []string
 	if m.status != nil {
 		sub := m.status.Subscription
 		svcBadge := m.theme.statusBadge("stop", "已禁用")
@@ -516,16 +528,49 @@ func (m Model) renderSubscription(w int) string {
 				svcBadge = m.theme.statusBadge("stop", "已停止")
 			}
 		}
-		subURL := orDash(m.subEndpointURL())
-		statusLine = strings.Join([]string{
-			m.theme.kv("通用订阅链接", m.theme.accent.Render(truncateVisual(subURL, max(w-20, 24)))),
-			fmt.Sprintf("服务状态: %s  ·  监听: %s  ·  安全模式: %s", svcBadge, orDash(sub.Listen), orDash(sub.TLSMode)),
-			fmt.Sprintf("远端推送: GitLab %s · Telegram %s  —  %s",
+		leftLines = append(leftLines,
+			m.theme.tableHead.Render("通用订阅链接"),
+			m.theme.accent.Render(truncateVisual(subURL, leftInnerW)),
+			"",
+			m.theme.kv("服务状态", svcBadge),
+			m.theme.kv("监听地址", orDash(sub.Listen)),
+			m.theme.kv("安全模式", displayTLSMode(sub.TLSMode)),
+			m.theme.kv("远端推送", fmt.Sprintf("GitLab %s · Telegram %s",
 				boolText(m.theme, sub.GitLabEnabled, "已启用", "已禁用"),
 				boolText(m.theme, sub.TelegramEnabled, "已启用", "已禁用"),
-				m.theme.muted.Render("按 a 管理订阅与推送"),
-			),
-		}, "\n")
+			)),
+		)
+	} else {
+		leftLines = append(leftLines, m.theme.muted.Render("未加载订阅状态"))
+	}
+
+	subBtns := renderToolbar(
+		m.zones.mark("sub:copy", m.theme.btnPrimary("复制订阅 c")),
+		m.zones.mark("sub:menu", m.theme.btnSecondary("快捷操作 a")),
+	)
+	leftLines = append(leftLines, "", subBtns)
+
+	if len(m.gitlabLinks) > 0 {
+		leftLines = append(leftLines, "", m.theme.renderDivider(max(leftInnerW, 18)), m.theme.tableHead.Render("GitLab Raw 订阅直链"))
+		if m.gitlabWithToken {
+			leftLines = append(leftLines, m.theme.warnText.Render("⚠ 含访问令牌，切勿外泄"))
+		}
+		for _, l := range m.gitlabLinks {
+			leftLines = append(leftLines, truncateVisual(fmt.Sprintf("%s: %s", l.Path, l.URL), leftInnerW))
+		}
+	}
+
+	// 宽屏左栏剩余高度足够时直接内嵌手机扫码二维码。
+	if isSplit && subURL != "-" {
+		usedH := lipgloss.Height(strings.Join(leftLines, "\n")) + cardChromeLines
+		if qr, err := render.RenderQRCode(subURL); err == nil && strings.TrimSpace(qr) != "" {
+			qrTrim := strings.TrimRight(qr, "\n")
+			if usedH+cardChromeLines+lipgloss.Height(qrTrim) <= availH && lipgloss.Width(qrTrim) <= leftInnerW {
+				leftLines = append(leftLines, "", m.theme.renderDivider(max(leftInnerW, 18)), m.theme.tableHead.Render("手机扫码导入"), qrTrim)
+			} else {
+				leftLines = append(leftLines, "", m.theme.muted.Render("提示：当前空间较紧，点击右侧「终端 QR 二维码」查看。"))
+			}
+		}
 	}
 
 	fmtTabs := make([]string, 0, subFmtCount)
@@ -538,25 +583,25 @@ func (m Model) renderSubscription(w int) string {
 		}
 		fmtTabs = append(fmtTabs, m.zones.mark(fmt.Sprintf("sub:fmt:%d", i), pill))
 	}
+	fmtBar := truncateVisual(strings.Join(fmtTabs, " "), rightInnerW)
 
-	subBtns := m.zones.mark("sub:copy", m.theme.uiButton("[ 复制订阅 (c) ]", true)) + "  " +
-		m.zones.mark("sub:menu", m.theme.uiButton("[ 快捷操作 (a) ]", false))
-	topCard := m.theme.renderCard("通用订阅链接与服务状态", statusLine+"\n"+subBtns, w, false)
-	parts := []string{topCard}
-	if len(m.gitlabLinks) > 0 {
-		glLines := make([]string, 0, len(m.gitlabLinks)+1)
-		if m.gitlabWithToken {
-			glLines = append(glLines, m.theme.warnText.Render("⚠ 当前直链含 GitLab 访问令牌，切勿外泄（按 a 可隐藏）"))
-		}
-		for _, l := range m.gitlabLinks {
-			glLines = append(glLines, fmt.Sprintf("%s: %s", l.Path, truncateVisual(l.URL, max(w-18, 20))))
-		}
-		parts = append(parts, m.theme.renderCard("GitLab Raw 订阅直链", strings.Join(glLines, "\n"), w, false))
-	}
-	previewTitle := fmt.Sprintf("订阅预览 — %s（%d%%）  ·  点击切格式 · 滚轮滚动 · c 复制", subFormatLabels[m.subFmt], int(m.subViewport.ScrollPercent()*100))
+	previewTitle := fmt.Sprintf("订阅预览 — %s（%d%%）", subFormatLabels[m.subFmt], int(m.subViewport.ScrollPercent()*100))
 	if m.gitlabShowQR && len(m.gitlabLinks) > 0 {
 		previewTitle = fmt.Sprintf("GitLab Raw 直链二维码（%d%%）", int(m.subViewport.ScrollPercent()*100))
 	}
-	parts = append(parts, m.theme.renderCard(previewTitle, truncateVisual(strings.Join(fmtTabs, " "), max(w-4, 20))+"\n\n"+m.subViewport.View(), w, true))
-	return strings.Join(parts, "\n")
+
+	if isSplit {
+		vpContent := clampLinesCount(m.subViewport.View(), viewportBoxHeight(availH, subFormatBarRows))
+		return renderSplitPanes(m.theme, w, availH, subLeftRatio,
+			paneSpec{title: "通用订阅链接与服务状态", body: strings.Join(leftLines, "\n")},
+			paneSpec{title: previewTitle, body: fmtBar + "\n\n" + vpContent, active: true},
+		)
+	}
+
+	// 窄屏上下堆叠，严格扣除顶部卡片高度以防底栏溢出。
+	topCard := m.theme.renderCard("通用订阅链接与服务状态", strings.Join(leftLines, "\n"), w, false)
+	remH := max(availH-lipgloss.Height(topCard), cardChromeLines+subFormatBarRows)
+	vpContent := clampLinesCount(m.subViewport.View(), viewportBoxHeight(remH, subFormatBarRows))
+	previewCard := m.theme.renderCardSized(previewTitle, fmtBar+"\n\n"+vpContent, w, remH, true)
+	return topCard + "\n" + previewCard
 }

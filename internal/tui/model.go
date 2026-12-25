@@ -291,6 +291,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case clearNoticeMsg:
 		if msg.seq == m.noticeSeq {
 			m.notice = notice{}
+			m.syncViewports()
 		}
 		return m, nil
 
@@ -319,6 +320,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.outbounds = msg.outbounds
 		m.dashboard = msg.dashboard
 		m.clampCursors()
+		m.syncViewports()
 		m.refreshSubPreview()
 		m.refreshOverridePreview()
 		return m, nil
@@ -621,6 +623,7 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.activeTab = viewTab(key[0] - '1')
+		m.syncViewports()
 		if m.activeTab == viewSubscription {
 			m.refreshSubPreview()
 		}
@@ -633,6 +636,7 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.activeTab = (m.activeTab + 1) % viewCount
+		m.syncViewports()
 		if m.activeTab == viewSubscription {
 			m.refreshSubPreview()
 		}
@@ -645,6 +649,7 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.activeTab = (m.activeTab - 1 + viewCount) % viewCount
+		m.syncViewports()
 		if m.activeTab == viewSubscription {
 			m.refreshSubPreview()
 		}
@@ -702,8 +707,19 @@ func (m Model) View() tea.View {
 	return v
 }
 
+func (m Model) availBodyHeight() int {
+	w := max(m.width, minTermWidth)
+	chromeH := lipgloss.Height(m.renderHeader(w)) + 1 + lipgloss.Height(m.renderFooter(w))
+	if m.notice.kind != noticeNone && strings.TrimSpace(m.notice.text) != "" {
+		chromeH += lipgloss.Height(m.renderNoticeBanner(w))
+	}
+	return max(m.height-chromeH, 4)
+}
+
 func (m Model) renderLayout() string {
-	w := max(m.width, 40)
+	ctx := m.layoutContext()
+	w := ctx.termW
+	cw := ctx.contentW
 	header := m.renderHeader(w)
 	tabs := m.renderTabBar(w)
 	footer := m.renderFooter(w)
@@ -713,31 +729,53 @@ func (m Model) renderLayout() string {
 		banner = m.renderNoticeBanner(w)
 	}
 
+	headerH := lipgloss.Height(header)
+	tabsH := lipgloss.Height(tabs)
+	bannerH := 0
+	if banner != "" {
+		bannerH = lipgloss.Height(banner)
+	}
+	footerH := lipgloss.Height(footer)
+	availH := max(m.height-headerH-tabsH-bannerH-footerH, 1)
+
+	isModal := false
 	var body string
 	switch {
 	case m.showHelp:
+		isModal = true
 		body = m.renderHelpOverlay(w)
 	case m.form != nil:
+		isModal = true
 		body = m.renderFormOverlay(w)
 	case m.initSuccess != nil:
+		isModal = true
 		body = m.renderInitSuccessCard(w)
 	case m.busy && len(m.busySteps) > 0:
+		isModal = true
 		body = m.renderBusyOverlay(w)
 	default:
 		switch m.activeTab {
 		case viewDashboard:
-			body = m.renderDashboard(w)
+			body = m.renderDashboard(cw)
 		case viewProtocols:
-			body = m.renderProtocols(w)
+			body = m.renderProtocols(cw)
 		case viewCerts:
-			body = m.renderCerts(w)
+			body = m.renderCerts(cw)
 		case viewRouting:
-			body = m.renderRouting(w)
+			body = m.renderRouting(cw)
 		case viewSubscription:
-			body = m.renderSubscription(w)
+			body = m.renderSubscription(cw)
 		case viewCore:
-			body = m.renderCore(w)
+			body = m.renderCore(cw)
 		}
+		if w > cw {
+			body = lipgloss.PlaceHorizontal(w, lipgloss.Center, body)
+		}
+	}
+
+	// 严格视口高度预算：确保总行数 <= m.height 且底栏永远锚定可见。
+	if !isModal || lipgloss.Height(body) > availH {
+		body = clampLinesCount(body, availH)
 	}
 
 	parts := []string{header, tabs}
@@ -749,8 +787,7 @@ func (m Model) renderLayout() string {
 	// 将底栏稳定锚定在终端底部。
 	upper := strings.Join(parts, "\n")
 	upperLines := lipgloss.Height(upper)
-	footerLines := lipgloss.Height(footer)
-	gap := m.height - upperLines - footerLines
+	gap := m.height - upperLines - footerH
 	if gap > 0 {
 		upper += strings.Repeat("\n", gap)
 	}
@@ -875,19 +912,19 @@ func (m Model) renderFooter(w int) string {
 }
 
 func (m Model) renderFooterCapsules(w int) string {
-	mouseLabel := "[鼠标:开 F2]"
+	mouseLabel := "鼠标:开 F2"
 	if !m.mouseEnabled {
-		mouseLabel = "[划词 F2]"
+		mouseLabel = "划词模式 F2"
 	}
-	themeLabel := "[主题 ^T]"
-	helpLabel := "[帮助 F1]"
+	themeLabel := "主题 ^T"
+	helpLabel := "帮助 F1"
 	if w < 96 {
-		mouseLabel = "[鼠标:开]"
+		mouseLabel = "鼠标:开"
 		if !m.mouseEnabled {
-			mouseLabel = "[划词]"
+			mouseLabel = "划词"
 		}
-		themeLabel = "[主题]"
-		helpLabel = "[帮助]"
+		themeLabel = "主题"
+		helpLabel = "帮助"
 	}
 	mouseBtn := m.zones.mark("footer:mouse", m.theme.toolCapsule(mouseLabel, !m.mouseEnabled))
 	themeBtn := m.zones.mark("footer:theme", m.theme.toolCapsule(themeLabel, false))
@@ -918,13 +955,13 @@ func (m Model) renderFormOverlay(w int) string {
 	fw := formWidthForWindow(w)
 	header := m.theme.cardTitle.Render("◆ " + m.form.title)
 	sub := ""
-	if m.form.hint != "" {
+	if m.form.hint != "" && !(m.form.kind == formKindActionMenu && strings.TrimSpace(m.form.menuDesc) != "") {
 		sub = "\n" + m.theme.muted.Render(m.form.hint)
 	}
 	body := m.form.view(m.theme, m.zones, fw)
 	content := header + sub + "\n\n" + body
 	box := m.zones.mark("modal:box", m.theme.modal.Width(fw+6).Render(content))
-	return lipgloss.Place(w, max(m.height-8, 12), lipgloss.Center, lipgloss.Center, box)
+	return lipgloss.Place(w, max(m.availBodyHeight(), 12), lipgloss.Center, lipgloss.Center, box)
 }
 
 func (m Model) renderBusyOverlay(w int) string {
@@ -941,7 +978,7 @@ func (m Model) renderBusyOverlay(w int) string {
 		lines = append(lines, m.theme.rowIdle.Render(fmt.Sprintf("%d. %s", i+1, step)))
 	}
 	box := m.zones.mark("modal:box", m.theme.modal.Width(min(max(w-8, 48), 76)).Render(strings.Join(lines, "\n")))
-	return lipgloss.Place(w, max(m.height-8, 12), lipgloss.Center, lipgloss.Center, box)
+	return lipgloss.Place(w, max(m.availBodyHeight(), 12), lipgloss.Center, lipgloss.Center, box)
 }
 
 func (m Model) renderInitSuccessCard(w int) string {
@@ -949,14 +986,36 @@ func (m Model) renderInitSuccessCard(w int) string {
 }
 
 func (m *Model) syncViewports() {
-	vpW := max(m.width-6, 32)
-	vpH := max(m.height-14, 6)
-	m.subViewport.SetWidth(vpW)
-	m.subViewport.SetHeight(vpH)
-	m.logViewport.SetWidth(vpW)
-	m.logViewport.SetHeight(vpH)
-	m.coreOverride.SetWidth(vpW)
-	m.coreOverride.SetHeight(max(m.height-15, 6))
+	ctx := m.layoutContext()
+	subBarH := estimatedSubBarLines(ctx.contentW)
+
+	// 订阅页：宽屏右栏 58%，窄屏上下堆叠预留状态卡。
+	subVPW := viewportContentWidth(ctx.contentW)
+	subVPH := viewportBoxHeight(ctx.bodyH, subFormatBarRows)
+	if ctx.isWide {
+		_, rightW := splitWidths(ctx.contentW, subLeftRatio, 0, 0)
+		subVPW = viewportContentWidth(rightW)
+	} else {
+		subVPH = viewportBoxHeight(ctx.bodyH, subFormatBarRows+7)
+	}
+	m.subViewport.SetWidth(subVPW)
+	m.subViewport.SetHeight(subVPH)
+
+	// 内核日志页：扣除子标签栏与卡片边框标题。
+	m.logViewport.SetWidth(viewportContentWidth(ctx.contentW))
+	m.logViewport.SetHeight(viewportBoxHeight(ctx.bodyH, subBarH))
+
+	// 配置与维护页 JSON 覆写预览。
+	ovW := viewportContentWidth(ctx.contentW)
+	ovH := viewportBoxHeight(ctx.bodyH, subBarH+5)
+	if ctx.isWide {
+		_, rightW := splitWidths(ctx.contentW, coreStateRatio, 0, 0)
+		ovW = viewportContentWidth(rightW)
+		ovH = viewportBoxHeight(ctx.bodyH, subBarH)
+	}
+	m.coreOverride.SetWidth(ovW)
+	m.coreOverride.SetHeight(ovH)
+
 	if m.form != nil {
 		m.form.setWidth(m.width)
 		m.form.setHeight(m.height)
@@ -966,6 +1025,7 @@ func (m *Model) syncViewports() {
 func (m *Model) setNotice(kind noticeKind, text string) {
 	m.noticeSeq++
 	m.notice = notice{kind: kind, text: text}
+	m.syncViewports()
 }
 
 func (m *Model) clearNoticeLater() tea.Cmd {
