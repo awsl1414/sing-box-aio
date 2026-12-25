@@ -7,21 +7,24 @@ import (
 	"io"
 	"os"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
+	"github.com/awsl1414/sing-box-aio/internal/service"
 	"github.com/awsl1414/sing-box-aio/internal/state"
 )
 
 // Options 保存根命令全局参数与可注入依赖（便于单元测试与 M5 TUI 集成）。
 type Options struct {
-	BuildInfo app.BuildInfo
-	StatePath string
-	JSON      bool
-	Yes       bool
-	IsTTY     func() bool
-	RunTUI    func(ctx context.Context, opts *Options) error
+	BuildInfo      app.BuildInfo
+	StatePath      string
+	JSON           bool
+	Yes            bool
+	IsTTY          func() bool
+	RunTUI         func(ctx context.Context, opts *Options) error
+	ServiceFactory func(statePath string) *service.Service
 }
 
 // NewRootCommand 构建 sing-box-aio（sbaio）Cobra 根命令与所有已注册子命令。
@@ -64,9 +67,20 @@ func NewRootCommand(opts *Options) *cobra.Command {
 	pf.BoolVar(&opts.JSON, "json", opts.JSON, "以统一 JSON 信封输出结果")
 	pf.BoolVarP(&opts.Yes, "yes", "y", opts.Yes, "跳过交互确认提示")
 
+	cmd.AddCommand(newInitCommand(opts))
+	cmd.AddCommand(newStatusCommand(opts))
+	cmd.AddCommand(newProtoCommand(opts))
+	cmd.AddCommand(newPortCommand(opts))
+	cmd.AddCommand(newCertCommand(opts))
+	cmd.AddCommand(newTunnelCommand(opts))
+	cmd.AddCommand(newRouteCommand(opts))
+	cmd.AddCommand(newSubCommand(opts))
+	cmd.AddCommand(newSubServerCommand(opts))
+	cmd.AddCommand(newCoreCommand(opts))
+	cmd.AddCommand(newStateCommand(opts))
+	cmd.AddCommand(newUninstallCommand(opts))
 	cmd.AddCommand(newVersionCommand(opts))
 	cmd.AddCommand(newCompletionCommand())
-	cmd.AddCommand(newStateCommand(opts))
 
 	return cmd
 }
@@ -94,6 +108,43 @@ func (o *Options) store() *state.Store {
 	return state.NewStore(o.StatePath)
 }
 
+func (o *Options) service() *service.Service {
+	if o.ServiceFactory != nil {
+		return o.ServiceFactory(o.StatePath)
+	}
+	return service.NewWiredService(o.StatePath)
+}
+
+func writeOutput(cmd *cobra.Command, opts *Options, data any, humanFn func(w io.Writer) error) error {
+	if opts.JSON {
+		return app.WriteJSONOK(cmd.OutOrStdout(), data)
+	}
+	return humanFn(cmd.OutOrStdout())
+}
+
+func writeApplyResult(cmd *cobra.Command, opts *Options, action string, res *service.ApplyResult) error {
+	return writeOutput(cmd, opts, res, func(w io.Writer) error {
+		if res == nil {
+			_, err := fmt.Fprintf(w, "%s 完成\n", action)
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "%s 已生效（config=%s, reload=%s, firewall=%v）\n",
+			action, res.ConfigPath, res.ReloadAction, res.FirewallSynced); err != nil {
+			return err
+		}
+		for _, warn := range res.Warnings {
+			if _, err := fmt.Fprintf(w, "警告: %s\n", warn); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func newTabWriter(w io.Writer) *tabwriter.Writer {
+	return tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+}
+
 func normalizeError(err error) *app.AppError {
 	if err == nil {
 		return nil
@@ -111,7 +162,9 @@ func normalizeError(err error) *app.AppError {
 	msg := err.Error()
 	if strings.HasPrefix(msg, "unknown command ") ||
 		strings.HasPrefix(msg, "unknown shorthand flag") ||
-		strings.HasPrefix(msg, "unknown flag") {
+		strings.HasPrefix(msg, "unknown flag") ||
+		strings.HasPrefix(msg, "required flag") ||
+		strings.HasPrefix(msg, "flag needs an argument") {
 		return app.UsageError("invalid_usage", msg, err)
 	}
 	return app.AsAppError(err)
@@ -119,6 +172,16 @@ func normalizeError(err error) *app.AppError {
 
 func exactArgs(n int) cobra.PositionalArgs {
 	fn := cobra.ExactArgs(n)
+	return func(cmd *cobra.Command, args []string) error {
+		if err := fn(cmd, args); err != nil {
+			return app.UsageError("invalid_args", err.Error(), err)
+		}
+		return nil
+	}
+}
+
+func rangeArgs(min, max int) cobra.PositionalArgs {
+	fn := cobra.RangeArgs(min, max)
 	return func(cmd *cobra.Command, args []string) error {
 		if err := fn(cmd, args); err != nil {
 			return app.UsageError("invalid_args", err.Error(), err)
@@ -140,4 +203,14 @@ func isCharDevice(f *os.File) bool {
 		return false
 	}
 	return (fi.Mode() & os.ModeCharDevice) != 0
+}
+
+func strSliceTrimmed(in []string) []string {
+	var out []string
+	for _, item := range in {
+		if t := strings.TrimSpace(item); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }

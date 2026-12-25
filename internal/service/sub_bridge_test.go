@@ -1,0 +1,182 @@
+package service
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/awsl1414/sing-box-aio/internal/app"
+	"github.com/awsl1414/sing-box-aio/internal/state"
+	"github.com/awsl1414/sing-box-aio/internal/sys"
+)
+
+func TestDefaultSubscriptionRendererAndWiredService(t *testing.T) {
+	env := newTestEnv(t, true)
+	st, err := env.store.Load()
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	st.Subscription.Server.PublicURL = "https://sub.example.com"
+
+	var r DefaultSubscriptionRenderer
+	bundle, err := r.RenderBundle(context.Background(), st)
+	if err != nil {
+		t.Fatalf("RenderBundle failed: %v", err)
+	}
+	if len(bundle.SingBoxJSON) == 0 || len(bundle.MihomoYAML) == 0 {
+		t.Fatalf("expected non-empty sing-box and mihomo payloads")
+	}
+	if bundle.URIsBase64 == "" || bundle.URIsText == "" {
+		t.Fatalf("expected non-empty uri/base64 payloads")
+	}
+	if !strings.HasPrefix(bundle.BaseURL, "https://sub.example.com/sub/") {
+		t.Fatalf("unexpected BaseURL: %q", bundle.BaseURL)
+	}
+	if len(bundle.Files) < 3 {
+		t.Fatalf("expected >= 3 GitLab files, got %d", len(bundle.Files))
+	}
+	if _, err := r.RenderBundle(context.Background(), nil); app.ExitCodeOf(err) != app.ExitValidation {
+		t.Fatalf("expected ExitValidation for nil state, got %d", app.ExitCodeOf(err))
+	}
+
+	wired := NewWiredService(env.store.Path())
+	if wired == nil || wired.deps.SubRenderer == nil || wired.deps.SubRefresher == nil {
+		t.Fatalf("NewWiredService did not wire default renderer and refresher")
+	}
+}
+
+func TestSubServerReloadRefresher(t *testing.T) {
+	mgr := newFakeServiceManager()
+	refresher := subServerReloadRefresher{svcMgr: mgr}
+	st, _ := state.DefaultState()
+
+	// 未激活时跳过 reload
+	st.Subscription.Server.Enabled = true
+	if err := refresher.Refresh(context.Background(), st); err != nil {
+		t.Fatalf("unexpected error when inactive: %v", err)
+	}
+	if len(mgr.actions) != 0 {
+		t.Fatalf("expected no reload action when inactive, got %v", mgr.actions)
+	}
+
+	// 激活后触发 reload
+	mgr.statuses[sys.SubServerServiceName] = sys.ServiceStatus{Name: sys.SubServerServiceName, Active: true, State: "active"}
+	if err := refresher.Refresh(context.Background(), st); err != nil {
+		t.Fatalf("unexpected error when active: %v", err)
+	}
+	if len(mgr.actions) != 1 || mgr.actions[0] != "reload:"+sys.SubServerServiceName {
+		t.Fatalf("expected reload action, got %v", mgr.actions)
+	}
+
+	// 禁用时跳过
+	mgr.actions = nil
+	st.Subscription.Server.Enabled = false
+	if err := refresher.Refresh(context.Background(), st); err != nil {
+		t.Fatalf("unexpected error when disabled: %v", err)
+	}
+	if len(mgr.actions) != 0 {
+		t.Fatalf("expected no action when disabled, got %v", mgr.actions)
+	}
+}
+
+func TestSubServerSetTLSWithCertRef(t *testing.T) {
+	env := newTestEnv(t, true)
+	ctx := context.Background()
+
+	// cert_ref 缺少标签
+	if _, err := env.svc.SubServerSetTLSWithCertRef(ctx, "cert_ref", "", ""); app.ExitCodeOf(err) != app.ExitValidation {
+		t.Fatalf("expected ExitValidation for empty cert_ref, got %d", app.ExitCodeOf(err))
+	}
+	// 无效模式
+	if _, err := env.svc.SubServerSetTLSWithCertRef(ctx, "bogus", "", ""); app.ExitCodeOf(err) != app.ExitValidation {
+		t.Fatalf("expected ExitValidation for invalid tls_mode, got %d", app.ExitCodeOf(err))
+	}
+
+	// 准备托管证书引用
+	st, _ := env.store.Load()
+	st.Certificates.Managed = append(st.Certificates.Managed, state.ManagedCert{
+		Tag:        "edge-cert",
+		SourceType: "local",
+		Mode:       "copy",
+		CertPath:   st.Certificates.SelfSigned.CertPath,
+		KeyPath:    st.Certificates.SelfSigned.KeyPath,
+	})
+	_ = env.store.Save(st)
+
+	res, err := env.svc.SubServerSetTLSWithCertRef(ctx, "cert_ref", "edge-cert", "https://sub.test")
+	if err != nil {
+		t.Fatalf("SubServerSetTLSWithCertRef cert_ref failed: %v", err)
+	}
+	if res.Config.TLSMode != "cert_ref" || res.Config.CertRef != "edge-cert" || res.Config.PublicURL != "https://sub.test" {
+		t.Fatalf("unexpected subserver config: %+v", res.Config)
+	}
+
+	// 切回 behind_proxy 清空 cert_ref
+	res, err = env.svc.SubServerSetTLSWithCertRef(ctx, "behind_proxy", "", "https://proxy.test")
+	if err != nil {
+		t.Fatalf("SubServerSetTLSWithCertRef behind_proxy failed: %v", err)
+	}
+	if res.Config.TLSMode != "behind_proxy" || res.Config.CertRef != "" {
+		t.Fatalf("expected cert_ref cleared, got %+v", res.Config)
+	}
+}
+
+func TestProtoSetExtendedAndResetAll(t *testing.T) {
+	env := newTestEnv(t, true)
+	ctx := context.Background()
+
+	str := func(v string) *string { return &v }
+	num := func(v int) *int { return &v }
+	flag := func(v bool) *bool { return &v }
+
+	// 覆盖 8 协议扩展字段
+	cases := []struct {
+		name string
+		opts ProtoSetExtendedOptions
+	}{
+		{"vless_reality", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(1443), SNI: str("www.apple.com")}, UUID: str("11111111-1111-4111-8111-111111111111")}},
+		{"hysteria2", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(18444), ObfsType: str("gecko"), ObfsPassword: str("obfs-pw"), BBRProfile: str("standard"), HopIntervalMax: str("45s")}, Password: str("hy2-pw")}},
+		{"anytls", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(28444)}, Password: str("anytls-pw")}},
+		{"tuic_v5", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(38444)}, UUID: str("22222222-2222-4222-8222-222222222222"), Password: str("tuic-pw")}},
+		{"vmess_ws", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(8081), Path: str("/vws"), TLS: flag(true), CDNHost: str("cdn.example.com"), CDNAddress: str("1.1.1.1")}, UUID: str("33333333-3333-4333-8333-333333333333")}},
+		{"naive", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(48444), QUIC: flag(true)}, Username: str("alice"), Password: str("naive-pw")}},
+		{"shadowtls_ss2022", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(58444), SNI: str("www.microsoft.com"), SSMethod: str("2022-blake3-aes-128-gcm")}, STLSPassword: str("stls-pw"), SSPassword: str("ss-pw")}},
+		{"vless_httpupgrade_ech", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(2083), Path: str("/ehu"), ECHEnabled: flag(true), CDNHost: str("ech.example.com"), CDNAddress: str("cloudflare-ech.com")}, UUID: str("44444444-4444-4444-8444-444444444444")}},
+	}
+	for _, tc := range cases {
+		if _, err := env.svc.ProtoSetExtended(ctx, tc.name, tc.opts); err != nil {
+			t.Fatalf("ProtoSetExtended(%s) failed: %v", tc.name, err)
+		}
+	}
+
+	st, _ := env.store.Load()
+	if st.Protocols.VLESSReality.UUID != "11111111-1111-4111-8111-111111111111" ||
+		st.Protocols.Naive.Username != "alice" ||
+		st.Protocols.ShadowTLSSS2022.STLSPassword != "stls-pw" ||
+		st.Protocols.ShadowTLSSS2022.SSPassword != "ss-pw" ||
+		st.Protocols.Hysteria2.Password != "hy2-pw" {
+		t.Fatalf("extended proto fields not persisted properly")
+	}
+
+	// 未知协议与非法端口
+	if _, err := env.svc.ProtoSetExtended(ctx, "unknown", ProtoSetExtendedOptions{}); app.ExitCodeOf(err) != app.ExitNotFound {
+		t.Fatalf("expected ExitNotFound for unknown proto, got %d", app.ExitCodeOf(err))
+	}
+	if _, err := env.svc.ProtoSetExtended(ctx, "anytls", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(99999)}}); app.ExitCodeOf(err) != app.ExitValidation {
+		t.Fatalf("expected ExitValidation for invalid port, got %d", app.ExitCodeOf(err))
+	}
+
+	// 批量重置凭据
+	prevUUID := st.Protocols.VLESSReality.UUID
+	resetRes, err := env.svc.ProtoResetAll(ctx)
+	if err != nil {
+		t.Fatalf("ProtoResetAll failed: %v", err)
+	}
+	if len(resetRes.Protocols) != 8 {
+		t.Fatalf("expected 8 protocols reset, got %d", len(resetRes.Protocols))
+	}
+	afterSt, _ := env.store.Load()
+	if afterSt.Protocols.VLESSReality.UUID == prevUUID {
+		t.Fatalf("expected VLESS Reality UUID to change after ProtoResetAll")
+	}
+}

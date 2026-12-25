@@ -1,0 +1,751 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/awsl1414/sing-box-aio/internal/app"
+	"github.com/awsl1414/sing-box-aio/internal/routing"
+	"github.com/awsl1414/sing-box-aio/internal/service"
+	"github.com/awsl1414/sing-box-aio/internal/state"
+)
+
+func newTunnelCommand(opts *Options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "tunnel",
+		Short: "管理原生内置 Cloudflare Tunnel（cloudflared inbound）",
+	}
+	cfCmd := &cobra.Command{
+		Use:   "cloudflared",
+		Short: "配置或启停原生 cloudflared 固定隧道",
+	}
+
+	var (
+		token       string
+		domain      string
+		proto       string
+		postQuantum bool
+		cdnAddress  string
+	)
+	setCmd := &cobra.Command{
+		Use:   "set",
+		Short: "更新 cloudflared 固定隧道参数并原子生效",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			f := cmd.Flags()
+			var req service.CloudflaredSetOptions
+			if f.Changed("token") {
+				req.Token = &token
+			}
+			if f.Changed("domain") {
+				req.Domain = &domain
+			}
+			if f.Changed("protocol") {
+				req.Protocol = &proto
+			}
+			if f.Changed("post-quantum") {
+				req.PostQuantum = &postQuantum
+			}
+			if f.Changed("cdn-address") {
+				req.CDNAddress = &cdnAddress
+			}
+			res, err := opts.service().TunnelCloudflaredSet(cmd.Context(), req)
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, "更新 cloudflared 隧道参数", res)
+		},
+	}
+	setCmd.Flags().StringVar(&token, "token", "", "Cloudflare Tunnel Token")
+	setCmd.Flags().StringVar(&domain, "domain", "", "隧道绑定域名")
+	setCmd.Flags().StringVar(&proto, "protocol", "", "隧道传输协议（auto / quic / http2）")
+	setCmd.Flags().BoolVar(&postQuantum, "post-quantum", true, "启用抗量子加密")
+	setCmd.Flags().StringVar(&cdnAddress, "cdn-address", "", "优选接入地址")
+
+	enableCmd := &cobra.Command{
+		Use:   "enable",
+		Short: "启用原生 cloudflared 固定隧道",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().TunnelCloudflaredEnable(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, "启用 cloudflared 隧道", res)
+		},
+	}
+	disableCmd := &cobra.Command{
+		Use:   "disable",
+		Short: "禁用原生 cloudflared 固定隧道",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().TunnelCloudflaredDisable(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, "禁用 cloudflared 隧道", res)
+		},
+	}
+
+	cfCmd.AddCommand(setCmd, enableCmd, disableCmd)
+	cmd.AddCommand(cfCmd)
+	return cmd
+}
+
+func newRouteCommand(opts *Options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "route",
+		Short: "管理双端分流预设、规则集缓存、WARP、外部出口与 IP 策略",
+	}
+	cmd.AddCommand(newRoutePresetCommand(opts))
+	cmd.AddCommand(newRouteRulesetCommand(opts))
+	cmd.AddCommand(newRouteServerRuleCommand(opts))
+	cmd.AddCommand(newRouteCustomRuleCommand(opts))
+	cmd.AddCommand(newRouteClientOptCommand(opts))
+	cmd.AddCommand(newRouteWARPCommand(opts))
+	cmd.AddCommand(newRouteOutboundCommand(opts))
+	cmd.AddCommand(newRouteIPStrategyCommand(opts))
+	return cmd
+}
+
+func newRoutePresetCommand(opts *Options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "preset",
+		Short: "查看或切换客户端分流预设",
+	}
+	cmd.AddCommand(&cobra.Command{
+		Use:   "list",
+		Short: "列出全部客户端分流预设",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			list := opts.service().RoutePresetList()
+			return writeOutput(cmd, opts, list, func(w io.Writer) error {
+				tw := newTabWriter(w)
+				_, _ = fmt.Fprintln(tw, "PRESET\tDESCRIPTION")
+				for _, p := range list {
+					_, _ = fmt.Fprintf(tw, "%s\t%s\n", p.Name, p.Description)
+				}
+				return tw.Flush()
+			})
+		},
+	})
+	cmd.AddCommand(&cobra.Command{
+		Use:   "set <minimal|balanced|full>",
+		Short: "切换客户端分流预设并刷新订阅缓存",
+		Args:  exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RoutePresetSet(cmd.Context(), service.RoutePresetSetOptions{Preset: args[0]})
+			if err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, res, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "已切换分流预设为 %s（block_ads=%v, final=%s）\n",
+					res.Profile.Preset, res.Profile.BlockAds, res.Profile.FinalPolicy)
+				return err
+			})
+		},
+	})
+	return cmd
+}
+
+func newRouteRulesetCommand(opts *Options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "ruleset",
+		Short: "管理双核同源规则集源、镜像加速、本地缓存同步与定时任务",
+	}
+
+	var (
+		provider           string
+		mirror             string
+		customMirrorPrefix string
+		srsTemplate        string
+		mrsTemplate        string
+		cacheDir           string
+	)
+	provCmd := &cobra.Command{
+		Use:   "provider",
+		Short: "配置规则集源与镜像加速",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			f := cmd.Flags()
+			var req service.RulesetProviderOptions
+			if f.Changed("provider") {
+				req.Provider = &provider
+			}
+			if f.Changed("mirror") {
+				req.Mirror = &mirror
+			}
+			if f.Changed("custom-mirror-prefix") {
+				req.CustomMirrorPrefix = &customMirrorPrefix
+			}
+			if f.Changed("srs-template") {
+				req.SRSTemplate = &srsTemplate
+			}
+			if f.Changed("mrs-template") {
+				req.MRSTemplate = &mrsTemplate
+			}
+			if f.Changed("cache-dir") {
+				req.CacheDir = &cacheDir
+			}
+			res, err := opts.service().RouteRulesetSetProvider(cmd.Context(), req)
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, "更新规则集源配置", res)
+		},
+	}
+	provCmd.Flags().StringVar(&provider, "provider", "", "规则集源（dustinwin / metacubex / custom）")
+	provCmd.Flags().StringVar(&mirror, "mirror", "", "镜像加速（github / jsdelivr / self-hosted / custom_url）")
+	provCmd.Flags().StringVar(&customMirrorPrefix, "custom-mirror-prefix", "", "自定义镜像前缀 URL")
+	provCmd.Flags().StringVar(&srsTemplate, "srs-template", "", "自定义 .srs URL 模板（含 {tag}）")
+	provCmd.Flags().StringVar(&mrsTemplate, "mrs-template", "", "自定义 .mrs URL 模板（含 {tag}）")
+	provCmd.Flags().StringVar(&cacheDir, "cache-dir", "", "本地规则集缓存目录")
+
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "列出当前规则集解析地址与本地缓存状态",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RouteRulesetList(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, res, func(w io.Writer) error {
+				_, _ = fmt.Fprintf(w, "源: %s | 镜像: %s | 缓存目录: %s\n", res.Config.Provider, res.Config.Mirror, res.Config.CacheDir)
+				tw := newTabWriter(w)
+				_, _ = fmt.Fprintln(tw, "NAME\tKIND\tSRS_CACHED\tMRS_CACHED")
+				for _, item := range res.Items {
+					_, _ = fmt.Fprintf(tw, "%s\t%s\t%v\t%v\n", item.Name, item.Kind, item.SRSCached, item.MRSCached)
+				}
+				return tw.Flush()
+			})
+		},
+	}
+
+	var forceSync bool
+	syncCmd := &cobra.Command{
+		Use:   "sync",
+		Short: "增量同步本地规则集缓存",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RouteRulesetSync(cmd.Context(), routing.SyncOptions{Force: forceSync})
+			if err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, res, func(w io.Writer) error {
+				r := res.Report
+				if r == nil {
+					_, err := fmt.Fprintln(w, "规则集同步完成")
+					return err
+				}
+				_, err := fmt.Fprintf(w, "规则集同步完成（总计=%d, 更新=%d, 未变更=%d, 失败=%d, 已应用=%v）\n",
+					r.Total, r.Updated, r.NotModified, r.Failed, res.Applied)
+				return err
+			})
+		},
+	}
+	syncCmd.Flags().BoolVar(&forceSync, "force", false, "强制重新下载忽略 ETag/SHA256")
+
+	schedCmd := &cobra.Command{
+		Use:   "schedule",
+		Short: "管理规则集定时自动刷新任务",
+	}
+	var interval string
+	schedSetCmd := &cobra.Command{
+		Use:   "set",
+		Short: "设置规则集自动刷新周期",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(interval) == "" {
+				return app.UsageError("missing_interval", "必须通过 --interval 指定定时周期", nil)
+			}
+			res, err := opts.service().RouteRulesetScheduleSet(cmd.Context(), interval)
+			if err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, res, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "已设置规则集定时刷新：%s（后端=%s）\n", res.Interval, res.Backend)
+				return err
+			})
+		},
+	}
+	schedSetCmd.Flags().StringVar(&interval, "interval", "", "刷新周期（如 12h、24h、1d）")
+
+	schedDisableCmd := &cobra.Command{
+		Use:   "disable",
+		Short: "禁用规则集定时刷新任务",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RouteRulesetScheduleDisable(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, res, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "已禁用规则集定时刷新（后端=%s）\n", res.Backend)
+				return err
+			})
+		},
+	}
+	schedCmd.AddCommand(schedSetCmd, schedDisableCmd)
+
+	cmd.AddCommand(provCmd, listCmd, syncCmd, schedCmd)
+	return cmd
+}
+
+func newRouteServerRuleCommand(opts *Options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "server-rule",
+		Short: "管理服务端出站分流规则",
+	}
+
+	var (
+		id       string
+		name     string
+		outbound string
+		rulesets []string
+		domains  []string
+		ipCIDRs  []string
+		enabled  bool
+	)
+	addCmd := &cobra.Command{
+		Use:   "add",
+		Short: "添加或更新服务端出站分流规则",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RouteServerRuleAdd(cmd.Context(), state.ServerRule{
+				ID:       id,
+				Name:     name,
+				Outbound: outbound,
+				RuleSets: strSliceTrimmed(rulesets),
+				Domains:  strSliceTrimmed(domains),
+				IPCIDRs:  strSliceTrimmed(ipCIDRs),
+				Enabled:  enabled,
+			})
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, fmt.Sprintf("添加服务端规则 %s", id), res)
+		},
+	}
+	addCmd.Flags().StringVar(&id, "id", "", "规则 ID")
+	addCmd.Flags().StringVar(&name, "name", "", "规则名称")
+	addCmd.Flags().StringVar(&outbound, "outbound", "", "目标出站标签（direct / warp / block / 自定义出口）")
+	addCmd.Flags().StringSliceVar(&rulesets, "ruleset", nil, "逻辑规则集标签（逗号分隔或重复）")
+	addCmd.Flags().StringSliceVar(&domains, "domain", nil, "匹配域名列表")
+	addCmd.Flags().StringSliceVar(&ipCIDRs, "ip-cidr", nil, "匹配 IP CIDR 列表")
+	addCmd.Flags().BoolVar(&enabled, "enabled", true, "是否启用规则")
+
+	delCmd := &cobra.Command{
+		Use:   "del <id>",
+		Short: "删除服务端出站分流规则",
+		Args:  exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RouteServerRuleDel(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, fmt.Sprintf("删除服务端规则 %s", args[0]), res)
+		},
+	}
+
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "列出服务端出站分流规则",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			list, err := opts.service().RouteServerRuleList(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, list, func(w io.Writer) error {
+				if len(list) == 0 {
+					_, err := fmt.Fprintln(w, "（无服务端分流规则）")
+					return err
+				}
+				tw := newTabWriter(w)
+				_, _ = fmt.Fprintln(tw, "ID\tNAME\tOUTBOUND\tENABLED\tRULESETS\tDOMAINS\tIP_CIDRS")
+				for _, r := range list {
+					_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%v\t%s\t%s\t%s\n",
+						r.ID, r.Name, r.Outbound, r.Enabled,
+						strings.Join(r.RuleSets, ","), strings.Join(r.Domains, ","), strings.Join(r.IPCIDRs, ","))
+				}
+				return tw.Flush()
+			})
+		},
+	}
+
+	moveCmd := &cobra.Command{
+		Use:   "move <id> <index>",
+		Short: "调整服务端出站分流规则优先级位置",
+		Args:  exactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			idx, err := strconv.Atoi(args[1])
+			if err != nil {
+				return app.UsageError("invalid_index", fmt.Sprintf("索引必须是整数: %q", args[1]), err)
+			}
+			res, err := opts.service().RouteServerRuleMove(cmd.Context(), args[0], idx)
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, fmt.Sprintf("移动服务端规则 %s -> %d", args[0], idx), res)
+		},
+	}
+
+	cmd.AddCommand(addCmd, delCmd, listCmd, moveCmd)
+	return cmd
+}
+
+func newRouteCustomRuleCommand(opts *Options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "custom-rule",
+		Short: "管理高优先级用户自定义规则（支持 --scope server|client|both）",
+	}
+
+	var (
+		id       string
+		name     string
+		scope    string
+		outbound string
+		rulesets []string
+		domains  []string
+		ipCIDRs  []string
+		enabled  bool
+	)
+	addCmd := &cobra.Command{
+		Use:   "add",
+		Short: "添加或更新用户自定义规则",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RouteCustomRuleAdd(cmd.Context(), state.CustomRule{
+				ID:       id,
+				Name:     name,
+				Scope:    scope,
+				Outbound: outbound,
+				RuleSets: strSliceTrimmed(rulesets),
+				Domains:  strSliceTrimmed(domains),
+				IPCIDRs:  strSliceTrimmed(ipCIDRs),
+				Enabled:  enabled,
+			})
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, fmt.Sprintf("添加自定义规则 %s (scope=%s)", id, scope), res)
+		},
+	}
+	addCmd.Flags().StringVar(&id, "id", "", "规则 ID")
+	addCmd.Flags().StringVar(&name, "name", "", "规则名称")
+	addCmd.Flags().StringVar(&scope, "scope", "both", "作用域（server / client / both）")
+	addCmd.Flags().StringVar(&outbound, "outbound", "", "目标出站标签")
+	addCmd.Flags().StringSliceVar(&rulesets, "ruleset", nil, "逻辑规则集标签")
+	addCmd.Flags().StringSliceVar(&domains, "domain", nil, "匹配域名列表")
+	addCmd.Flags().StringSliceVar(&ipCIDRs, "ip-cidr", nil, "匹配 IP CIDR 列表")
+	addCmd.Flags().BoolVar(&enabled, "enabled", true, "是否启用规则")
+
+	delCmd := &cobra.Command{
+		Use:   "del <id>",
+		Short: "删除用户自定义规则",
+		Args:  exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RouteCustomRuleDel(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, fmt.Sprintf("删除自定义规则 %s", args[0]), res)
+		},
+	}
+
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "列出用户自定义规则",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			list, err := opts.service().RouteCustomRuleList(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, list, func(w io.Writer) error {
+				if len(list) == 0 {
+					_, err := fmt.Fprintln(w, "（无自定义规则）")
+					return err
+				}
+				tw := newTabWriter(w)
+				_, _ = fmt.Fprintln(tw, "ID\tNAME\tSCOPE\tOUTBOUND\tENABLED\tDOMAINS\tRULESETS")
+				for _, r := range list {
+					_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%v\t%s\t%s\n",
+						r.ID, r.Name, r.Scope, r.Outbound, r.Enabled,
+						strings.Join(r.Domains, ","), strings.Join(r.RuleSets, ","))
+				}
+				return tw.Flush()
+			})
+		},
+	}
+
+	moveCmd := &cobra.Command{
+		Use:   "move <id> <index>",
+		Short: "调整用户自定义规则优先级位置",
+		Args:  exactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			idx, err := strconv.Atoi(args[1])
+			if err != nil {
+				return app.UsageError("invalid_index", fmt.Sprintf("索引必须是整数: %q", args[1]), err)
+			}
+			res, err := opts.service().RouteCustomRuleMove(cmd.Context(), args[0], idx)
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, fmt.Sprintf("移动自定义规则 %s -> %d", args[0], idx), res)
+		},
+	}
+
+	cmd.AddCommand(addCmd, delCmd, listCmd, moveCmd)
+	return cmd
+}
+
+func newRouteClientOptCommand(opts *Options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "client-opt",
+		Short: "管理客户端分流独立开关",
+	}
+
+	var (
+		blockAds    bool
+		finalPolicy string
+	)
+	setCmd := &cobra.Command{
+		Use:   "set",
+		Short: "设置去广告开关与默认兜底策略",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			f := cmd.Flags()
+			var req service.RouteClientOptOptions
+			if f.Changed("block-ads") {
+				req.BlockAds = &blockAds
+			}
+			if f.Changed("final") {
+				req.FinalPolicy = &finalPolicy
+			}
+			res, err := opts.service().RouteClientOptSet(cmd.Context(), req)
+			if err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, res, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "客户端分流选项已更新（preset=%s, block_ads=%v, final=%s）\n",
+					res.Profile.Preset, res.Profile.BlockAds, res.Profile.FinalPolicy)
+				return err
+			})
+		},
+	}
+	setCmd.Flags().BoolVar(&blockAds, "block-ads", false, "是否拦截广告")
+	setCmd.Flags().StringVar(&finalPolicy, "final", "", "兜底策略（proxy / direct）")
+	cmd.AddCommand(setCmd)
+	return cmd
+}
+
+func newRouteWARPCommand(opts *Options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "warp",
+		Short: "管理 Cloudflare WARP WireGuard 出口",
+	}
+
+	cmd.AddCommand(&cobra.Command{
+		Use:   "register",
+		Short: "原生自动注册 Cloudflare WARP 设备凭据并原子生效",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RouteWARPRegister(cmd.Context(), routing.WARPRegisterOptions{})
+			if err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, res, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "WARP 注册成功（v4=%s, v6=%s, endpoint=%s）\n", res.LocalV4, res.LocalV6, res.Endpoint)
+				return err
+			})
+		},
+	})
+
+	var (
+		privKey  string
+		localV4  string
+		localV6  string
+		endpoint string
+		reserved string
+	)
+	importCmd := &cobra.Command{
+		Use:   "import",
+		Short: "导入自有/WARP+ WireGuard 凭据并原子生效",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			resv, err := parseReservedTriplet(reserved)
+			if err != nil {
+				return app.UsageError("invalid_reserved", err.Error(), err)
+			}
+			res, err := opts.service().RouteWARPImport(cmd.Context(), service.WARPImportOptions{
+				PrivateKey: privKey,
+				LocalV4:    localV4,
+				LocalV6:    localV6,
+				Endpoint:   endpoint,
+				Reserved:   resv,
+			})
+			if err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, res, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "WARP 凭据已导入（v4=%s, endpoint=%s）\n", res.LocalV4, res.Endpoint)
+				return err
+			})
+		},
+	}
+	importCmd.Flags().StringVar(&privKey, "private-key", "", "WireGuard Base64 私钥")
+	importCmd.Flags().StringVar(&localV4, "local-v4", "", "本地 IPv4 地址（CIDR）")
+	importCmd.Flags().StringVar(&localV6, "local-v6", "", "本地 IPv6 地址（CIDR）")
+	importCmd.Flags().StringVar(&endpoint, "endpoint", routing.DefaultWARPEndpoint, "WARP Endpoint 地址")
+	importCmd.Flags().StringVar(&reserved, "reserved", "", "WireGuard reserved 三元组（如 1,2,3）")
+
+	enableCmd := &cobra.Command{
+		Use:   "enable",
+		Short: "启用 WARP 出口",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RouteWARPEnable(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, "启用 WARP 出口", res)
+		},
+	}
+	disableCmd := &cobra.Command{
+		Use:   "disable",
+		Short: "禁用 WARP 出口",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RouteWARPDisable(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, "禁用 WARP 出口", res)
+		},
+	}
+
+	cmd.AddCommand(importCmd, enableCmd, disableCmd)
+	return cmd
+}
+
+func newRouteOutboundCommand(opts *Options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "outbound",
+		Short: "管理自定义外部出口（SOCKS5/HTTP 等）",
+	}
+
+	var (
+		tag      string
+		obType   string
+		server   string
+		port     int
+		username string
+		password string
+	)
+	addCmd := &cobra.Command{
+		Use:   "add",
+		Short: "添加或更新外部出口",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RouteOutboundAdd(cmd.Context(), state.ExternalOutbound{
+				Tag:        tag,
+				Type:       obType,
+				Server:     server,
+				ServerPort: port,
+				Username:   username,
+				Password:   password,
+			})
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, fmt.Sprintf("添加外部出口 %s", tag), res)
+		},
+	}
+	addCmd.Flags().StringVar(&tag, "tag", "", "出口标签")
+	addCmd.Flags().StringVar(&obType, "type", "", "出口类型（socks / http）")
+	addCmd.Flags().StringVar(&server, "server", "", "服务器地址")
+	addCmd.Flags().IntVar(&port, "port", 0, "服务器端口")
+	addCmd.Flags().StringVar(&username, "username", "", "可选用户名")
+	addCmd.Flags().StringVar(&password, "password", "", "可选密码")
+
+	delCmd := &cobra.Command{
+		Use:   "del <tag>",
+		Short: "删除指定外部出口",
+		Args:  exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RouteOutboundDel(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, fmt.Sprintf("删除外部出口 %s", args[0]), res)
+		},
+	}
+
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "列出自定义外部出口",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			list, err := opts.service().RouteOutboundList(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, list, func(w io.Writer) error {
+				if len(list) == 0 {
+					_, err := fmt.Fprintln(w, "（无自定义外部出口）")
+					return err
+				}
+				tw := newTabWriter(w)
+				_, _ = fmt.Fprintln(tw, "TAG\tTYPE\tSERVER\tPORT")
+				for _, ob := range list {
+					_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\n", ob.Tag, ob.Type, ob.Server, ob.ServerPort)
+				}
+				return tw.Flush()
+			})
+		},
+	}
+
+	cmd.AddCommand(addCmd, delCmd, listCmd)
+	return cmd
+}
+
+func newRouteIPStrategyCommand(opts *Options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "ip-strategy <prefer_ipv4|prefer_ipv6|ipv4_only|ipv6_only>",
+		Short: "设置服务端出站 IP 策略并原子生效",
+		Args:  exactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().RouteIPStrategySet(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			return writeApplyResult(cmd, opts, fmt.Sprintf("设置 IP 策略为 %s", args[0]), res)
+		},
+	}
+}
+
+func parseReservedTriplet(raw string) ([3]int, error) {
+	var out [3]int
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return out, nil
+	}
+	parts := strings.Split(s, ",")
+	if len(parts) != 3 {
+		return out, fmt.Errorf("reserved 必须是 3 个逗号分隔整数，如 1,2,3，当前为 %q", raw)
+	}
+	for i := 0; i < 3; i++ {
+		v, err := strconv.Atoi(strings.TrimSpace(parts[i]))
+		if err != nil || v < 0 || v > 255 {
+			return out, fmt.Errorf("reserved[%d] 必须是 0..255 的整数: %q", i, parts[i])
+		}
+		out[i] = v
+	}
+	return out, nil
+}
