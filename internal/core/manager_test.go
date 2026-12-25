@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
@@ -452,5 +453,48 @@ func TestGenerators(t *testing.T) {
 				t.Fatalf("decoded key length = %d, want %d", len(raw), tc.wantLen)
 			}
 		})
+	}
+}
+
+func TestGenerateECHKeypair(t *testing.T) {
+	const sampleOut = `-----BEGIN ECH CONFIGS-----
+AAAA
+-----END ECH CONFIGS-----
+-----BEGIN ECH KEYS-----
+BBBB
+-----END ECH KEYS-----
+`
+	runner := &fakeRunner{stdout: []byte(sampleOut)}
+	mgr := NewManager("/usr/local/bin/sing-box")
+	mgr.Runner = runner
+
+	keyPEM, cfgPEM, err := mgr.GenerateECHKeypair(context.Background())
+	if err != nil {
+		t.Fatalf("GenerateECHKeypair default: %v", err)
+	}
+	if got := strings.Join(runner.calls[0][1:], " "); got != "generate ech-keypair cloudflare-ech.com" {
+		t.Fatalf("unexpected args: %v", runner.calls[0])
+	}
+	if !strings.Contains(keyPEM, "BEGIN ECH KEYS") || !strings.Contains(cfgPEM, "BEGIN ECH CONFIGS") {
+		t.Fatalf("unexpected PEM blocks: key=%q cfg=%q", keyPEM, cfgPEM)
+	}
+
+	if _, _, err := mgr.GenerateECHKeypair(context.Background(), "ech.example.com"); err != nil {
+		t.Fatalf("GenerateECHKeypair custom server name: %v", err)
+	}
+	if got := strings.Join(runner.calls[1][1:], " "); got != "generate ech-keypair ech.example.com" {
+		t.Fatalf("unexpected custom args: %v", runner.calls[1])
+	}
+
+	// 缺少 PEM 块时返回校验错误。
+	mgr.Runner = &fakeRunner{stdout: []byte("invalid output")}
+	if _, _, err := mgr.GenerateECHKeypair(context.Background()); app.ExitCodeOf(err) != app.ExitValidation {
+		t.Fatalf("expected ExitValidation for invalid ECH output, got %d (%v)", app.ExitCodeOf(err), err)
+	}
+
+	// 命令执行失败时返回系统错误。
+	mgr.Runner = &fakeRunner{stderr: []byte("boom"), err: errors.New("exit status 1")}
+	if _, _, err := mgr.GenerateECHKeypair(context.Background()); app.ExitCodeOf(err) != app.ExitSystem {
+		t.Fatalf("expected ExitSystem for runner failure, got %d (%v)", app.ExitCodeOf(err), err)
 	}
 }

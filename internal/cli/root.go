@@ -180,16 +180,6 @@ func exactArgs(n int) cobra.PositionalArgs {
 	}
 }
 
-func rangeArgs(min, max int) cobra.PositionalArgs {
-	fn := cobra.RangeArgs(min, max)
-	return func(cmd *cobra.Command, args []string) error {
-		if err := fn(cmd, args); err != nil {
-			return app.UsageError("invalid_args", err.Error(), err)
-		}
-		return nil
-	}
-}
-
 func defaultIsTTY() bool {
 	return isCharDevice(os.Stdin) && isCharDevice(os.Stdout)
 }

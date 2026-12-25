@@ -124,10 +124,15 @@ func newCertProviderCommand(opts *Options) *cobra.Command {
 	}
 
 	var (
-		provType  string
-		domains   []string
-		keyType   string
-		challenge string
+		provType    string
+		domains     []string
+		keyType     string
+		challenge   string
+		email       string
+		dataDir     string
+		dnsProvider string
+		dnsAPIToken string
+		originCAKey string
 	)
 	addCmd := &cobra.Command{
 		Use:   "add <tag>",
@@ -138,11 +143,16 @@ func newCertProviderCommand(opts *Options) *cobra.Command {
 				return app.UsageError("missing_provider_type", "必须指定 --type（acme / cloudflare_origin_ca）", nil)
 			}
 			res, err := opts.service().CertProviderAdd(cmd.Context(), state.CertProvider{
-				Tag:       args[0],
-				Type:      provType,
-				Domains:   strSliceTrimmed(domains),
-				KeyType:   keyType,
-				Challenge: challenge,
+				Tag:           args[0],
+				Type:          provType,
+				Domains:       strSliceTrimmed(domains),
+				KeyType:       keyType,
+				Challenge:     challenge,
+				Email:         strings.TrimSpace(email),
+				DataDirectory: strings.TrimSpace(dataDir),
+				DNSProvider:   strings.TrimSpace(dnsProvider),
+				DNSAPIToken:   strings.TrimSpace(dnsAPIToken),
+				OriginCAKey:   strings.TrimSpace(originCAKey),
 			})
 			if err != nil {
 				return err
@@ -154,6 +164,11 @@ func newCertProviderCommand(opts *Options) *cobra.Command {
 	addCmd.Flags().StringSliceVar(&domains, "domain", nil, "域名列表（可重复或逗号分隔）")
 	addCmd.Flags().StringVar(&keyType, "key-type", "ecdsa-p256", "密钥算法（禁止 Ed25519）")
 	addCmd.Flags().StringVar(&challenge, "challenge", "http01", "ACME 验证方式（http01 / dns01）")
+	addCmd.Flags().StringVar(&email, "email", "", "ACME 账户邮箱")
+	addCmd.Flags().StringVar(&dataDir, "data-dir", "", "ACME 证书持久化目录（data_directory）")
+	addCmd.Flags().StringVar(&dnsProvider, "dns-provider", "", "ACME DNS-01 服务商（如 cloudflare）")
+	addCmd.Flags().StringVar(&dnsAPIToken, "dns-api-token", "", "ACME DNS-01 API Token")
+	addCmd.Flags().StringVar(&originCAKey, "origin-ca-key", "", "Cloudflare Origin CA API Key")
 
 	var forceDel bool
 	delCmd := &cobra.Command{
@@ -344,7 +359,7 @@ func newCertReloadCommand(opts *Options) *cobra.Command {
 		Short: "执行配置静态预检并平滑重载使用证书的服务（供外部续期回调使用）",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			res, err := opts.service().CertReload(cmd.Context())
+			res, err := opts.service().CertReloadTag(cmd.Context(), tag)
 			if err != nil {
 				return err
 			}

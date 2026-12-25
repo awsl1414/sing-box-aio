@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -420,19 +419,4 @@ func writeFileSync(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return nil
-}
-
-func cloneState(st *state.State) (*state.State, error) {
-	if st == nil {
-		return nil, nil
-	}
-	raw, err := json.Marshal(st)
-	if err != nil {
-		return nil, fmt.Errorf("marshal state snapshot: %w", err)
-	}
-	var copySt state.State
-	if err := json.Unmarshal(raw, &copySt); err != nil {
-		return nil, fmt.Errorf("unmarshal state snapshot: %w", err)
-	}
-	return &copySt, nil
 }

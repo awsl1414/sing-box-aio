@@ -180,3 +180,32 @@ func TestProtoSetExtendedAndResetAll(t *testing.T) {
 		t.Fatalf("expected VLESS Reality UUID to change after ProtoResetAll")
 	}
 }
+
+func TestResolveSubscriptionURLWildcardFallback(t *testing.T) {
+	st, _ := state.DefaultState()
+	st.Subscription.Server.Token = "tok123"
+	st.Subscription.Server.PublicURL = ""
+	st.Subscription.Server.TLSMode = "none"
+	st.Server.IPv4 = "203.0.113.5"
+	st.Server.IPv6 = "2001:db8::5"
+	st.Server.PreferOutputIP = "v4"
+
+	for _, listen := range []string{"0.0.0.0:39481", ":39481", "[::]:39481"} {
+		st.Subscription.Server.Listen = listen
+		if got := ResolveSubscriptionURL(st); got != "http://203.0.113.5:39481/sub/tok123" {
+			t.Fatalf("listen=%s got %q, want http://203.0.113.5:39481/sub/tok123", listen, got)
+		}
+	}
+
+	st.Server.PreferOutputIP = "v6"
+	st.Subscription.Server.TLSMode = "cert_ref"
+	st.Subscription.Server.Listen = "0.0.0.0:39481"
+	if got := ResolveSubscriptionURL(st); got != "https://[2001:db8::5]:39481/sub/tok123" {
+		t.Fatalf("prefer v6 got %q, want https://[2001:db8::5]:39481/sub/tok123", got)
+	}
+
+	st.Subscription.Server.PublicURL = "https://sub.example.com/"
+	if got := ResolveSubscriptionURL(st); got != "https://sub.example.com/sub/tok123" {
+		t.Fatalf("explicit public_url got %q", got)
+	}
+}

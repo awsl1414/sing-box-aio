@@ -140,7 +140,7 @@ func NewModel(opts Options) Model {
 		opts.StatePath = state.DefaultStatePath
 	}
 	if opts.Service == nil {
-		opts.Service = service.NewDefaultService(opts.StatePath)
+		opts.Service = service.NewWiredService(opts.StatePath)
 	}
 
 	sp := spinner.New(spinner.WithSpinner(spinner.MiniDot))

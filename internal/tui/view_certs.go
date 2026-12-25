@@ -100,6 +100,11 @@ func (m *Model) openCertProviderAddForm() tea.Cmd {
 	domains := ""
 	keyType := "ecdsa-p256"
 	challenge := "http01"
+	email := ""
+	dataDir := ""
+	dnsProvider := ""
+	dnsAPIToken := ""
+	originCAKey := ""
 
 	af := newActiveForm(
 		"添加原生 Certificate Provider (1.14+)",
@@ -107,11 +112,16 @@ func (m *Model) openCertProviderAddForm() tea.Cmd {
 		m.width,
 		func() tea.Cmd {
 			p := state.CertProvider{
-				Tag:       strings.TrimSpace(tag),
-				Type:      pType,
-				Domains:   splitCSV(domains),
-				KeyType:   keyType,
-				Challenge: challenge,
+				Tag:           strings.TrimSpace(tag),
+				Type:          pType,
+				Domains:       splitCSV(domains),
+				KeyType:       keyType,
+				Challenge:     challenge,
+				Email:         strings.TrimSpace(email),
+				DataDirectory: strings.TrimSpace(dataDir),
+				DNSProvider:   strings.TrimSpace(dnsProvider),
+				DNSAPIToken:   strings.TrimSpace(dnsAPIToken),
+				OriginCAKey:   strings.TrimSpace(originCAKey),
 			}
 			return m.runAction("正在添加 Provider...", "已保存 Provider "+p.Tag, true, func(ctx context.Context) error {
 				_, err := m.svc.CertProviderAdd(ctx, p)
@@ -128,12 +138,19 @@ func (m *Model) openCertProviderAddForm() tea.Cmd {
 			huh.NewSelect[string]().Title("公钥算法").Options(
 				huh.NewOption("ecdsa-p256 (推荐)", "ecdsa-p256"),
 				huh.NewOption("ecdsa-p384", "ecdsa-p384"),
-				huh.NewOption("rsa2048", "rsa2048"),
+				huh.NewOption("rsa-2048", "rsa-2048"),
 			).Value(&keyType),
 			huh.NewSelect[string]().Title("验证方式").Options(
 				huh.NewOption("http01", "http01"),
 				huh.NewOption("dns01", "dns01"),
 			).Value(&challenge),
+		),
+		huh.NewGroup(
+			huh.NewInput().Title("ACME Email (可选)").Value(&email),
+			huh.NewInput().Title("ACME 数据目录 data_directory (可选)").Value(&dataDir),
+			huh.NewInput().Title("DNS-01 Provider (如 cloudflare，可选)").Value(&dnsProvider),
+			huh.NewInput().Title("DNS-01 API Token (可选)").EchoMode(huh.EchoModePassword).Value(&dnsAPIToken),
+			huh.NewInput().Title("Origin CA Key (cloudflare_origin_ca 可选)").EchoMode(huh.EchoModePassword).Value(&originCAKey),
 		),
 	)
 	return m.openForm(af)

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"net"
 	"strings"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
@@ -15,12 +16,76 @@ import (
 // DefaultSubscriptionRenderer 使用 internal/render 渲染全套客户端订阅产物。
 type DefaultSubscriptionRenderer struct{}
 
+// ResolveSubscriptionBaseURL 返回订阅服务对外可达基础 URL（不含尾斜杠）。
+// 未显式配置 public_url 且 listen 为通配地址（0.0.0.0 / :: / [::] / 空 host）时，回退至宿主机公网 IP。
+func ResolveSubscriptionBaseURL(st *state.State) string {
+	if st == nil {
+		return ""
+	}
+	srv := st.Subscription.Server
+	if pub := strings.TrimRight(strings.TrimSpace(srv.PublicURL), "/"); pub != "" {
+		return pub
+	}
+	listen := strings.TrimSpace(srv.Listen)
+	if listen == "" {
+		return ""
+	}
+	scheme := "http"
+	if srv.TLSMode == "self_signed" || srv.TLSMode == "cert_ref" {
+		scheme = "https"
+	}
+	if host, port, err := net.SplitHostPort(listen); err == nil {
+		trimmedHost := strings.Trim(strings.TrimSpace(host), "[]")
+		if trimmedHost == "" || trimmedHost == "0.0.0.0" || trimmedHost == "::" {
+			if ip := preferredPublicIP(st); ip != "" {
+				host = ip
+			}
+		}
+		listen = net.JoinHostPort(host, port)
+	}
+	return scheme + "://" + listen
+}
+
+// ResolveSubscriptionURL 返回包含 token 的完整订阅地址；token 或基础地址为空时返回空字符串。
+func ResolveSubscriptionURL(st *state.State) string {
+	if st == nil {
+		return ""
+	}
+	token := strings.TrimSpace(st.Subscription.Server.Token)
+	if token == "" {
+		return ""
+	}
+	base := ResolveSubscriptionBaseURL(st)
+	if base == "" {
+		return ""
+	}
+	return base + "/sub/" + token
+}
+
+func preferredPublicIP(st *state.State) string {
+	if st == nil {
+		return ""
+	}
+	v4 := strings.TrimSpace(st.Server.IPv4)
+	v6 := strings.Trim(strings.TrimSpace(st.Server.IPv6), "[]")
+	if st.Server.PreferOutputIP == "v6" {
+		if v6 != "" {
+			return v6
+		}
+		return v4
+	}
+	if v4 != "" {
+		return v4
+	}
+	return v6
+}
+
 // RenderBundle 生成 sing-box JSON、Mihomo YAML、分享链接、Base64 订阅、摘要与 GitLab 文件列表。
 func (DefaultSubscriptionRenderer) RenderBundle(_ context.Context, st *state.State) (*SubscriptionBundle, error) {
 	if st == nil {
 		return nil, app.ValidationError("state_nil", "状态对象不能为空", nil)
 	}
-	publicBase := strings.TrimRight(strings.TrimSpace(st.Subscription.Server.PublicURL), "/")
+	publicBase := ResolveSubscriptionBaseURL(st)
 	opts := render.ClientRenderOptions{
 		PublicBaseURL: publicBase,
 	}
@@ -44,17 +109,7 @@ func (DefaultSubscriptionRenderer) RenderBundle(_ context.Context, st *state.Sta
 		return nil, fmt.Errorf("render mihomo client config: %w", err)
 	}
 
-	subURL := ""
-	token := strings.TrimSpace(st.Subscription.Server.Token)
-	if token != "" {
-		base := publicBase
-		if base == "" && strings.TrimSpace(st.Subscription.Server.Listen) != "" {
-			base = "http://" + strings.TrimSpace(st.Subscription.Server.Listen)
-		}
-		if base != "" {
-			subURL = base + "/sub/" + token
-		}
-	}
+	subURL := ResolveSubscriptionURL(st)
 
 	files := []notify.GitLabFile{
 		{Path: "sing-box.json", Content: string(sbJSON)},
@@ -315,6 +370,9 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 		}
 		if opts.CDNAddress != nil {
 			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
+		}
+		if err := s.ensureECHKeypair(ctx, st); err != nil {
+			return nil, err
 		}
 	default:
 		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)

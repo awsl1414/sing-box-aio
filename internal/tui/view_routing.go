@@ -353,7 +353,7 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 	pass := ""
 	af := newActiveForm(
 		"添加外部自定义出口",
-		"接入自有 SOCKS5 / HTTP / WireGuard 落地节点",
+		"接入自有 SOCKS5 / HTTP 落地节点",
 		m.width,
 		func() tea.Cmd {
 			port, _ := strconv.Atoi(strings.TrimSpace(portStr))
@@ -375,7 +375,6 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 			huh.NewSelect[string]().Title("出口类型").Options(
 				huh.NewOption("socks", "socks"),
 				huh.NewOption("http", "http"),
-				huh.NewOption("wireguard", "wireguard"),
 			).Value(&obType),
 			huh.NewInput().Title("服务器地址").Value(&server).Validate(validateNonEmpty("服务器")),
 			huh.NewInput().Title("端口").Value(&portStr).Validate(validateRequiredPort),
@@ -724,7 +723,7 @@ func (m Model) renderRouteCustomRules(w int) string {
 
 func (m Model) renderRouteOutbounds(w int) string {
 	if len(m.outbounds) == 0 {
-		return m.theme.renderCard("自定义外部出口", m.theme.muted.Render("暂无外部出口 — 按 n 添加 SOCKS5/HTTP/WireGuard 出口。"), w, true)
+		return m.theme.renderCard("自定义外部出口", m.theme.muted.Render("暂无外部出口 — 按 n 添加 SOCKS5/HTTP 出口。"), w, true)
 	}
 	lines := []string{m.theme.tableHead.Render(fmt.Sprintf("  %-16s %-10s %-24s %s", "Tag", "类型", "地址", "端口"))}
 	for i, ob := range m.outbounds {

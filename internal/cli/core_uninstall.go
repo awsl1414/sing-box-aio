@@ -144,11 +144,19 @@ func newCoreCheckCommand(opts *Options) *cobra.Command {
 		Short: "执行 sing-box 静态配置校验",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := opts.service().CoreCheck(cmd.Context(), configPath); err != nil {
+			resolvedPath := strings.TrimSpace(configPath)
+			if resolvedPath == "" {
+				if st, err := opts.store().Load(); err == nil && strings.TrimSpace(st.Core.ConfigPath) != "" {
+					resolvedPath = strings.TrimSpace(st.Core.ConfigPath)
+				} else {
+					resolvedPath = service.DefaultConfigPath
+				}
+			}
+			if err := opts.service().CoreCheck(cmd.Context(), resolvedPath); err != nil {
 				return err
 			}
-			return writeOutput(cmd, opts, map[string]any{"valid": true, "config_path": configPath}, func(w io.Writer) error {
-				_, err := fmt.Fprintln(w, "配置校验通过")
+			return writeOutput(cmd, opts, map[string]any{"valid": true, "config_path": resolvedPath}, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "配置校验通过 (%s)\n", resolvedPath)
 				return err
 			})
 		},

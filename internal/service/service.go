@@ -24,8 +24,9 @@ import (
 )
 
 const (
-	defaultSelfBinaryPath = "/usr/local/bin/sing-box-aio"
-	defaultAPILocalListen = "127.0.0.1:9090"
+	defaultSelfBinaryPath  = "/usr/local/bin/sing-box-aio"
+	defaultAPILocalListen  = "127.0.0.1:9090"
+	fallbackVLESSStartPort = 14443
 )
 
 // StateStore 抽象 state.json 的原子读写存储。
@@ -40,6 +41,11 @@ type CoreManager interface {
 	Version(ctx context.Context) (core.SemVer, error)
 	Check(ctx context.Context, configPath string) error
 	Install(ctx context.Context, opts core.InstallOptions) (*core.InstallResult, error)
+}
+
+// ECHKeyGenerator 抽象 ECH 密钥对生成能力（*core.Manager 默认实现）。
+type ECHKeyGenerator interface {
+	GenerateECHKeypair(ctx context.Context, serverName ...string) (keyPEM, configPEM string, err error)
 }
 
 // ControlAPI 抽象 sing-box 原生 Control API 客户端能力。
@@ -295,10 +301,13 @@ type InitOptions struct {
 	ConfigPath       string
 	BinaryPath       string
 	SelfSignSNI      string
+	VLESSPort        int
 	SubPort          int
 	DisableSubServer bool
 	EnableKTLS       *bool
 	SkipCoreInstall  bool
+	// PortAvailable 为可注入的端口可用性探测钩子；为空时默认尝试 net.Listen 并立即关闭。
+	PortAvailable func(network string, port int) bool
 }
 
 // InitResult 汇总一键初始化执行结果。
@@ -388,6 +397,27 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 		res.StatePath = s.deps.Store.Path()
 	}
 
+	if opts.VLESSPort < 0 || opts.VLESSPort > 65535 {
+		return nil, app.ValidationError("invalid_port", fmt.Sprintf("VLESS-Reality 端口无效: %d", opts.VLESSPort), nil)
+	}
+	if opts.VLESSPort > 0 {
+		st.Protocols.VLESSReality.Port = opts.VLESSPort
+	} else {
+		portAvail := opts.PortAvailable
+		if portAvail == nil {
+			portAvail = defaultPortAvailable
+		}
+		defaultPort := st.Protocols.VLESSReality.Port
+		if !portAvail("tcp", defaultPort) {
+			fallbackPort := findAvailableTCPPort(fallbackVLESSStartPort, portAvail, usedTCPPorts(st))
+			if fallbackPort == 0 {
+				return nil, app.SystemError("no_available_port", fmt.Sprintf("端口 %d 已被占用且未在 %d..65535 找到可用 TCP 端口", defaultPort, fallbackVLESSStartPort), nil)
+			}
+			st.Protocols.VLESSReality.Port = fallbackPort
+			res.Warnings = append(res.Warnings, fmt.Sprintf("端口 %d 已被宿主机其他服务占用，vless_reality 自动改用端口 %d", defaultPort, fallbackPort))
+		}
+	}
+
 	s.syncCoreBinaryPath(st)
 	if s.deps.Core != nil {
 		ver, verErr := s.deps.Core.Version(ctx)
@@ -426,6 +456,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 		return nil, fmt.Errorf("生成 ECDSA P-256 自签证书失败: %w", err)
 	}
 	st.Certificates.SelfSigned.SHA256 = ssRes.SHA256
+	st.Certificates.SelfSigned.PubKeySHA256 = ssRes.PubKeySHA256
 	res.SelfSignedSHA256 = ssRes.SHA256
 
 	applyRes, err := s.ApplyWithOptions(ctx, st, ApplyOptions{SkipReload: true, SkipSubRefresh: true})
@@ -919,10 +950,36 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		if opts.CDNAddress != nil {
 			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
 		}
+		if err := s.ensureECHKeypair(ctx, st); err != nil {
+			return nil, err
+		}
 	default:
 		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
 	}
 	return s.Apply(ctx, st)
+}
+
+func (s *Service) ensureECHKeypair(ctx context.Context, st *state.State) error {
+	if st == nil {
+		return nil
+	}
+	cfg := &st.Protocols.VLESSHTTPUpgradeECH
+	if !cfg.ECHEnabled || strings.TrimSpace(cfg.ECHKey) != "" {
+		return nil
+	}
+	gen, ok := s.deps.Core.(ECHKeyGenerator)
+	if !ok {
+		return nil
+	}
+	s.syncCoreBinaryPath(st)
+	serverName := firstNonEmpty(cfg.CDNHost, cfg.CDNAddress, st.Certificates.SelfSigned.SNI, core.DefaultECHServerName)
+	keyPEM, configPEM, err := gen.GenerateECHKeypair(ctx, serverName)
+	if err != nil {
+		return fmt.Errorf("自动生成 ECH 密钥对失败: %w", err)
+	}
+	cfg.ECHKey = keyPEM
+	cfg.ECHConfig = configPEM
+	return nil
 }
 
 // ProtoResetUUID 重置指定协议的 UUID/密钥/密码凭据并原子生效。
@@ -1129,26 +1186,115 @@ func (s *Service) CertSelfSign(ctx context.Context, opts CertSelfSignOptions) (*
 		keyPath = filepath.Join(s.certDir(), "self.key")
 	}
 
+	certDir := filepath.Dir(certPath)
+	keyDir := filepath.Dir(keyPath)
+	if err := os.MkdirAll(certDir, 0o755); err != nil {
+		return nil, app.SystemError("cert_mkdir_failed", fmt.Sprintf("创建证书目录 %s 失败: %v", certDir, err), err)
+	}
+	if err := os.MkdirAll(keyDir, 0o755); err != nil {
+		return nil, app.SystemError("cert_mkdir_failed", fmt.Sprintf("创建私钥目录 %s 失败: %v", keyDir, err), err)
+	}
+
+	oldCert, err := snapshotFile(certPath, 0o644)
+	if err != nil {
+		return nil, app.SystemError("cert_backup_failed", fmt.Sprintf("备份旧自签证书失败: %v", err), err)
+	}
+	oldKey, err := snapshotFile(keyPath, 0o600)
+	if err != nil {
+		return nil, app.SystemError("cert_backup_failed", fmt.Sprintf("备份旧自签私钥失败: %v", err), err)
+	}
+
+	tmpCertPath := certPath + ".new.tmp"
+	tmpKeyPath := keyPath + ".new.tmp"
+	cleanupTmp := func() {
+		_ = os.Remove(tmpCertPath)
+		_ = os.Remove(tmpKeyPath)
+	}
+
 	ssRes, err := s.deps.SelfSign(cert.SelfSignOptions{
 		SNI:       sni,
 		ValidDays: opts.ValidDays,
-		CertPath:  certPath,
-		KeyPath:   keyPath,
+		CertPath:  tmpCertPath,
+		KeyPath:   tmpKeyPath,
 		Now:       s.now,
 	})
 	if err != nil {
+		cleanupTmp()
 		return nil, err
 	}
-	st.Certificates.SelfSigned.CertPath = ssRes.CertPath
-	st.Certificates.SelfSigned.KeyPath = ssRes.KeyPath
+
+	if err := os.Rename(tmpCertPath, certPath); err != nil {
+		cleanupTmp()
+		return nil, app.SystemError("cert_replace_failed", fmt.Sprintf("原子替换自签证书 %s 失败: %v", certPath, err), err)
+	}
+	if err := os.Rename(tmpKeyPath, keyPath); err != nil {
+		cleanupTmp()
+		_ = restoreFileSnapshot(certPath, oldCert)
+		return nil, app.SystemError("cert_replace_failed", fmt.Sprintf("原子替换自签私钥 %s 失败: %v", keyPath, err), err)
+	}
+
+	ssRes.CertPath = certPath
+	ssRes.KeyPath = keyPath
+	st.Certificates.SelfSigned.CertPath = certPath
+	st.Certificates.SelfSigned.KeyPath = keyPath
 	st.Certificates.SelfSigned.SHA256 = ssRes.SHA256
+	st.Certificates.SelfSigned.PubKeySHA256 = ssRes.PubKeySHA256
 	st.Certificates.SelfSigned.SNI = ssRes.SNI
 
 	applyRes, err := s.Apply(ctx, st)
 	if err != nil {
+		var rbErrs []string
+		if rbErr := restoreFileSnapshot(certPath, oldCert); rbErr != nil {
+			rbErrs = append(rbErrs, fmt.Sprintf("恢复证书 %s 失败: %v", certPath, rbErr))
+		}
+		if rbErr := restoreFileSnapshot(keyPath, oldKey); rbErr != nil {
+			rbErrs = append(rbErrs, fmt.Sprintf("恢复私钥 %s 失败: %v", keyPath, rbErr))
+		}
+		if len(rbErrs) > 0 {
+			return nil, fmt.Errorf("应用新自签证书失败且证书文件回滚异常 (%s): %w", strings.Join(rbErrs, "; "), err)
+		}
 		return nil, err
 	}
 	return &CertSelfSignResult{Cert: ssRes, Apply: applyRes}, nil
+}
+
+type fileSnapshot struct {
+	existed bool
+	data    []byte
+	perm    os.FileMode
+}
+
+func snapshotFile(path string, defaultPerm os.FileMode) (fileSnapshot, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fileSnapshot{perm: defaultPerm}, nil
+		}
+		return fileSnapshot{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fileSnapshot{}, err
+	}
+	return fileSnapshot{existed: true, data: data, perm: info.Mode().Perm()}, nil
+}
+
+func restoreFileSnapshot(path string, snap fileSnapshot) error {
+	if !snap.existed {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	tmpPath := path + ".restore.tmp"
+	if err := writeFileSync(tmpPath, snap.data, snap.perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // CertProviderAdd 添加或更新 sing-box 1.14+ 原生 certificate_provider 并原子生效。
@@ -1276,15 +1422,14 @@ func (s *Service) CertSync(ctx context.Context, tag string, opts cert.SyncOption
 		return report, err
 	}
 
-	needReload := false
+	var reloadTags []string
 	for _, r := range report.Results {
 		if r != nil && r.Changed && r.NeedsReload {
-			needReload = true
-			break
+			reloadTags = append(reloadTags, r.Tag)
 		}
 	}
-	if needReload {
-		reloadRes, reloadErr := s.reloadServicesWithCheck(ctx, st)
+	if len(reloadTags) > 0 {
+		reloadRes, reloadErr := s.reloadServicesWithCheck(ctx, st, reloadTags...)
 		if reloadErr != nil {
 			return report, reloadErr
 		}
@@ -1363,7 +1508,23 @@ func (s *Service) CertReload(ctx context.Context) (*CertReloadResult, error) {
 	return s.reloadServicesWithCheck(ctx, st)
 }
 
-func (s *Service) reloadServicesWithCheck(ctx context.Context, st *state.State) (*CertReloadResult, error) {
+// CertReloadTag 校验指定证书标签存在性后，执行配置预检并重载其关联服务；tag 为空时等价于 CertReload。
+func (s *Service) CertReloadTag(ctx context.Context, tag string) (*CertReloadResult, error) {
+	trimmed := strings.TrimSpace(tag)
+	if trimmed == "" {
+		return s.CertReload(ctx)
+	}
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if !certTagExists(st, trimmed) {
+		return nil, app.NotFoundError("cert_not_found", fmt.Sprintf("未找到证书 %q", trimmed), nil)
+	}
+	return s.reloadServicesWithCheck(ctx, st, trimmed)
+}
+
+func (s *Service) reloadServicesWithCheck(ctx context.Context, st *state.State, filterTags ...string) (*CertReloadResult, error) {
 	res := &CertReloadResult{}
 	rendered, err := s.renderServerConfig(st)
 	if err != nil {
@@ -1387,14 +1548,23 @@ func (s *Service) reloadServicesWithCheck(ctx context.Context, st *state.State) 
 	}
 
 	if s.deps.ServiceManager != nil {
-		if err := s.deps.ServiceManager.Reload(ctx, sys.SingBoxServiceName); err != nil {
-			if restartErr := s.deps.ServiceManager.Restart(ctx, sys.SingBoxServiceName); restartErr != nil {
-				return res, app.SystemError("cert_reload_service_failed", fmt.Sprintf("重载 sing-box 失败: %v (restart: %v)", err, restartErr), err)
+		reloadSingBox := len(filterTags) == 0 || slices.ContainsFunc(filterTags, func(t string) bool {
+			return hasActiveProtocolCertBinding(st, t)
+		})
+		if reloadSingBox {
+			if err := s.deps.ServiceManager.Reload(ctx, sys.SingBoxServiceName); err != nil {
+				if restartErr := s.deps.ServiceManager.Restart(ctx, sys.SingBoxServiceName); restartErr != nil {
+					return res, app.SystemError("cert_reload_service_failed", fmt.Sprintf("重载 sing-box 失败: %v (restart: %v)", err, restartErr), err)
+				}
 			}
+			res.ReloadedTargets = append(res.ReloadedTargets, sys.SingBoxServiceName)
 		}
-		res.ReloadedTargets = append(res.ReloadedTargets, sys.SingBoxServiceName)
 
-		if st.Subscription.Server.Enabled && st.Subscription.Server.TLSMode == "self_signed" {
+		reloadSubServer := (len(filterTags) == 0 && st.Subscription.Server.Enabled && (st.Subscription.Server.TLSMode == "self_signed" || st.Subscription.Server.TLSMode == "cert_ref")) ||
+			slices.ContainsFunc(filterTags, func(t string) bool {
+				return hasActiveSubServerCertBinding(st, t)
+			})
+		if reloadSubServer {
 			if err := s.deps.ServiceManager.Restart(ctx, sys.SubServerServiceName); err == nil {
 				res.ReloadedTargets = append(res.ReloadedTargets, sys.SubServerServiceName)
 			}
@@ -1534,6 +1704,15 @@ func (s *Service) TunnelCloudflaredSet(ctx context.Context, opts CloudflaredSetO
 	}
 	if opts.Enabled != nil {
 		cf.Enabled = *opts.Enabled
+	}
+	proto := strings.ToLower(strings.TrimSpace(cf.Protocol))
+	switch proto {
+	case "", "auto", "quic", "http2", "h2mux":
+	default:
+		return nil, app.ValidationError("cloudflared_invalid_protocol", fmt.Sprintf("tunnel.cloudflared.protocol %q 无效（可选: auto / quic / http2 / h2mux）", cf.Protocol), nil)
+	}
+	if cf.PostQuantum && (proto == "http2" || proto == "h2mux") {
+		return nil, app.ValidationError("cloudflared_invalid_post_quantum", fmt.Sprintf("tunnel.cloudflared.post_quantum 与 protocol %q 互斥，仅支持 auto 或 quic", cf.Protocol), nil)
 	}
 	return s.Apply(ctx, st)
 }
@@ -1744,10 +1923,7 @@ func (s *Service) RouteRulesetList(_ context.Context) (*RulesetListResult, error
 	if cacheDir == "" {
 		cacheDir = routing.DefaultCacheDir
 	}
-	baseURL := strings.TrimSpace(st.Subscription.Server.PublicURL)
-	if baseURL == "" && strings.TrimSpace(st.Subscription.Server.Listen) != "" {
-		baseURL = "http://" + st.Subscription.Server.Listen
-	}
+	baseURL := ResolveSubscriptionBaseURL(st)
 	token := st.Subscription.Server.Token
 
 	tags := routing.RequiredLogicalSets(st)
@@ -2203,9 +2379,13 @@ func (s *Service) CoreCheck(ctx context.Context, configPath string) error {
 	if s.deps.Core == nil {
 		return app.SystemError("core_manager_missing", "未配置内核管理器", nil)
 	}
+	st, stErr := s.loadState()
+	if stErr == nil {
+		s.syncCoreBinaryPath(st)
+	}
 	target := strings.TrimSpace(configPath)
 	if target == "" {
-		if st, err := s.loadState(); err == nil {
+		if stErr == nil {
 			target = configPathOf(st)
 		} else {
 			target = DefaultConfigPath
@@ -2388,6 +2568,19 @@ func (s *Service) SubServerSetTLS(ctx context.Context, mode, publicURL string) (
 }
 
 func (s *Service) applySubServerChange(ctx context.Context, st *state.State, svcAction string) (*SubServerActionResult, error) {
+	var (
+		oldState    *state.State
+		hadOldState bool
+	)
+	if s.deps.Store != nil {
+		if loaded, err := s.deps.Store.Load(); err == nil {
+			oldState = loaded
+			hadOldState = true
+		} else if !errors.Is(err, state.ErrNotFound) {
+			return nil, app.SystemError("sub_server_backup_state_failed", fmt.Sprintf("备份旧 state.json 失败: %v", err), err)
+		}
+	}
+
 	if err := s.saveState(st); err != nil {
 		return nil, err
 	}
@@ -2404,6 +2597,24 @@ func (s *Service) applySubServerChange(ctx context.Context, st *state.State, svc
 		}
 	}
 
+	rollbackSubState := func(code, msg string, cause error) (*SubServerActionResult, error) {
+		var rbErrs []string
+		if hadOldState && s.deps.Store != nil {
+			if err := s.deps.Store.Save(oldState); err != nil {
+				rbErrs = append(rbErrs, fmt.Sprintf("还原旧 state.json 失败: %v", err))
+			}
+		}
+		if res.FirewallSynced && hadOldState && s.deps.Firewall != nil {
+			if err := s.deps.Firewall.Apply(ctx, sys.BuildFirewallPlan(oldState)); err != nil {
+				rbErrs = append(rbErrs, fmt.Sprintf("恢复旧防火墙规则失败: %v", err))
+			}
+		}
+		if len(rbErrs) > 0 {
+			return res, app.SystemError(code, fmt.Sprintf("%s（回滚异常: %s）", msg, strings.Join(rbErrs, "; ")), cause)
+		}
+		return res, app.SystemError(code, fmt.Sprintf("%s（已回滚 state.json）", msg), cause)
+	}
+
 	if s.deps.ServiceManager != nil && svcAction != "" {
 		switch svcAction {
 		case "start":
@@ -2416,7 +2627,7 @@ func (s *Service) applySubServerChange(ctx context.Context, st *state.State, svc
 				res.Warnings = append(res.Warnings, fmt.Sprintf("安装订阅服务单元失败: %v", err))
 			}
 			if err := s.deps.ServiceManager.Start(ctx, sys.SubServerServiceName); err != nil {
-				return res, app.SystemError("sub_server_start_failed", fmt.Sprintf("启动订阅服务失败: %v", err), err)
+				return rollbackSubState("sub_server_start_failed", fmt.Sprintf("启动订阅服务失败: %v", err), err)
 			}
 			res.ServiceAction = "started"
 		case "stop":
@@ -2428,7 +2639,7 @@ func (s *Service) applySubServerChange(ctx context.Context, st *state.State, svc
 		case "restart_if_active":
 			if status, sErr := s.deps.ServiceManager.Status(ctx, sys.SubServerServiceName); sErr == nil && status.Active {
 				if err := s.deps.ServiceManager.Restart(ctx, sys.SubServerServiceName); err != nil {
-					return res, app.SystemError("sub_server_restart_failed", fmt.Sprintf("重启订阅服务失败: %v", err), err)
+					return rollbackSubState("sub_server_restart_failed", fmt.Sprintf("重启订阅服务失败: %v", err), err)
 				}
 				res.ServiceAction = "restarted"
 			}
@@ -2651,17 +2862,122 @@ func enabledProtocolNames(st *state.State) []string {
 	return out
 }
 
-func hasActiveCertBinding(st *state.State, tag string) bool {
+func certTagExists(st *state.State, tag string) bool {
 	if st == nil || strings.TrimSpace(tag) == "" {
 		return false
 	}
+	if tag == cert.SelfSignedRef {
+		return true
+	}
+	for _, p := range st.Certificates.Providers {
+		if p.Tag == tag {
+			return true
+		}
+	}
+	for _, m := range st.Certificates.Managed {
+		if m.Tag == tag {
+			return true
+		}
+	}
+	return false
+}
+
+func hasActiveCertBinding(st *state.State, tag string) bool {
+	return hasActiveProtocolCertBinding(st, tag) || hasActiveSubServerCertBinding(st, tag)
+}
+
+func hasActiveProtocolCertBinding(st *state.State, tag string) bool {
+	if st == nil || strings.TrimSpace(tag) == "" {
+		return false
+	}
+	matches := func(ref string) bool {
+		if strings.TrimSpace(ref) == "" {
+			ref = cert.SelfSignedRef
+		}
+		return ref == tag
+	}
 	p := st.Protocols
-	return (p.Hysteria2.Enabled && p.Hysteria2.CertRef == tag) ||
-		(p.AnyTLS.Enabled && p.AnyTLS.CertRef == tag) ||
-		(p.TUICv5.Enabled && p.TUICv5.CertRef == tag) ||
-		(p.VMessWS.Enabled && p.VMessWS.TLS && p.VMessWS.CertRef == tag) ||
-		(p.Naive.Enabled && p.Naive.CertRef == tag) ||
-		(p.VLESSHTTPUpgradeECH.Enabled && p.VLESSHTTPUpgradeECH.CertRef == tag)
+	return (p.Hysteria2.Enabled && matches(p.Hysteria2.CertRef)) ||
+		(p.AnyTLS.Enabled && matches(p.AnyTLS.CertRef)) ||
+		(p.TUICv5.Enabled && matches(p.TUICv5.CertRef)) ||
+		(p.VMessWS.Enabled && p.VMessWS.TLS && matches(p.VMessWS.CertRef)) ||
+		(p.Naive.Enabled && matches(p.Naive.CertRef)) ||
+		(p.VLESSHTTPUpgradeECH.Enabled && matches(p.VLESSHTTPUpgradeECH.CertRef))
+}
+
+func hasActiveSubServerCertBinding(st *state.State, tag string) bool {
+	if st == nil || strings.TrimSpace(tag) == "" || !st.Subscription.Server.Enabled {
+		return false
+	}
+	srv := st.Subscription.Server
+	if tag == cert.SelfSignedRef {
+		return srv.TLSMode == "self_signed"
+	}
+	return srv.TLSMode == "cert_ref" && srv.CertRef == tag
+}
+
+func defaultPortAvailable(network string, port int) bool {
+	if port < 1 || port > 65535 {
+		return false
+	}
+	ln, err := net.Listen(network, fmt.Sprintf(":%d", port))
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+func usedTCPPorts(st *state.State) map[int]struct{} {
+	used := map[int]struct{}{}
+	if st == nil {
+		return used
+	}
+	p := st.Protocols
+	if p.AnyTLS.Enabled && p.AnyTLS.Port > 0 {
+		used[p.AnyTLS.Port] = struct{}{}
+	}
+	if p.VMessWS.Enabled && p.VMessWS.Port > 0 {
+		used[p.VMessWS.Port] = struct{}{}
+	}
+	if p.Naive.Enabled && p.Naive.Port > 0 {
+		used[p.Naive.Port] = struct{}{}
+	}
+	if p.ShadowTLSSS2022.Enabled && p.ShadowTLSSS2022.Port > 0 {
+		used[p.ShadowTLSSS2022.Port] = struct{}{}
+	}
+	if p.VLESSHTTPUpgradeECH.Enabled && p.VLESSHTTPUpgradeECH.Port > 0 {
+		used[p.VLESSHTTPUpgradeECH.Port] = struct{}{}
+	}
+	if st.Subscription.Server.Enabled {
+		if _, portStr, err := net.SplitHostPort(strings.TrimSpace(st.Subscription.Server.Listen)); err == nil {
+			if port, err := strconv.Atoi(portStr); err == nil && port > 0 {
+				used[port] = struct{}{}
+			}
+		}
+	}
+	return used
+}
+
+func findAvailableTCPPort(start int, portAvail func(network string, port int) bool, reserved map[int]struct{}) int {
+	for port := start; port <= 65535; port++ {
+		if _, skip := reserved[port]; skip {
+			continue
+		}
+		if portAvail("tcp", port) {
+			return port
+		}
+	}
+	return 0
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 func serverUsesRuleSets(st *state.State) bool {
