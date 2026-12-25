@@ -25,7 +25,8 @@ globs: ["internal/protocol/**", "internal/render/**", "internal/cert/**", "inter
   - **ECH**：生成密钥对调用 `sing-box generate ech-keypair <plain_server_name>`。
 - **DNS 与路由**：
   - 使用新版 DNS Server 对象格式、`route.default_domain_resolver`、`evaluate` + `match_response`、`optimistic: true` 与 `cache_file.store_dns`。
-  - 规则集使用 `.srs`（配合 `initial_path` 防启动阻塞与多 tag `{tag}`），通过顶层 `http_clients` + `route.default_http_client` 下载。
+  - 规则集使用 `.srs`（配合 `initial_path` 防启动阻塞与多 tag `{tag}`），通过顶层 `http_clients` + `route.default_http_client` 下载；直连 `http_clients` 严禁配置指向空 `direct` 出站的 `detour`（`sing-box 1.14.11 run` 会致命报错 `detour to an empty direct outbound makes no sense`），国内非自托管镜像默认走代理 HTTP client。
+  - Mihomo 客户端 DNS 采用零 MMDB 架构（`respect-rules: true` + `direct-nameserver` / `proxy-server-nameserver` 双国内 DoH + `nameserver` 显式 `#🚀 节点选择` + 仅对 `cnip` 省略 `no-resolve`），严禁生成 `fallback-filter.geoip: true`（避免国内直连下载 `geoip.metadb` 卡死）。
   - 协议嗅探与 IP 策略通过 `route.rules` 的 `action: sniff` / `action: resolve`（`strategy`）配置，`fallback_delay` 使用时间字符串（如 `"300ms"`）。
 - **隧道与 WireGuard**：
   - Cloudflare 固定隧道使用原生 `cloudflared` inbound，不依赖外部 `cloudflared` 二进制。
