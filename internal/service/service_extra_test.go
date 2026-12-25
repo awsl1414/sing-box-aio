@@ -261,18 +261,106 @@ func (f *fakeECHCore) GenerateECHKeypair(_ context.Context, serverName ...string
 }
 
 func TestBatch5BServiceRegressions(t *testing.T) {
-	t.Run("Init persists PubKeySHA256 and falls back when port 443 is busy", func(t *testing.T) {
+	t.Run("Init rejects occupied or colliding ports without side effects and honors explicit AutoResolvePorts", func(t *testing.T) {
+		// 1. 默认 AutoResolvePorts=false 且 443 被占用：返回 port_in_use + *InitPortConflictError，且不写 state.json。
 		env := newTestEnv(t, false)
-		res, err := env.svc.Init(context.Background(), InitOptions{
+		portAvail := func(network string, port int) bool {
+			return !(network == "tcp" && (port == 443 || port == 14443))
+		}
+		checked, err := env.svc.CheckInitPorts(context.Background(), InitOptions{
+			PortAvailable: portAvail,
+		})
+		if err != nil {
+			t.Fatalf("CheckInitPorts failed: %v", err)
+		}
+		if len(checked) != 1 || checked[0].Target != "vless_reality" || checked[0].Port != 443 || checked[0].SuggestedPort != 14444 || checked[0].Reason != InitPortConflictHostInUse {
+			t.Fatalf("unexpected CheckInitPorts result: %+v", checked)
+		}
+
+		_, err = env.svc.Init(context.Background(), InitOptions{
 			ConfigPath:      env.configPath,
 			SelfSignSNI:     "init.example.com",
 			SkipCoreInstall: true,
-			PortAvailable: func(_ string, port int) bool {
-				return port != 443 && port != 14443
+			PortAvailable:   portAvail,
+		})
+		if err == nil {
+			t.Fatal("expected Init to fail with port_in_use when 443 is busy and AutoResolvePorts is false")
+		}
+		if gotCode := app.AsAppError(err).Code; gotCode != "port_in_use" {
+			t.Fatalf("expected error code port_in_use, got %q (%v)", gotCode, err)
+		}
+		if gotExit := app.ExitCodeOf(err); gotExit != app.ExitValidation {
+			t.Fatalf("expected ExitValidation (%d), got %d", app.ExitValidation, gotExit)
+		}
+		var conflictErr *InitPortConflictError
+		if !errors.As(err, &conflictErr) || len(conflictErr.Conflicts) != 1 || conflictErr.Conflicts[0].SuggestedPort != 14444 {
+			t.Fatalf("expected *InitPortConflictError with SuggestedPort=14444, got %v (%+v)", err, conflictErr)
+		}
+		if _, statErr := os.Stat(env.store.Path()); !os.IsNotExist(statErr) {
+			t.Fatalf("expected state.json NOT to be created on conflict, statErr=%v", statErr)
+		}
+
+		// 2. 任意拟启用端口（hysteria2 / anytls / sub-server）被占用也必须拦截。
+		envMulti := newTestEnv(t, false)
+		_, err = envMulti.svc.Init(context.Background(), InitOptions{
+			ConfigPath:      envMulti.configPath,
+			SkipCoreInstall: true,
+			PortAvailable: func(network string, port int) bool {
+				if network == "udp" && port == 18443 {
+					return false
+				}
+				if network == "tcp" && (port == 28443 || port == 39481) {
+					return false
+				}
+				return true
 			},
 		})
+		var multiErr *InitPortConflictError
+		if !errors.As(err, &multiErr) || len(multiErr.Conflicts) != 3 {
+			t.Fatalf("expected 3 conflicts (hysteria2, anytls, sub-server), got err=%v conflicts=%+v", err, multiErr)
+		}
+		if _, statErr := os.Stat(envMulti.store.Path()); !os.IsNotExist(statErr) {
+			t.Fatalf("expected state.json NOT to be created on multi-port conflict, statErr=%v", statErr)
+		}
+
+		// 3. 内部同传输层互撞（VLESSPort == AnyTLSPort）必须标记 internal_conflict 并给出互不重叠的建议端口。
+		envCollide := newTestEnv(t, false)
+		_, err = envCollide.svc.Init(context.Background(), InitOptions{
+			ConfigPath:      envCollide.configPath,
+			VLESSPort:       25555,
+			AnyTLSPort:      25555,
+			SkipCoreInstall: true,
+			PortAvailable:   func(string, int) bool { return true },
+		})
+		var collideErr *InitPortConflictError
+		if !errors.As(err, &collideErr) || len(collideErr.Conflicts) != 1 || collideErr.Conflicts[0].Reason != InitPortConflictInternal {
+			t.Fatalf("expected internal_conflict for colliding TCP ports, got err=%v conflicts=%+v", err, collideErr)
+		}
+		if collideErr.Conflicts[0].SuggestedPort == 25555 || collideErr.Conflicts[0].SuggestedPort == 39481 {
+			t.Fatalf("expected distinct free SuggestedPort, got %+v", collideErr.Conflicts[0])
+		}
+
+		// 4. 显式传入被占用端口且 AutoResolvePorts=false 同样拦截。
+		envBusyExplicit := newTestEnv(t, false)
+		if _, err := envBusyExplicit.svc.Init(context.Background(), InitOptions{
+			ConfigPath:      envBusyExplicit.configPath,
+			VLESSPort:       24443,
+			SkipCoreInstall: true,
+			PortAvailable:   func(string, int) bool { return false },
+		}); err == nil || app.AsAppError(err).Code != "port_in_use" && app.AsAppError(err).Code != "no_available_port" {
+			t.Fatalf("expected occupied explicit VLESSPort to fail, got %v", err)
+		}
+
+		// 5. 显式授权 AutoResolvePorts=true 时按建议端口成功初始化并记录 Warnings。
+		res, err := env.svc.Init(context.Background(), InitOptions{
+			ConfigPath:       env.configPath,
+			SelfSignSNI:      "init.example.com",
+			SkipCoreInstall:  true,
+			AutoResolvePorts: true,
+			PortAvailable:    portAvail,
+		})
 		if err != nil {
-			t.Fatalf("Init failed: %v", err)
+			t.Fatalf("Init with AutoResolvePorts=true failed: %v", err)
 		}
 		st, err := env.store.Load()
 		if err != nil {
@@ -282,25 +370,36 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 			t.Fatalf("expected 44-char base64 PubKeySHA256, got %q", st.Certificates.SelfSigned.PubKeySHA256)
 		}
 		if st.Protocols.VLESSReality.Port != 14444 {
-			t.Fatalf("expected fallback port 14444, got %d", st.Protocols.VLESSReality.Port)
+			t.Fatalf("expected resolved port 14444, got %d", st.Protocols.VLESSReality.Port)
 		}
-		if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "14444") {
-			t.Fatalf("expected port fallback warning, got %v", res.Warnings)
+		if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "14444") || !strings.Contains(res.Warnings[0], "授权") {
+			t.Fatalf("expected explicit port adjustment warning, got %v", res.Warnings)
 		}
 
-		// 显式指定端口不受探测影响
+		// 6. 显式指定全部空闲端口直接成功且无冲突警告。
 		env2 := newTestEnv(t, false)
-		if _, err := env2.svc.Init(context.Background(), InitOptions{
+		res2, err := env2.svc.Init(context.Background(), InitOptions{
 			ConfigPath:      env2.configPath,
 			VLESSPort:       24443,
+			HY2Port:         24444,
+			AnyTLSPort:      24445,
+			SubPort:         40446,
 			SkipCoreInstall: true,
-			PortAvailable:   func(string, int) bool { return false },
-		}); err != nil {
-			t.Fatalf("Init explicit VLESSPort failed: %v", err)
+			PortAvailable:   func(string, int) bool { return true },
+		})
+		if err != nil {
+			t.Fatalf("Init explicit free ports failed: %v", err)
+		}
+		if len(res2.Warnings) != 0 {
+			t.Fatalf("expected no port warnings for free explicit ports, got %v", res2.Warnings)
 		}
 		st2, _ := env2.store.Load()
-		if st2.Protocols.VLESSReality.Port != 24443 {
-			t.Fatalf("expected explicit port 24443, got %d", st2.Protocols.VLESSReality.Port)
+		if st2.Protocols.VLESSReality.Port != 24443 ||
+			st2.Protocols.Hysteria2.Port != 24444 ||
+			st2.Protocols.AnyTLS.Port != 24445 ||
+			st2.Subscription.Server.Listen != "0.0.0.0:40446" {
+			t.Fatalf("explicit ports not persisted properly: vless=%d hy2=%d anytls=%d sub=%s",
+				st2.Protocols.VLESSReality.Port, st2.Protocols.Hysteria2.Port, st2.Protocols.AnyTLS.Port, st2.Subscription.Server.Listen)
 		}
 	})
 

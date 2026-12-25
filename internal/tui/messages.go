@@ -47,12 +47,23 @@ type actionDoneMsg struct {
 	err     error
 }
 
-// initSuccessMsg 承载初始化完成结果，供 Wave 2 渲染「部署成功 · 立即连接」卡片。
+// initSuccessMsg 承载初始化完成结果，供 Wave 2 渲染「部署成功 · 立即连接」卡片或触发端口冲突决策菜单。
 type initSuccessMsg struct {
+	Opts   service.InitOptions
 	Result *service.InitResult
 	SubURL string
 	QRCode string
 	Err    error
+}
+
+type initPortConflictActionMsg struct {
+	action    string
+	opts      service.InitOptions
+	conflicts []service.InitPortConflict
+}
+
+type initPortManualSubmitMsg struct {
+	opts service.InitOptions
 }
 
 type busyTickMsg struct {

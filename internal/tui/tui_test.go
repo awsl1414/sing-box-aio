@@ -318,12 +318,15 @@ func TestWelcomeOnboardingInstantDeployAndSuccessCard(t *testing.T) {
 		"欢迎使用 sing-box-aio",
 		"一键极速部署（推荐，全自动零配置）",
 		"自定义参数部署（进阶）",
-		"443",
-		"不影响现有网站",
+		"端口检测",
+		"由你自主选择",
 	} {
 		if !strings.Contains(welcome, want) {
 			t.Fatalf("welcome view missing %q:\n%s", want, welcome)
 		}
+	}
+	if strings.Contains(welcome, "自动避让") {
+		t.Fatalf("welcome view should not claim silent auto-avoidance:\n%s", welcome)
 	}
 	for _, jargon := range []string{"InitSystem", "Arch", "NAT64", "state.json"} {
 		if strings.Contains(welcome, jargon) {
@@ -387,8 +390,8 @@ func TestWelcomeOnboardingInstantDeployAndSuccessCard(t *testing.T) {
 		t.Fatalf("expected SubURL and QRCode populated, url=%q qrLen=%d", m.initSuccess.SubURL, len(m.initSuccess.QRCode))
 	}
 
-	// 验证含 443 自动避让警告时的黄色提示框呈现。
-	m.initSuccess.Result.Warnings = append(m.initSuccess.Result.Warnings, "443 端口已被占用，已自动回退到随机端口")
+	// 验证仅在显式授权改端口且存在 Warnings 时展示客观端口调整提醒，不再声称静默避让。
+	m.initSuccess.Result.Warnings = append(m.initSuccess.Result.Warnings, "经你授权，VLESS-Reality (TCP) 端口 443 已被宿主机其他服务占用，已改用空闲端口 14443")
 	successView := stripDesignANSI(m.View().Content)
 	for _, want := range []string{
 		"部署成功 · 立即连接",
@@ -396,8 +399,9 @@ func TestWelcomeOnboardingInstantDeployAndSuccessCard(t *testing.T) {
 		"Hysteria-2（高速抗丢包）",
 		"AnyTLS（低特征直连）",
 		"端口",
-		"注意事项",
-		"不影响既有网站",
+		"端口调整与注意事项",
+		"经你授权",
+		"14443",
 		"通用订阅链接",
 		m.initSuccess.SubURL,
 		"Shadowrocket",
@@ -407,6 +411,9 @@ func TestWelcomeOnboardingInstantDeployAndSuccessCard(t *testing.T) {
 		if !strings.Contains(successView, want) {
 			t.Fatalf("init success card missing %q:\n%s", want, successView)
 		}
+	}
+	if strings.Contains(successView, "自动避让") {
+		t.Fatalf("init success card should not claim silent auto-avoidance:\n%s", successView)
 	}
 	if !strings.ContainsAny(successView, "█▀▄") {
 		t.Fatalf("expected QR code block chars on tall terminal:\n%s", successView)
@@ -847,6 +854,167 @@ func TestTUIPermissionErrorDefenseInDepth(t *testing.T) {
 			if strings.Contains(strings.ToLower(m.notice.text), "permission denied") {
 				t.Fatalf("msg %T: notice leaked raw English error: %q", msg, m.notice.text)
 			}
+		}
+	})
+}
+
+func TestInitPortConflictInteractiveFlow(t *testing.T) {
+	newConflictModel := func(t *testing.T) (Model, string, string) {
+		t.Helper()
+		statePath, svc, _, _ := newTestFixture(t, false)
+		cfgPath := filepath.Join(t.TempDir(), "config.json")
+		m := NewModel(Options{
+			StatePath: statePath,
+			BuildInfo: app.BuildInfo{Version: "0.9.0-test"},
+			Service:   svc,
+		})
+		m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 110, Height: 38})
+		m = loadSnapshot(t, m)
+		return m, statePath, cfgPath
+	}
+
+	busy443 := func(network string, port int) bool {
+		return !(network == "tcp" && port == 443)
+	}
+
+	t.Run("conflict opens clickable menu and path 1 uses suggested port", func(t *testing.T) {
+		m, statePath, cfgPath := newConflictModel(t)
+		initCmd := m.runInitCmd(service.InitOptions{
+			ConfigPath:      cfgPath,
+			SkipCoreInstall: true,
+			PortAvailable:   busy443,
+		})
+		msg := runInitWorkOnly(t, initCmd)
+		if msg.Err == nil {
+			t.Fatal("expected InitPortConflictError on busy 443")
+		}
+		if _, statErr := os.Stat(statePath); !os.IsNotExist(statErr) {
+			t.Fatalf("state.json must not exist before user decision, statErr=%v", statErr)
+		}
+
+		var cmd tea.Cmd
+		m, cmd = updateWithCmd(m, msg)
+		_ = cmd
+		if m.form == nil || m.form.kind != formKindActionMenu || m.form.title != "检测到端口已被占用" {
+			t.Fatalf("expected conflict action menu opened, got form=%+v", m.form)
+		}
+		menuView := stripDesignANSI(m.View().Content)
+		for _, want := range []string{
+			"检测到端口已被占用",
+			"VLESS-Reality 443/tcp",
+			"14443",
+			"使用建议空闲端口并继续部署",
+			"手动指定端口",
+			"取消部署（先自行处理端口占用）",
+		} {
+			if !strings.Contains(menuView, want) {
+				t.Fatalf("conflict menu missing %q:\n%s", want, menuView)
+			}
+		}
+
+		// 选择第 1 项（使用建议空闲端口并继续部署）。
+		m, cmd = updateWithCmd(m, keyMsg("enter"))
+		if cmd == nil {
+			t.Fatal("expected action msg cmd after selecting use_suggested")
+		}
+		m, cmd = updateWithCmd(m, cmd())
+		if !m.busy || cmd == nil {
+			t.Fatalf("expected busy progress and runInitCmd after use_suggested action, busy=%v cmd=%v", m.busy, cmd)
+		}
+		retryMsg := runInitWorkOnly(t, cmd)
+		if retryMsg.Err != nil {
+			t.Fatalf("retry init with suggested port failed: %v", retryMsg.Err)
+		}
+		m, _ = updateWithCmd(m, retryMsg)
+		if m.initSuccess == nil {
+			t.Fatal("expected initSuccess card after retry init")
+		}
+		st, err := state.NewStore(statePath).Load()
+		if err != nil {
+			t.Fatalf("load state: %v", err)
+		}
+		if st.Protocols.VLESSReality.Port != 14443 {
+			t.Fatalf("expected vless port 14443, got %d", st.Protocols.VLESSReality.Port)
+		}
+		if len(m.initSuccess.Result.Warnings) == 0 || !strings.Contains(m.initSuccess.Result.Warnings[0], "经你授权") {
+			t.Fatalf("expected explicit authorization warning, got %v", m.initSuccess.Result.Warnings)
+		}
+	})
+
+	t.Run("path 2 opens prefilled 4-port edit form and retries", func(t *testing.T) {
+		m, statePath, cfgPath := newConflictModel(t)
+		initCmd := m.runInitCmd(service.InitOptions{
+			ConfigPath:      cfgPath,
+			SkipCoreInstall: true,
+			PortAvailable:   busy443,
+		})
+		msg := runInitWorkOnly(t, initCmd)
+		m, _ = updateWithCmd(m, msg)
+
+		// 移动光标到第 2 项「手动指定端口」并回车。
+		m, _ = updateWithCmd(m, keyMsg("down"))
+		var cmd tea.Cmd
+		m, cmd = updateWithCmd(m, keyMsg("enter"))
+		if cmd == nil {
+			t.Fatal("expected action msg cmd after selecting manual")
+		}
+		m, _ = updateWithCmd(m, cmd())
+		if m.form == nil || m.form.kind != formKindStandard || m.form.title != "手动指定部署端口" {
+			t.Fatalf("expected manual port edit form opened, got form=%+v", m.form)
+		}
+		formView := stripDesignANSI(m.form.form.View())
+		for _, want := range []string{"VLESS-Reality 端口", "14443", "Hysteria2 端口", "AnyTLS 端口", "订阅服务端口"} {
+			if !strings.Contains(formView, want) {
+				t.Fatalf("manual port edit form missing %q:\n%s", want, formView)
+			}
+		}
+
+		// 提交预填表单（冲突项已预填 14443），验证重试成功且落盘。
+		if m.form.onSubmit == nil {
+			t.Fatal("expected non-nil onSubmit on manual port edit form")
+		}
+		submitCmd := m.form.onSubmit()
+		m.form = nil
+		m, cmd = updateWithCmd(m, submitCmd())
+		retryMsg := runInitWorkOnly(t, cmd)
+		if retryMsg.Err != nil {
+			t.Fatalf("manual port retry init failed: %v", retryMsg.Err)
+		}
+		m, _ = updateWithCmd(m, retryMsg)
+		st, err := state.NewStore(statePath).Load()
+		if err != nil {
+			t.Fatalf("load state: %v", err)
+		}
+		if st.Protocols.VLESSReality.Port != 14443 {
+			t.Fatalf("expected vless port 14443 after manual form submit, got %d", st.Protocols.VLESSReality.Port)
+		}
+	})
+
+	t.Run("path 3 cancels cleanly with zero side effects", func(t *testing.T) {
+		m, statePath, cfgPath := newConflictModel(t)
+		initCmd := m.runInitCmd(service.InitOptions{
+			ConfigPath:      cfgPath,
+			SkipCoreInstall: true,
+			PortAvailable:   busy443,
+		})
+		msg := runInitWorkOnly(t, initCmd)
+		m, _ = updateWithCmd(m, msg)
+
+		// 直接按数字快捷键 3 取消部署。
+		var cmd tea.Cmd
+		m, cmd = updateWithCmd(m, keyMsg("3"))
+		if cmd == nil {
+			t.Fatal("expected action msg cmd after selecting cancel")
+		}
+		m, _ = updateWithCmd(m, cmd())
+		if m.form != nil {
+			t.Fatal("expected conflict menu closed after cancel")
+		}
+		if !strings.Contains(m.notice.text, "已取消部署") {
+			t.Fatalf("expected cancel notice, got %q", m.notice.text)
+		}
+		if _, statErr := os.Stat(statePath); !os.IsNotExist(statErr) {
+			t.Fatalf("state.json must not exist after cancel, statErr=%v", statErr)
 		}
 	})
 }
