@@ -7,6 +7,7 @@ import (
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
 	"github.com/awsl1414/sing-box-aio/internal/cli"
+	"github.com/awsl1414/sing-box-aio/internal/tui"
 )
 
 var (
@@ -22,6 +23,12 @@ func main() {
 			Commit:    commit,
 			BuildDate: buildDate,
 			GoVersion: runtime.Version(),
+		},
+		RunTUI: func(ctx context.Context, o *cli.Options) error {
+			return tui.Run(ctx, tui.Options{
+				StatePath: o.StatePath,
+				BuildInfo: o.BuildInfo,
+			})
 		},
 	}
 	code := cli.Execute(context.Background(), opts, os.Args[1:], os.Stdout, os.Stderr)

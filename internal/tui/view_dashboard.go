@@ -1,0 +1,249 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
+
+	"github.com/awsl1414/sing-box-aio/internal/service"
+)
+
+func (m Model) updateDashboard(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "i":
+		return m, m.openInitForm()
+	case "enter":
+		if m.uninitialized {
+			return m, m.openInitForm()
+		}
+		return m, nil
+	case "s":
+		if m.uninitialized || m.busy {
+			return m, nil
+		}
+		return m, m.runAction("正在重载 sing-box...", "sing-box 已重载", true, func(ctx context.Context) error {
+			_, err := m.svc.CoreReload(ctx)
+			return err
+		})
+	default:
+		return m, nil
+	}
+}
+
+func (m *Model) openInitForm() tea.Cmd {
+	hostname := ""
+	sni := "www.bing.com"
+	subPort := "39481"
+	force := m.uninitialized == false
+	skipCore := false
+	disableSub := false
+
+	af := newActiveForm(
+		"一键初始化 sing-box-aio",
+		"将探测宿主机环境、生成 ECDSA P-256 自签证书并启用默认主力 3 协议",
+		m.width,
+		func() tea.Cmd {
+			opts := service.InitOptions{
+				Force:            force,
+				HostnameTag:      strings.TrimSpace(hostname),
+				SelfSignSNI:      strings.TrimSpace(sni),
+				DisableSubServer: disableSub,
+				SkipCoreInstall:  skipCore,
+			}
+			if p, err := strconv.Atoi(strings.TrimSpace(subPort)); err == nil && p > 0 {
+				opts.SubPort = p
+			}
+			return m.runAction("正在初始化...", "初始化完成", true, func(ctx context.Context) error {
+				_, err := m.svc.Init(ctx, opts)
+				return err
+			})
+		},
+		huh.NewGroup(
+			huh.NewInput().Title("节点主机标签 (HostnameTag)").Placeholder("留空使用系统主机名").Value(&hostname),
+			huh.NewInput().Title("自签证书 SNI").Placeholder("www.bing.com").Value(&sni),
+			huh.NewInput().Title("订阅服务端口").Placeholder("39481").Value(&subPort).Validate(validateOptionalPort),
+			huh.NewConfirm().Title("跳过内核下载安装").Value(&skipCore),
+			huh.NewConfirm().Title("禁用内置订阅服务").Value(&disableSub),
+			huh.NewConfirm().Title("覆盖已有 state.json (Force)").Value(&force),
+		),
+	)
+	return m.openForm(af)
+}
+
+func (m Model) renderDashboard(w int) string {
+	if !m.loaded {
+		return m.theme.renderCard("加载中", m.spinner.View()+" 正在采集宿主机、内核、协议与证书状态...", w, true)
+	}
+	if m.uninitialized || m.status == nil {
+		body := strings.Join([]string{
+			m.theme.warnText.Render("未检测到初始化状态文件: " + m.statePath),
+			"",
+			"请按 " + m.theme.keyHint.Render("i") + " 或 " + m.theme.keyHint.Render("Enter") + " 启动一键初始化向导。",
+			"初始化将探测 OS/架构/双栈 IP/kTLS，生成 ECDSA P-256 自签证书，并默认启用主力 3 协议（VLESS-Reality / Hysteria-2 / AnyTLS）。",
+		}, "\n")
+		return m.theme.renderCard("尚未初始化", body, w, true)
+	}
+
+	st := m.status
+	var sections []string
+
+	// 14 天证书到期预警横幅。
+	if len(st.ExpiringCerts) > 0 {
+		items := make([]string, 0, len(st.ExpiringCerts))
+		for _, c := range st.ExpiringCerts {
+			if c.Expired {
+				items = append(items, fmt.Sprintf("%s(已过期)", c.Tag))
+			} else {
+				items = append(items, fmt.Sprintf("%s(剩%d天)", c.Tag, c.DaysRemaining))
+			}
+		}
+		warnMsg := fmt.Sprintf("⚠ 证书到期预警（阈值 %d 天）: %s  —  按 3 进入证书中心处理", st.WarnBeforeDays, strings.Join(items, ", "))
+		sections = append(sections, m.theme.bannerWarn.Width(max(w-2, 20)).Render(truncateVisual(warnMsg, max(w-6, 20))))
+	}
+
+	// 顶部双列卡片：宿主机环境 + 内核与 API。
+	hostBody := strings.Join([]string{
+		m.theme.kv("OS", fmt.Sprintf("%s %s", orDash(st.Host.OSName), st.Host.OSVersion)),
+		m.theme.kv("架构/Init", fmt.Sprintf("%s / %s", orDash(st.Host.Arch), orDash(string(st.Host.InitSystem)))),
+		m.theme.kv("IPv4", orDash(st.Host.PublicIPv4)),
+		m.theme.kv("IPv6", orDash(st.Host.PublicIPv6)),
+		m.theme.kv("kTLS", boolText(m.theme, st.Host.KTLSSupported, "支持", "不支持")),
+		m.theme.kv("防火墙", orDash(st.FirewallBackend)),
+	}, "\n")
+
+	svcBadge := m.theme.statusBadge("stop", orDash(st.SingBoxService.State))
+	if st.SingBoxService.Active {
+		svcBadge = m.theme.statusBadge("run", "RUNNING")
+	} else if st.SingBoxService.State == "unknown" {
+		svcBadge = m.theme.statusBadge("warn", "UNKNOWN")
+	}
+	apiLine := m.theme.statusBadge("stop", "OFF")
+	if st.API.Enabled {
+		if st.API.Available {
+			apiLine = fmt.Sprintf("%s %d 连接 (↓%s ↑%s)", m.theme.statusBadge("run", "UP"), st.API.ConnectionCount, formatBytes(st.API.DownloadTotal), formatBytes(st.API.UploadTotal))
+		} else {
+			apiLine = m.theme.statusBadge("warn", "UNREACHABLE") + " " + truncateVisual(orDash(st.API.Error), 26)
+		}
+	}
+	coreVer := orDash(st.CoreVersion)
+	if st.CoreError != "" {
+		coreVer += " " + m.theme.warnText.Render("(异常)")
+	}
+	coreBody := strings.Join([]string{
+		m.theme.kv("sing-box", coreVer),
+		m.theme.kv("服务状态", svcBadge),
+		m.theme.kv("Control API", apiLine),
+		m.theme.kv("Cloudflared", boolText(m.theme, st.CloudflaredOn, "已启用", "关闭")),
+		m.theme.kv("WARP 出口", boolText(m.theme, st.WARPEnabled, "已启用", "关闭")),
+		m.theme.kv("外部出口数", fmt.Sprintf("%d", st.ExternalOutbound)),
+	}, "\n")
+
+	if w >= 88 {
+		half := (w - 1) / 2
+		row := lipgloss.JoinHorizontal(lipgloss.Top,
+			m.theme.renderCard("宿主机环境", hostBody, half, false),
+			" ",
+			m.theme.renderCard("内核与 Control API", coreBody, w-half-1, false),
+		)
+		sections = append(sections, row)
+	} else {
+		sections = append(sections, m.theme.renderCard("宿主机环境", hostBody, w, false))
+		sections = append(sections, m.theme.renderCard("内核与 Control API", coreBody, w, false))
+	}
+
+	// 已启用协议与端口总览。
+	enabledCount := 0
+	var protoLines []string
+	for _, p := range st.Protocols {
+		if !p.Enabled {
+			continue
+		}
+		enabledCount++
+		extra := ""
+		if len(p.HopPorts) > 0 {
+			extra = " · 跳跃:" + strings.Join(p.HopPorts, ",")
+		} else if len(p.ExtraPorts) > 0 {
+			extra = fmt.Sprintf(" · 额外:%v", p.ExtraPorts)
+		}
+		protoLines = append(protoLines, fmt.Sprintf("%s %-20s 端口:%-5d 传输:%s%s",
+			m.theme.statusBadge("run", "ON"),
+			p.DisplayName,
+			p.Port,
+			p.Transport,
+			extra,
+		))
+	}
+	if len(protoLines) == 0 {
+		protoLines = append(protoLines, m.theme.muted.Render("当前无已启用协议 — 按 2 进入协议管理"))
+	}
+	protoTitle := fmt.Sprintf("已启用协议与端口 (%d/%d)", enabledCount, len(st.Protocols))
+	sections = append(sections, m.theme.renderCard(protoTitle, strings.Join(protoLines, "\n"), w, false))
+
+	// 订阅服务 + 证书健康概要。
+	subSvc := m.theme.statusBadge("stop", "OFF")
+	if st.Subscription.Enabled {
+		if st.Subscription.Service.Active {
+			subSvc = m.theme.statusBadge("run", "RUNNING")
+		} else {
+			subSvc = m.theme.statusBadge("warn", orDash(st.Subscription.Service.State))
+		}
+	}
+	subBody := strings.Join([]string{
+		m.theme.kv("sub-server", subSvc),
+		m.theme.kv("监听/TLS", fmt.Sprintf("%s (%s)", orDash(st.Subscription.Listen), orDash(st.Subscription.TLSMode))),
+		m.theme.kv("对外地址", orDash(st.Subscription.PublicURL)),
+		m.theme.kv("GitLab/TG", fmt.Sprintf("GitLab:%s · Telegram:%s", boolText(m.theme, st.Subscription.GitLabEnabled, "ON", "OFF"), boolText(m.theme, st.Subscription.TelegramEnabled, "ON", "OFF"))),
+	}, "\n")
+
+	certOK, certWarn, certErr := 0, 0, 0
+	for _, c := range st.Certificates {
+		switch {
+		case c.Expired || c.InspectError != "":
+			certErr++
+		case c.ExpiringSoon || c.LastError != "":
+			certWarn++
+		default:
+			certOK++
+		}
+	}
+	certBody := strings.Join([]string{
+		m.theme.kv("证书总数", fmt.Sprintf("%d", len(st.Certificates))),
+		m.theme.kv("健康状态", fmt.Sprintf("%s %d  %s %d  %s %d",
+			m.theme.okText.Render("正常"), certOK,
+			m.theme.warnText.Render("预警"), certWarn,
+			m.theme.errText.Render("异常"), certErr,
+		)),
+		m.theme.kv("预警阈值", fmt.Sprintf("到期前 %d 天", st.WarnBeforeDays)),
+	}, "\n")
+
+	if w >= 88 {
+		half := (w - 1) / 2
+		row := lipgloss.JoinHorizontal(lipgloss.Top,
+			m.theme.renderCard("订阅服务", subBody, half, false),
+			" ",
+			m.theme.renderCard("证书健康", certBody, w-half-1, false),
+		)
+		sections = append(sections, row)
+	} else {
+		sections = append(sections, m.theme.renderCard("订阅服务", subBody, w, false))
+		sections = append(sections, m.theme.renderCard("证书健康", certBody, w, false))
+	}
+
+	if len(st.Warnings) > 0 {
+		sections = append(sections, m.theme.renderCard("系统提示", strings.Join(st.Warnings, "\n"), w, false))
+	}
+
+	return strings.Join(sections, "\n")
+}
+
+func boolText(t theme, on bool, onText, offText string) string {
+	if on {
+		return t.okText.Render(onText)
+	}
+	return t.muted.Render(offText)
+}
