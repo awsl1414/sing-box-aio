@@ -14,6 +14,9 @@ func (s *Service) Doctor(ctx context.Context, opts sys.DoctorOptions) (*sys.Doct
 	if opts.Runner == nil {
 		opts.Runner = s.deps.SysRunner
 	}
+	if opts.RootDir == "" {
+		opts.RootDir = s.deps.SysRootDir
+	}
 	report := sys.RunNetworkDoctor(ctx, opts)
 	return &report, nil
 }

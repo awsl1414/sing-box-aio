@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -43,9 +44,25 @@ func (cliDoctorFakeRunner) LookPath(file string) (string, error) {
 func TestDoctorCLIJSONAndHuman(t *testing.T) {
 	// Uninitialized state path must still work cleanly and stay read-only.
 	env := newCLITestEnv(t, false)
+	rootDir := t.TempDir()
+	for rel, content := range map[string]string{
+		"proc/sys/kernel/osrelease":                          "6.6.12\n",
+		"proc/sys/net/ipv4/tcp_congestion_control":           "cubic\n",
+		"proc/sys/net/core/default_qdisc":                    "pfifo_fast\n",
+		"proc/sys/net/ipv4/tcp_available_congestion_control": "cubic reno\n",
+	} {
+		fullPath := filepath.Join(rootDir, rel)
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", fullPath, err)
+		}
+		if err := os.WriteFile(fullPath, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", fullPath, err)
+		}
+	}
 	env.svc = service.NewService(service.Deps{
-		Store:     state.NewStore(env.statePath),
-		SysRunner: cliDoctorFakeRunner{},
+		Store:      state.NewStore(env.statePath),
+		SysRunner:  cliDoctorFakeRunner{},
+		SysRootDir: rootDir,
 	})
 
 	// --json output
