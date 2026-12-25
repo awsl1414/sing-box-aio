@@ -18,8 +18,8 @@
   </p>
 
   <p>
-    面向<strong>「海外 VPS 建梯 + 国内日常使用」</strong>的 <strong>Go 单二进制</strong> <code>sing-box 1.14+</code>（前瞻兼容 <code>1.15</code>）管理套件，<br />
-    集多协议共存、全本地化订阅分发与双端分流于一体。
+    面向<strong>「海外 VPS 建梯 + 国内日常使用」</strong>的 <strong>Go 单二进制</strong> <code>sing-box 1.14+</code>（前瞻兼容 <code>1.15</code>）一键安装与管理面板，<br />
+    集成 VLESS-Reality / Hysteria2 / AnyTLS / TUIC-v5 / NaiveProxy 多协议共存、自托管 Mihomo / sing-box 订阅与双端分流。
   </p>
 </div>
 
@@ -50,6 +50,21 @@ sudo sbaio
 - **全本地化中文订阅**：内置独立 HTTP/TLS 订阅服务与规则集自托管，统一输出中文 + Emoji 分组（如 `🚀 节点选择`、`🤖 AI 服务`、`🎯 全球直连`），支持 Sing-box / Mihomo / 通用 URI / 二维码。
 - **实测弱网优化**：内置只读网络体检（`doctor`）、双栈节点与栈隔离自动测速、CDN 多优选地址、可选 Hysteria-2 Brutal 与无环链式外部出口。
 - **CLI / TUI 双一等公民**：命令行与现代终端界面功能 100% 对等，支持浅/深双主题、全局鼠标交互、OSC 52 复制、`F1` 零丢态帮助与非 root 友好 `sudo` 引导。
+
+### 支持协议与客户端一览
+
+| 入站协议 | 就绪分级 | 典型特性 | 主流客户端支持 |
+| --- | --- | --- | --- |
+| **VLESS-Reality-Vision** | 免域名 · 默认启用 | 优先 443 端口、TLS 1.3 + h2 借壳伪装、零证书维护 | sing-box / Mihomo / Shadowrocket / v2rayN |
+| **Hysteria-2** | 免域名 · 默认启用 | 抗高丢包 QUIC、UDP 多端口跳跃、可选 Brutal 与混淆 | sing-box / Mihomo / Shadowrocket / v2rayN |
+| **AnyTLS** | 免域名 · 默认启用 | 抗 TLS-in-TLS 包长特征、空闲会话复用、轻量直连 | sing-box / Mihomo / Shadowrocket / v2rayN |
+| **TUIC-v5** | 免域名 · 一键启用 | 低延迟 QUIC、原生 UDP 转发、额外多端口复用 | sing-box / Mihomo / Shadowrocket / v2rayN |
+| **ShadowTLS v3 + SS2022** | 免域名 · 一键启用 | 借壳 TLS 握手 + Shadowsocks 2022 抗重放 | sing-box / Mihomo / Shadowrocket |
+| **NaiveProxy** | 需真实域名证书 | Chromium 级流量拟态、支持 H2/H3 | sing-box / NaiveProxy 客户端 |
+| **VMess-WS (TLS)** | 需 CDN 或 TLS 证书 | 适配 Cloudflare 等 CDN 优选回源与多节点展开 | sing-box / Mihomo / Shadowrocket / v2rayN |
+| **VLESS-HTTPUpgrade + ECH** | 需 TLS 证书 | 轻量 HTTPUpgrade 传输、可选原生 ECH 加密 SNI | sing-box 1.14+（Mihomo 兼容普通 TLS） |
+
+> 除入站协议外，还内置 **Cloudflare Tunnel（原生 `cloudflared` 入站）**、**WARP-WireGuard 出口**、泛化链式外部出口与 ACME / Cloudflare Origin CA / 本地 / HTTPS / WebDAV / S3 多源证书中心。
 
 ---
 
@@ -112,3 +127,20 @@ go test -race ./...     # 运行带竞态检测的 Go 单元测试
 ## 开源协议
 
 本项目基于 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 开源发布：允许自由使用、修改与分发，但任何修改后的衍生版本在分发时必须以相同 GPL-3.0 协议开放完整源代码，禁止修改后闭源分发。
+
+## 免责声明
+
+> [!IMPORTANT]
+> - 本项目（`sing-box-aio`）仅为基于 Go 与 `sing-box` 的开源网络代理配置与运维管理工具，仅用于学习、网络协议研究与合法合规的个人服务器管理场景。
+> - 使用者在部署、配置或使用本项目时，须严格遵守所在国家或地区以及服务器托管地的相关法律法规；严禁将本项目用于任何违法违规用途。
+> - 本项目按“现状（AS IS）”提供，不作任何明示或暗示的担保。因使用、误配置或二次修改本项目而产生的一切直接或间接风险、服务中断及法律责任，均由使用者自行承担，项目作者与贡献者不承担任何责任。
+
+## 支持与赞赏
+
+如果 `sing-box-aio` 帮你省下了大量配置与排障时间，欢迎点亮右上角 **Star**，也可以通过微信赞赏支持项目持续迭代与维护：
+
+<div align="center">
+  <img src="docs/assets/sponsor-wechat.jpg" alt="微信赞赏码 — 支持 sing-box-aio 开源项目持续维护" width="260" />
+  <br />
+  <sub>微信扫码赞赏，感谢支持开源项目</sub>
+</div>

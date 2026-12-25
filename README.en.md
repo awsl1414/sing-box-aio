@@ -18,8 +18,8 @@
   </p>
 
   <p>
-    A <strong>single-binary Go</strong> all-in-one management suite for <code>sing-box</code> (<code>&gt;= 1.14</code>, forward-compatible with <code>1.15</code>),<br />
-    combining multi-protocol coexistence, fully local subscription rendering, and dual-side routing for Linux VPS deployments.
+    A <strong>single-binary Go</strong> CLI &amp; TUI manager for <code>sing-box 1.14+</code> (forward-compatible with <code>1.15</code>) on Linux VPS,<br />
+    combining VLESS-Reality / Hysteria2 / AnyTLS / TUIC-v5 / NaiveProxy, self-hosted Mihomo &amp; sing-box subscriptions, and dual-side routing.
   </p>
 </div>
 
@@ -50,6 +50,21 @@ sudo sbaio
 - **Fully Local Subscriptions**: Built-in HTTP/TLS subscription server and self-hosted `.srs` rule-set mirror, rendering `sing-box`, `Mihomo` (zero-MMDB DNS), universal URI, Base64, and centered terminal QR codes locally with zero third-party converters.
 - **Real-World Weak-Network Tuning**: Read-only network diagnostics (`doctor`), dual-stack isolated auto-testing, multi-CDN preferred endpoints, optional Hysteria-2 Brutal, and cycle-checked chained external outbounds.
 - **CLI & TUI Dual First-Class Citizens**: 100% feature parity across Cobra CLI and Bubble Tea v2 TUI, featuring adaptive dark/light themes, full mouse support, OSC 52 clipboard copy, state-preserving `F1` help, and friendly `sudo` guidance.
+
+### Supported Protocols & Clients
+
+| Inbound Protocol | Readiness Tier | Key Capabilities | Compatible Clients |
+| --- | --- | --- | --- |
+| **VLESS-Reality-Vision** | Domain-Free · Default On | Port 443 priority, TLS 1.3 + h2 masquerading, zero cert overhead | sing-box / Mihomo / Shadowrocket / v2rayN |
+| **Hysteria-2** | Domain-Free · Default On | High-loss QUIC, UDP port hopping, optional Brutal & obfs | sing-box / Mihomo / Shadowrocket / v2rayN |
+| **AnyTLS** | Domain-Free · Default On | Mitigates TLS-in-TLS fingerprinting, idle session reuse | sing-box / Mihomo / Shadowrocket / v2rayN |
+| **TUIC-v5** | Domain-Free · 1-Click | Low-latency QUIC, native UDP relay, extra multiplexed ports | sing-box / Mihomo / Shadowrocket / v2rayN |
+| **ShadowTLS v3 + SS2022** | Domain-Free · 1-Click | TLS handshake camouflaging + Shadowsocks 2022 replay protection | sing-box / Mihomo / Shadowrocket |
+| **NaiveProxy** | Real Domain Cert Required | Chromium-grade TLS stack mimicry, HTTP/2 & HTTP/3 | sing-box / NaiveProxy clients |
+| **VMess-WS (TLS)** | CDN or TLS Cert Required | Cloudflare & multi-CDN preferred endpoint expansion | sing-box / Mihomo / Shadowrocket / v2rayN |
+| **VLESS-HTTPUpgrade + ECH** | TLS Cert Required | Lightweight HTTPUpgrade transport, optional native ECH | sing-box 1.14+ (standard TLS on Mihomo) |
+
+> Also includes built-in **Cloudflare Tunnel (native `cloudflared` inbound)**, **WARP-WireGuard outbound**, cycle-checked chained external outbounds, and a multi-source certificate center (ACME / Cloudflare Origin CA / Local / HTTPS / WebDAV / S3).
 
 ---
 
@@ -112,3 +127,20 @@ go test -race ./...     # Run Go unit tests with race detector
 ## License
 
 Released under the [GNU General Public License v3.0 (GPL-3.0)](LICENSE). You may freely use, modify, and redistribute this software, provided that any distributed derivative works remain open-source under GPL-3.0 (closed-source redistribution of modified versions is not permitted).
+
+## Disclaimer
+
+> [!IMPORTANT]
+> - `sing-box-aio` is an open-source configuration and operations management tool built on Go and `sing-box`, intended strictly for educational purposes, network protocol research, and lawful personal server administration.
+> - Users must comply with all applicable laws and regulations of their local jurisdiction as well as the jurisdiction where their servers are hosted. Any unlawful or unauthorized use is strictly prohibited.
+> - This software is provided "AS IS", without warranty of any kind. The authors and contributors assume no liability for any direct or indirect damages, service disruptions, or legal consequences arising from the use or modification of this project.
+
+## Support & Sponsor
+
+If `sing-box-aio` saves you time configuring and troubleshooting your VPS, consider giving the repo a **Star** or buying the maintainer a coffee via WeChat Sponsor:
+
+<div align="center">
+  <img src="docs/assets/sponsor-wechat.jpg" alt="WeChat Sponsor QR Code — Support sing-box-aio development" width="260" />
+  <br />
+  <sub>Scan with WeChat to sponsor · Thank you for supporting open source</sub>
+</div>
