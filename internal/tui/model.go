@@ -570,7 +570,7 @@ func (m Model) isBusySafeKey(key string) bool {
 	case "h", "l", "left", "right", "j", "k", "up", "down", "pgup", "pgdown":
 		return true
 	case "f", "c":
-		return m.activeTab == viewSubscription
+		return m.activeTab == viewSubscription || m.activeTab == viewDashboard
 	case "L":
 		return m.activeTab == viewCore
 	default:
@@ -945,17 +945,17 @@ func (m Model) renderFooterCapsules(w int) string {
 func (m Model) contextHints() string {
 	switch m.activeTab {
 	case viewDashboard:
-		return m.theme.hint("Enter", "订阅/二维码") + " " + m.theme.hint("a", "快捷操作") + " " + m.theme.hint("r", "刷新")
+		return m.theme.hint("c", "复制链接") + " " + m.theme.hint("d", "体检") + " " + m.theme.hint("a", "更多操作") + " " + m.theme.hint("r", "刷新")
 	case viewProtocols:
-		return m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("Enter", "启停") + " " + m.theme.hint("e", "编辑") + " " + m.theme.hint("a", "更多")
+		return m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("Space", "启停/配置") + " " + m.theme.hint("e", "编辑") + " " + m.theme.hint("a", "更多操作")
 	case viewCerts:
-		return m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("a", "证书操作") + " " + m.theme.hint("Del", "删除")
+		return m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("a", "更多操作") + " " + m.theme.hint("Del", "删除")
 	case viewRouting:
 		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("a", "更多操作")
 	case viewSubscription:
-		return m.theme.hint("←/→", "切格式") + " " + m.theme.hint("c", "复制") + " " + m.theme.hint("a", "订阅与推送")
+		return m.theme.hint("←/→", "切格式") + " " + m.theme.hint("c", "复制") + " " + m.theme.hint("a", "更多操作")
 	case viewCore:
-		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "滚动") + " " + m.theme.hint("a", "内核与维护")
+		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "滚动") + " " + m.theme.hint("a", "更多操作")
 	default:
 		return ""
 	}
@@ -1011,9 +1011,9 @@ func (m *Model) syncViewports() {
 	m.subViewport.SetHeight(subVPH)
 
 	// 内核页面：由统一侧边栏/横排工作区原语计算精确右侧/下方宽高。
-	coreMetrics := sidebarWorkspaceMetrics(ctx, coreSubLabels[:], "快捷操作 a")
+	coreMetrics := sidebarWorkspaceMetrics(ctx, coreSubLabels[:], "更多操作 a")
 	m.logViewport.SetWidth(viewportContentWidth(coreMetrics.mainW))
-	m.logViewport.SetHeight(viewportBoxHeight(coreMetrics.mainH, 0))
+	m.logViewport.SetHeight(viewportBoxHeight(coreMetrics.mainH, coreLogBarRows))
 
 	// 配置与维护页 JSON 覆写预览。
 	ovW := viewportContentWidth(coreMetrics.mainW)

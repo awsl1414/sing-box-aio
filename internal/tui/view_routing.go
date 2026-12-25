@@ -16,7 +16,7 @@ import (
 )
 
 var routeSubLabels = [routeSubCount]string{
-	"分流预设",
+	"分流档位",
 	"规则集",
 	"服务端规则",
 	"自定义规则",
@@ -65,6 +65,94 @@ func (m Model) updateRouting(key string) (tea.Model, tea.Cmd) {
 	}
 }
 
+func (m *Model) toggleRouteAdblock() tea.Cmd {
+	if m.rawState == nil {
+		return nil
+	}
+	next := !m.rawState.Routing.ClientProfile.BlockAds
+	label := "已关闭去广告"
+	if next {
+		label = "已开启去广告"
+	}
+	return m.runAction("正在切换去广告...", label, true, func(ctx context.Context) error {
+		_, err := m.svc.RouteClientOptSet(ctx, service.RouteClientOptOptions{BlockAds: &next})
+		return err
+	})
+}
+
+func (m *Model) toggleRouteFinalPolicy() tea.Cmd {
+	if m.rawState == nil {
+		return nil
+	}
+	next := "direct"
+	label := "兜底策略已切换为直连"
+	if m.rawState.Routing.ClientProfile.FinalPolicy == "direct" {
+		next = "proxy"
+		label = "兜底策略已切换为代理"
+	}
+	return m.runAction("正在切换兜底策略...", label, true, func(ctx context.Context) error {
+		_, err := m.svc.RouteClientOptSet(ctx, service.RouteClientOptOptions{FinalPolicy: &next})
+		return err
+	})
+}
+
+func (m *Model) runRulesetSync() tea.Cmd {
+	return m.runLongAction(
+		"正在同步规则集缓存…",
+		"规则集缓存同步完成",
+		[]string{"连接所选规则集镜像源", "下载并校验最新规则集文件", "刷新本地缓存状态"},
+		true,
+		func(ctx context.Context) error {
+			_, err := m.svc.RouteRulesetSync(ctx, routing.SyncOptions{})
+			return err
+		},
+	)
+}
+
+func (m *Model) openAddRouteItemForm() tea.Cmd {
+	switch m.routeSub {
+	case routeSubServerRules:
+		return m.openServerRuleAddForm()
+	case routeSubCustomRules:
+		return m.openCustomRuleAddForm()
+	case routeSubOutbounds:
+		return m.openOutboundAddForm()
+	default:
+		return nil
+	}
+}
+
+// openQuickPresetMenu 弹出三档分流档位直选菜单（仪表盘与订阅页共用），切换后自动刷新快照与订阅预览。
+func (m *Model) openQuickPresetMenu() tea.Cmd {
+	current := ""
+	if m.rawState != nil {
+		current = strings.TrimSpace(m.rawState.Routing.ClientProfile.Preset)
+	}
+	markCurrent := func(name, desc string) string {
+		if name == current {
+			return desc + "（当前生效）"
+		}
+		return desc
+	}
+	items := []actionItem{
+		{Label: displayRoutePreset(routing.PresetMinimal), Desc: markCurrent(routing.PresetMinimal, "轻量直连/代理基础分组"), Value: routing.PresetMinimal},
+		{Label: displayRoutePreset(routing.PresetBalanced), Desc: markCurrent(routing.PresetBalanced, "推荐：含 AI / 流媒体常用分组"), Value: routing.PresetBalanced},
+		{Label: displayRoutePreset(routing.PresetFull), Desc: markCurrent(routing.PresetFull, "精细分应用与地区全分组"), Value: routing.PresetFull},
+	}
+	return m.openActionMenu(
+		"切换分流档位",
+		"选择客户端订阅分流档位（切换后立即生效并自动刷新预览）",
+		helpRouting,
+		items,
+		func(preset string) tea.Cmd {
+			return m.runAction("正在切换分流档位...", "已切换分流档位为 "+displayRoutePreset(preset), true, func(ctx context.Context) error {
+				_, err := m.svc.RoutePresetSet(ctx, service.RoutePresetSetOptions{Preset: preset})
+				return err
+			})
+		},
+	)
+}
+
 func (m *Model) openRoutingActionMenu() tea.Cmd {
 	var items []actionItem
 	switch m.routeSub {
@@ -78,7 +166,7 @@ func (m *Model) openRoutingActionMenu() tea.Cmd {
 			finalLabel = "兜底改为代理"
 		}
 		items = []actionItem{
-			{Label: "切换分流预设", Desc: "极简 / 标准平衡 / 精细全分组", Value: "preset"},
+			{Label: "切换分流档位", Desc: "极简 / 均衡推荐 / 精细全分组", Value: "preset"},
 			{Label: adLabel, Desc: "自动拦截常见广告域名", Value: "toggle_ads"},
 			{Label: finalLabel, Desc: "切换未命中规则的默认走向", Value: "toggle_final"},
 			{Label: "设置双栈输出与客户端 IPv6", Desc: "控制仅 v4 / 仅 v6 / 双栈分离节点", Value: "network"},
@@ -149,34 +237,11 @@ func (m *Model) openRoutingActionMenu() tea.Cmd {
 		func(action string) tea.Cmd {
 			switch action {
 			case "preset":
-				return m.openRoutePresetForm()
+				return m.openQuickPresetMenu()
 			case "toggle_ads":
-				if m.rawState == nil {
-					return nil
-				}
-				next := !m.rawState.Routing.ClientProfile.BlockAds
-				label := "已关闭去广告"
-				if next {
-					label = "已开启去广告"
-				}
-				return m.runAction("正在切换去广告...", label, true, func(ctx context.Context) error {
-					_, err := m.svc.RouteClientOptSet(ctx, service.RouteClientOptOptions{BlockAds: &next})
-					return err
-				})
+				return m.toggleRouteAdblock()
 			case "toggle_final":
-				if m.rawState == nil {
-					return nil
-				}
-				next := "direct"
-				label := "兜底策略已切换为直连"
-				if m.rawState.Routing.ClientProfile.FinalPolicy == "direct" {
-					next = "proxy"
-					label = "兜底策略已切换为代理"
-				}
-				return m.runAction("正在切换兜底策略...", label, true, func(ctx context.Context) error {
-					_, err := m.svc.RouteClientOptSet(ctx, service.RouteClientOptOptions{FinalPolicy: &next})
-					return err
-				})
+				return m.toggleRouteFinalPolicy()
 			case "network":
 				return m.openServerNetworkForm()
 			case "ip_strategy":
@@ -184,16 +249,7 @@ func (m *Model) openRoutingActionMenu() tea.Cmd {
 			case "nat64":
 				return m.openNAT64Form()
 			case "rs_sync":
-				return m.runLongAction(
-					"正在同步规则集缓存…",
-					"规则集缓存同步完成",
-					[]string{"连接所选规则集镜像源", "下载并校验最新规则集文件", "刷新本地缓存状态"},
-					true,
-					func(ctx context.Context) error {
-						_, err := m.svc.RouteRulesetSync(ctx, routing.SyncOptions{})
-						return err
-					},
-				)
+				return m.runRulesetSync()
 			case "rs_provider":
 				return m.openRulesetProviderForm()
 			case "rs_schedule":
@@ -1019,14 +1075,14 @@ func (m Model) renderRouting(w int) string {
 	ctx := m.layoutContext()
 	ctx.contentW = w
 	ctx.useSidebar = w >= sidebarBreakpoint
-	menuBtn := m.zones.mark("route:menu", m.theme.btnPrimary("快捷操作 a"))
+	menuBtn := m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a"))
 	summary := []string{
 		fmt.Sprintf("子页 %d/%d", int(m.routeSub)+1, int(routeSubCount)),
 	}
 	switch m.routeSub {
 	case routeSubProfile:
 		if m.rawState != nil && m.rawState.Routing.ClientProfile.Preset != "" {
-			summary = append(summary, "预设 "+m.rawState.Routing.ClientProfile.Preset)
+			summary = append(summary, "档位 "+m.rawState.Routing.ClientProfile.Preset)
 		}
 	case routeSubRulesets:
 		if m.rulesets != nil {
@@ -1061,7 +1117,7 @@ func (m Model) renderRouting(w int) string {
 			zonePrefix:  "route:sub:",
 			sidebarZone: "route:sidebar",
 			actionBtn:   menuBtn,
-			actionLabel: "快捷操作 a",
+			actionLabel: "更多操作 a",
 			summary:     summary,
 		},
 		func(mainW, mainH int) string {
@@ -1110,8 +1166,13 @@ func (m Model) renderRouteProfile(w, h int) string {
 	if nat64On {
 		nat64Line += " (" + nat64DNS + ")"
 	}
+	leftW := w
+	if w >= wideBreakpoint {
+		leftW, _ = splitWidths(w, routeProfRatio, 0, 0)
+	}
+	leftInnerW := viewportContentWidth(leftW)
 	leftLines := []string{
-		m.theme.kv("当前预设", m.theme.accent.Render(displayRoutePreset(preset))),
+		m.theme.kv("当前档位", m.theme.accent.Render(displayRoutePreset(preset))),
 		m.theme.kv("去广告", boolText(m.theme, blockAds, "已启用", "已禁用")),
 		m.theme.kv("兜底策略", displayRoutePolicy(finalPolicy)),
 		m.theme.kv("节点 IP 输出方式", outputMode),
@@ -1119,12 +1180,22 @@ func (m Model) renderRouteProfile(w, h int) string {
 		m.theme.kv("服务端 IP 偏好", displayIPStrategy(ipStrat)),
 		m.theme.kv("纯 IPv6 兼容模式", nat64Line),
 	}
-	hintLine := m.theme.muted.Render("提示：按 Enter 或左侧「快捷操作 a」调整策略，也可直接点击右侧档位切换")
+	adBtnLabel := "去广告: 关"
+	if blockAds {
+		adBtnLabel = "去广告: 开"
+	}
+	profBtns := renderToolbarWrap(leftInnerW,
+		m.zones.mark("route:adblock", m.theme.btnPrimary(adBtnLabel)),
+		m.zones.mark("route:final", m.theme.btnSecondary("切兜底策略")),
+		m.zones.mark("route:ipmode", m.theme.btnSecondary("切 IP 策略")),
+	)
+	hintLine := m.theme.muted.Render("提示：可直接点击右侧档位卡切换，或按 a 查看更多操作")
+	footerBlock := profBtns + "\n" + hintLine
 	leftBody := strings.Join(leftLines, "\n")
 	if w >= wideBreakpoint {
-		leftBody = pinBottomInCard(leftBody, hintLine, h, true)
+		leftBody = pinBottomInCard(leftBody, footerBlock, h, true)
 	} else {
-		leftBody = leftBody + "\n\n" + hintLine
+		leftBody = leftBody + "\n\n" + footerBlock
 	}
 
 	rightW := w
@@ -1251,7 +1322,17 @@ func (m Model) renderRouteRulesets(w, h int) string {
 			m.theme.kv("SRS / MRS 缓存", fmt.Sprintf("%s / %s", boolLabel(sel.SRSCached), boolLabel(sel.MRSCached))),
 		)
 	}
-	hintLine := m.theme.muted.Render("提示：按 Enter/a 同步缓存、切换镜像源或配置自动刷新周期")
+	rsBtns := renderToolbarWrap(leftInnerW,
+		m.zones.mark("route:rs:sync", m.theme.btnPrimary("立即同步规则集")),
+		m.zones.mark("route:rs:source", m.theme.btnSecondary("切换源/镜像")),
+	)
+	leftBody := strings.Join(lines, "\n")
+	if w >= wideBreakpoint {
+		leftBody = pinBottomInCard(leftBody, rsBtns, h, true)
+	} else {
+		leftBody = leftBody + "\n\n" + rsBtns
+	}
+	hintLine := m.theme.muted.Render("提示：按 a 可配置规则集自动刷新周期")
 	metaBody := strings.Join(metaLines, "\n")
 	if w >= wideBreakpoint {
 		metaBody = pinBottomInCard(metaBody, hintLine, h, true)
@@ -1260,15 +1341,27 @@ func (m Model) renderRouteRulesets(w, h int) string {
 	}
 
 	return renderSplitPanes(m.theme, w, h, routeRSListRatio,
-		paneSpec{title: "规则集本地缓存状态", body: strings.Join(lines, "\n"), active: true},
+		paneSpec{title: "规则集本地缓存状态", body: leftBody, active: true},
 		paneSpec{title: "规则集源与同步调度配置", body: metaBody},
 	)
 }
 
 func (m Model) renderRouteServerRules(w, h int) string {
+	leftW := w
+	if w >= wideBreakpoint {
+		leftW, _ = splitWidths(w, routeListRatio, 0, 0)
+	}
+	ruleBtns := renderToolbarWrap(viewportContentWidth(leftW),
+		m.zones.mark("route:add", m.theme.btnPrimary("+ 新增")),
+		m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
+	)
 	if len(m.serverRules) == 0 {
-		empty := centerBlock(m.theme.muted.Render("暂无服务端规则 — 按 Enter 或点击「快捷操作 a」新增规则。"), viewportContentWidth(w), max(h-cardChromeLines, 3))
-		return m.theme.renderCardSized("服务端出站分流规则", empty, w, h, true)
+		emptyMsg := centerBlock(m.theme.muted.Render("暂无服务端规则 — 点击下方「+ 新增」添加。"), viewportContentWidth(w), max(h-cardChromeLines-2, 2))
+		emptyBody := pinBottomInCard(emptyMsg, renderToolbarWrap(viewportContentWidth(w),
+			m.zones.mark("route:add", m.theme.btnPrimary("+ 新增")),
+			m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
+		), h, true)
+		return m.theme.renderCardSized("服务端出站分流规则", emptyBody, w, h, true)
 	}
 	lines := []string{m.theme.tableHead.Render("  " +
 		padVisualRight("ID", 14) + " " +
@@ -1294,6 +1387,12 @@ func (m Model) renderRouteServerRules(w, h int) string {
 		}
 		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
+	leftBody := strings.Join(lines, "\n")
+	if w >= wideBreakpoint {
+		leftBody = pinBottomInCard(leftBody, ruleBtns, h, true)
+	} else {
+		leftBody = leftBody + "\n\n" + ruleBtns
+	}
 	idx := safeIndex(m.routeCursor, len(m.serverRules))
 	sel := m.serverRules[idx]
 	detail := []string{
@@ -1305,18 +1404,30 @@ func (m Model) renderRouteServerRules(w, h int) string {
 		m.theme.kv("域名匹配", orDash(strings.Join(sel.Domains, ", "))),
 		m.theme.kv("IP 网段", orDash(strings.Join(sel.IPCIDRs, ", "))),
 		"",
-		m.theme.muted.Render("提示：按 a 新增规则或上移/下移优先级 · 按 Del 安全删除"),
+		m.theme.muted.Render("提示：按 a 上移/下移优先级 · 按 Del 安全删除"),
 	}
 	return renderSplitPanes(m.theme, w, h, routeListRatio,
-		paneSpec{title: "服务端出站分流规则", body: strings.Join(lines, "\n"), active: true},
+		paneSpec{title: "服务端出站分流规则", body: leftBody, active: true},
 		paneSpec{title: "规则详情 · " + sel.ID, body: strings.Join(detail, "\n")},
 	)
 }
 
 func (m Model) renderRouteCustomRules(w, h int) string {
+	leftW := w
+	if w >= wideBreakpoint {
+		leftW, _ = splitWidths(w, routeListRatio, 0, 0)
+	}
+	ruleBtns := renderToolbarWrap(viewportContentWidth(leftW),
+		m.zones.mark("route:add", m.theme.btnPrimary("+ 新增")),
+		m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
+	)
 	if len(m.customRules) == 0 {
-		empty := centerBlock(m.theme.muted.Render("暂无自定义规则 — 按 Enter 或点击「快捷操作 a」新增规则。"), viewportContentWidth(w), max(h-cardChromeLines, 3))
-		return m.theme.renderCardSized("高优先级自定义规则", empty, w, h, true)
+		emptyMsg := centerBlock(m.theme.muted.Render("暂无自定义规则 — 点击下方「+ 新增」添加。"), viewportContentWidth(w), max(h-cardChromeLines-2, 2))
+		emptyBody := pinBottomInCard(emptyMsg, renderToolbarWrap(viewportContentWidth(w),
+			m.zones.mark("route:add", m.theme.btnPrimary("+ 新增")),
+			m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
+		), h, true)
+		return m.theme.renderCardSized("高优先级自定义规则", emptyBody, w, h, true)
 	}
 	lines := []string{m.theme.tableHead.Render("  " +
 		padVisualRight("ID", 14) + " " +
@@ -1342,10 +1453,16 @@ func (m Model) renderRouteCustomRules(w, h int) string {
 		}
 		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
+	leftBody := strings.Join(lines, "\n")
+	if w >= wideBreakpoint {
+		leftBody = pinBottomInCard(leftBody, ruleBtns, h, true)
+	} else {
+		leftBody = leftBody + "\n\n" + ruleBtns
+	}
 	idx := safeIndex(m.routeCursor, len(m.customRules))
 	sel := m.customRules[idx]
 	detail := []string{
-		m.theme.kv("优先级序号", fmt.Sprintf("#%d / 共 %d 条（优先于预设）", idx+1, len(m.customRules))),
+		m.theme.kv("优先级序号", fmt.Sprintf("#%d / 共 %d 条（优先于档位）", idx+1, len(m.customRules))),
 		m.theme.kv("规则 ID / 名称", fmt.Sprintf("%s / %s", sel.ID, orDash(sel.Name))),
 		m.theme.kv("生效范围", displayRuleScope(sel.Scope)),
 		m.theme.kv("状态", boolBadge(m.theme, sel.Enabled, "已启用", "已禁用")),
@@ -1354,18 +1471,30 @@ func (m Model) renderRouteCustomRules(w, h int) string {
 		m.theme.kv("域名匹配", orDash(strings.Join(sel.Domains, ", "))),
 		m.theme.kv("IP 网段", orDash(strings.Join(sel.IPCIDRs, ", "))),
 		"",
-		m.theme.muted.Render("提示：按 a 新增规则或上移/下移优先级 · 按 Del 安全删除"),
+		m.theme.muted.Render("提示：按 a 上移/下移优先级 · 按 Del 安全删除"),
 	}
 	return renderSplitPanes(m.theme, w, h, routeListRatio,
-		paneSpec{title: "高优先级自定义规则", body: strings.Join(lines, "\n"), active: true},
+		paneSpec{title: "高优先级自定义规则", body: leftBody, active: true},
 		paneSpec{title: "规则详情 · " + sel.ID, body: strings.Join(detail, "\n")},
 	)
 }
 
 func (m Model) renderRouteOutbounds(w, h int) string {
+	leftW := w
+	if w >= wideBreakpoint {
+		leftW, _ = splitWidths(w, routeListRatio, 0, 0)
+	}
+	obBtns := renderToolbarWrap(viewportContentWidth(leftW),
+		m.zones.mark("route:add", m.theme.btnPrimary("+ 新增")),
+		m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
+	)
 	if len(m.outbounds) == 0 {
-		empty := centerBlock(m.theme.muted.Render("暂无外部出口 — 按 Enter 或点击「快捷操作 a」添加 SOCKS / WireGuard / VLESS 等出口。"), viewportContentWidth(w), max(h-cardChromeLines, 3))
-		return m.theme.renderCardSized("外部自定义出口", empty, w, h, true)
+		emptyMsg := centerBlock(m.theme.muted.Render("暂无外部出口 — 点击下方「+ 新增」添加 SOCKS / WireGuard / VLESS 等出口。"), viewportContentWidth(w), max(h-cardChromeLines-2, 2))
+		emptyBody := pinBottomInCard(emptyMsg, renderToolbarWrap(viewportContentWidth(w),
+			m.zones.mark("route:add", m.theme.btnPrimary("+ 新增")),
+			m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
+		), h, true)
+		return m.theme.renderCardSized("外部自定义出口", emptyBody, w, h, true)
 	}
 	lines := []string{m.theme.tableHead.Render("  " +
 		padVisualRight("标签", 14) + " " +
@@ -1392,6 +1521,12 @@ func (m Model) renderRouteOutbounds(w, h int) string {
 		}
 		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
+	leftBody := strings.Join(lines, "\n")
+	if w >= wideBreakpoint {
+		leftBody = pinBottomInCard(leftBody, obBtns, h, true)
+	} else {
+		leftBody = leftBody + "\n\n" + obBtns
+	}
 	sel := m.outbounds[safeIndex(m.routeCursor, len(m.outbounds))]
 	detail := []string{
 		m.theme.kv("出口标签", sel.Tag),
@@ -1401,15 +1536,19 @@ func (m Model) renderRouteOutbounds(w, h int) string {
 		m.theme.kv("认证用户", orDash(sel.Username)),
 		m.theme.kv("扩展选项数量", fmt.Sprintf("%d 项", len(sel.Options))),
 		"",
-		m.theme.muted.Render("提示：按 a 添加出口 · 按 Del 安全删除（凭据不会明文展示）"),
+		m.theme.muted.Render("提示：按 Del 安全删除（凭据不会明文展示）"),
 	}
 	return renderSplitPanes(m.theme, w, h, routeListRatio,
-		paneSpec{title: "外部自定义出口", body: strings.Join(lines, "\n"), active: true},
+		paneSpec{title: "外部自定义出口", body: leftBody, active: true},
 		paneSpec{title: "出口详情 · " + sel.Tag, body: strings.Join(detail, "\n")},
 	)
 }
 
 func (m Model) renderRouteTunnelWARP(w, h int) string {
+	leftW, rightW := w, w
+	if w >= wideBreakpoint {
+		leftW, rightW = splitWidths(w, routeTunnelRatio, 0, 0)
+	}
 	warpBody := m.theme.muted.Render("未加载 WARP 状态")
 	cfBody := m.theme.muted.Render("未加载固定隧道状态")
 	if m.rawState != nil {
@@ -1419,8 +1558,7 @@ func (m Model) renderRouteTunnelWARP(w, h int) string {
 			m.theme.kv("接入地址", orDash(wp.Endpoint)),
 			m.theme.kv("本地 IPv4 / IPv6", fmt.Sprintf("%s / %s", orDash(wp.LocalV4), orDash(wp.LocalV6))),
 			m.theme.kv("Reserved", fmt.Sprintf("%v", wp.Reserved)),
-			"",
-			m.theme.muted.Render("按 Enter 或「快捷操作 a」注册新设备、导入自有凭据或启停 WARP"),
+			m.theme.muted.Render("启停可在「更多操作 a」切换"),
 		}, "\n")
 		cf := m.rawState.Tunnel.Cloudflared
 		cfBody = strings.Join([]string{
@@ -1429,9 +1567,17 @@ func (m Model) renderRouteTunnelWARP(w, h int) string {
 			m.theme.kv("协议 / 抗量子", fmt.Sprintf("%s / %s", orDash(cf.Protocol), boolLabel(cf.PostQuantum))),
 			m.theme.kv("CDN 优选地址", orDash(cf.CDNAddress)),
 			m.theme.kv("CDN 多优选", orDash(strings.Join(cf.CDNAddresses, ", "))),
-			"",
-			m.theme.muted.Render("按 Enter 或「快捷操作 a」配置内置 Cloudflare 固定隧道或启停"),
+			m.theme.muted.Render("启停可在「更多操作 a」切换"),
 		}, "\n")
+	}
+	warpBtn := renderToolbarWrap(viewportContentWidth(leftW), m.zones.mark("route:warp", m.theme.btnPrimary("配置 WARP")))
+	cfBtn := renderToolbarWrap(viewportContentWidth(rightW), m.zones.mark("route:tunnel", m.theme.btnSecondary("配置固定隧道")))
+	if w >= wideBreakpoint {
+		warpBody = pinBottomInCard(warpBody, warpBtn, h, true)
+		cfBody = pinBottomInCard(cfBody, cfBtn, h, true)
+	} else {
+		warpBody = warpBody + "\n" + warpBtn
+		cfBody = cfBody + "\n" + cfBtn
 	}
 	return renderSplitPanes(m.theme, w, h, routeTunnelRatio,
 		paneSpec{title: "WARP 出口", body: warpBody, active: true},

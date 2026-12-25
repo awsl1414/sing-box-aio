@@ -49,6 +49,46 @@ func (m Model) updateSubscription(kp tea.KeyPressMsg, key string) (tea.Model, te
 	}
 }
 
+func (m *Model) pushSubscriptionFromSubView() tea.Cmd {
+	glOn := m.rawState != nil && m.rawState.Subscription.GitLab.Enabled
+	tgOn := m.rawState != nil && m.rawState.Subscription.Telegram.Enabled
+	if glOn && tgOn {
+		return m.openActionMenu(
+			"推送订阅",
+			"选择要同步推送的远端通道",
+			helpSubscription,
+			[]actionItem{
+				{Label: "推送至 GitLab 私有仓库", Desc: "提交最新订阅文件并更新直链", Value: "gitlab"},
+				{Label: "推送至 Telegram 机器人", Desc: "发送当前订阅信息到绑定会话", Value: "telegram"},
+			},
+			func(choice string) tea.Cmd {
+				switch choice {
+				case "gitlab":
+					return m.runGitLabPushCmd()
+				case "telegram":
+					return m.runAction("正在推送至 Telegram...", "Telegram 订阅推送完成", false, func(ctx context.Context) error {
+						_, err := m.svc.SubTelegramPush(ctx, "")
+						return err
+					})
+				default:
+					return nil
+				}
+			},
+		)
+	}
+	if glOn {
+		return m.runGitLabPushCmd()
+	}
+	if tgOn {
+		return m.runAction("正在推送至 Telegram...", "Telegram 订阅推送完成", false, func(ctx context.Context) error {
+			_, err := m.svc.SubTelegramPush(ctx, "")
+			return err
+		})
+	}
+	m.setNotice(noticeWarn, "当前未启用 GitLab 或 Telegram 推送，请在「更多操作 a」中配置")
+	return m.clearNoticeLater()
+}
+
 func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 	subToggleLabel := "启动订阅服务"
 	subToggleDesc := "对外提供自动更新的订阅链接"
@@ -518,8 +558,10 @@ func (m Model) renderSubscription(w int) string {
 
 	subURL := orDash(m.subEndpointURL())
 	var leftLines []string
+	pushEnabled := false
 	if m.status != nil {
 		sub := m.status.Subscription
+		pushEnabled = sub.GitLabEnabled || sub.TelegramEnabled
 		svcBadge := m.theme.statusBadge("stop", "已禁用")
 		if sub.Enabled {
 			if sub.Service.Active {
@@ -528,10 +570,18 @@ func (m Model) renderSubscription(w int) string {
 				svcBadge = m.theme.statusBadge("stop", "已停止")
 			}
 		}
+		tierText := "-"
+		if m.rawState != nil {
+			tierText = displayRoutingTierSummary(
+				m.rawState.Routing.ClientProfile.Preset,
+				m.rawState.Routing.ClientProfile.BlockAds,
+			)
+		}
 		leftLines = append(leftLines,
 			m.theme.accent.Render(wrapTextVisual(subURL, leftInnerW)),
 			"",
 			m.theme.kv("服务状态", svcBadge),
+			m.theme.kv("分流档位", m.theme.accent.Render(tierText)),
 			m.theme.kv("监听地址", orDash(sub.Listen)),
 			m.theme.kv("安全模式", displayTLSMode(sub.TLSMode)),
 			m.theme.kv("远端推送", fmt.Sprintf("GitLab %s · Telegram %s",
@@ -543,10 +593,15 @@ func (m Model) renderSubscription(w int) string {
 		leftLines = append(leftLines, m.theme.muted.Render("未加载订阅状态"))
 	}
 
-	subBtns := renderToolbar(
-		m.zones.mark("sub:copy", m.theme.btnPrimary("复制订阅 c")),
-		m.zones.mark("sub:menu", m.theme.btnSecondary("快捷操作 a")),
-	)
+	btns := []string{
+		m.zones.mark("sub:copy", m.theme.btnPrimary("复制订阅链接 c")),
+		m.zones.mark("sub:preset", m.theme.btnSecondary("切换分流档位")),
+	}
+	if pushEnabled {
+		btns = append(btns, m.zones.mark("sub:push", m.theme.btnSecondary("推送订阅")))
+	}
+	btns = append(btns, m.zones.mark("sub:menu", m.theme.btnSecondary("更多操作 a")))
+	subBtns := renderToolbarWrap(leftInnerW, btns...)
 	leftLines = append(leftLines, "", subBtns)
 
 	if len(m.gitlabLinks) > 0 {

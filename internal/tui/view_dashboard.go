@@ -49,6 +49,13 @@ func (m Model) updateDashboard(key string) (tea.Model, tea.Cmd) {
 		m.activeTab = viewSubscription
 		m.refreshSubPreview()
 		return m, nil
+	case "c":
+		return m, m.copySubscriptionFromDashboard()
+	case "d":
+		if m.busy {
+			return m, nil
+		}
+		return m, m.runDoctorCmd(sys.DoctorOptions{})
 	case "a":
 		return m, m.openDashboardActionMenu()
 	default:
@@ -84,13 +91,29 @@ func (m *Model) openWelcomeActionMenu() tea.Cmd {
 	)
 }
 
+func (m *Model) copySubscriptionFromDashboard() tea.Cmd {
+	subURL := strings.TrimSpace(m.subEndpointURL())
+	if subURL == "" && m.status != nil {
+		subURL = strings.TrimSpace(m.status.Subscription.PublicURL)
+	}
+	return m.copyToClipboard(subURL, "订阅链接")
+}
+
+func (m *Model) reloadCoreCmd() tea.Cmd {
+	return m.runAction("正在重载代理服务...", "代理服务已平滑重载", true, func(ctx context.Context) error {
+		_, err := m.svc.CoreReload(ctx)
+		return err
+	})
+}
+
 func (m *Model) openDashboardActionMenu() tea.Cmd {
 	return m.openActionMenu(
-		"仪表盘快捷操作",
-		"选择要执行的常用操作",
+		"仪表盘更多操作",
+		"中低频操作与排查工具（常用操作已在首页直出）",
 		helpDashboard,
 		[]actionItem{
 			{Label: "查看订阅与二维码", Desc: "直达订阅页复制链接或扫码导入", Value: "sub"},
+			{Label: "切换分流档位", Desc: "极简 / 均衡推荐 / 精细全分组", Value: "preset"},
 			{Label: "平滑重载服务", Desc: "校验配置并热重载代理服务", Value: "reload"},
 			{Label: "只读网络体检", Desc: "检查系统加速能力与当前网络状况", Value: "doctor"},
 			{Label: "指定目标网络体检", Desc: "填写目标地址与端口执行连通探测", Value: "doctor_form"},
@@ -102,11 +125,10 @@ func (m *Model) openDashboardActionMenu() tea.Cmd {
 				m.activeTab = viewSubscription
 				m.refreshSubPreview()
 				return nil
+			case "preset":
+				return m.openQuickPresetMenu()
 			case "reload":
-				return m.runAction("正在重载代理服务...", "代理服务已平滑重载", true, func(ctx context.Context) error {
-					_, err := m.svc.CoreReload(ctx)
-					return err
-				})
+				return m.reloadCoreCmd()
 			case "doctor":
 				return m.runDoctorCmd(sys.DoctorOptions{})
 			case "doctor_form":
@@ -618,11 +640,32 @@ func (m Model) renderDashboard(w int) string {
 	} else if st.Subscription.Service.State != "" && st.Subscription.Service.State != "inactive" {
 		subSvc = m.theme.statusBadge("warn", "异常")
 	}
-	subAddrMax := max(rightBotInnerW-12, 20)
+	subAddrVal := strings.TrimSpace(m.subEndpointURL())
+	if subAddrVal == "" {
+		subAddrVal = strings.TrimSpace(st.Subscription.PublicURL)
+	}
+	subURLDisplay := orDash(subAddrVal)
+	if subAddrVal != "" {
+		urlMaxW := max(rightBotInnerW-10, 20)
+		// 高度紧凑（如 100×30 且带证书预警横幅）时单行截断，避免长 URL 折行挤掉底边与按钮（完整链接在「5 订阅与通知」展示）。
+		if ctx.bodyH >= 28 {
+			subURLDisplay = wrapTextVisual(subAddrVal, urlMaxW)
+		} else {
+			subURLDisplay = truncateVisual(subAddrVal, urlMaxW)
+		}
+	}
+	tierText := "-"
+	if m.rawState != nil {
+		tierText = displayRoutingTierSummary(
+			m.rawState.Routing.ClientProfile.Preset,
+			m.rawState.Routing.ClientProfile.BlockAds,
+		)
+	}
 	subBody := strings.Join([]string{
 		m.theme.kv("订阅服务", subSvc),
+		m.theme.kv("分流档位", m.theme.accent.Render(tierText)),
 		m.theme.kv("监听/安全", fmt.Sprintf("%s (%s)", orDash(st.Subscription.Listen), displayTLSMode(st.Subscription.TLSMode))),
-		m.theme.kv("对外地址", truncateVisual(orDash(st.Subscription.PublicURL), subAddrMax)),
+		m.theme.kv("通用链接", subURLDisplay),
 		m.theme.kv("远端推送", fmt.Sprintf("GitLab %s · Telegram %s", boolText(m.theme, st.Subscription.GitLabEnabled, "已启用", "已禁用"), boolText(m.theme, st.Subscription.TelegramEnabled, "已启用", "已禁用"))),
 	}, "\n")
 
@@ -647,10 +690,13 @@ func (m Model) renderDashboard(w int) string {
 		m.theme.kv("预警阈值", fmt.Sprintf("到期前 %d 天", st.WarnBeforeDays)),
 	}, "\n")
 
-	actionBar := renderToolbar(
-		m.zones.mark("dash:sub", m.theme.btnPrimary("查看订阅 Enter")),
-		m.zones.mark("dash:menu", m.theme.btnSecondary("快捷操作 a")),
-		m.zones.mark("dash:doctor", m.theme.btnSecondary("网络体检")),
+	actionBar := renderToolbarWrap(leftBotInnerW,
+		m.zones.mark("dash:copy", m.theme.btnPrimary("复制订阅链接 c")),
+		m.zones.mark("dash:sub", m.theme.btnSecondary("订阅与二维码")),
+		m.zones.mark("dash:preset", m.theme.btnSecondary("切换分流档位")),
+		m.zones.mark("dash:reload", m.theme.btnSecondary("重载生效")),
+		m.zones.mark("dash:doctor", m.theme.btnSecondary("网络体检 d")),
+		m.zones.mark("dash:menu", m.theme.btnSecondary("更多操作 a")),
 	)
 
 	rightSubCert := subBody + "\n" + m.theme.renderDivider(rightBotInnerW) + "\n" + certBody
@@ -874,10 +920,7 @@ func (m Model) renderDashboardInitSuccess(w int) string {
 	copyBtn := m.zones.mark("success:copy", m.theme.btnPrimary("复制订阅链接 c"))
 	enterBtn := m.zones.mark("success:enter", m.theme.btnSecondary("进入主管理面板 Enter"))
 	subBtn := m.zones.mark("success:sub", m.theme.btnSecondary("查看全部订阅格式 s"))
-	btnRow := renderToolbar(copyBtn, enterBtn, subBtn)
-	if lipgloss.Width(btnRow) > innerWidth {
-		btnRow = renderToolbar(copyBtn, subBtn) + "\n" + enterBtn
-	}
+	btnRow := renderToolbarWrap(innerWidth, copyBtn, enterBtn, subBtn)
 
 	var lines []string
 	lines = append(lines, headerLines...)

@@ -459,11 +459,13 @@ func (m *Model) refreshOverridePreview() {
 	m.coreOverride.SetContent(string(b))
 }
 
+const coreLogBarRows = 2 // 刷新按钮行 + 分隔空行
+
 func (m Model) renderCore(w int) string {
 	ctx := m.layoutContext()
 	ctx.contentW = w
 	ctx.useSidebar = w >= sidebarBreakpoint
-	menuBtn := m.zones.mark("core:menu", m.theme.btnPrimary("快捷操作 a"))
+	menuBtn := m.zones.mark("core:menu", m.theme.btnSecondary("更多操作 a"))
 	summary := []string{
 		fmt.Sprintf("子页 %d/%d", int(m.coreSub)+1, int(coreSubCount)),
 	}
@@ -486,7 +488,7 @@ func (m Model) renderCore(w int) string {
 			zonePrefix:  "core:sub:",
 			sidebarZone: "core:sidebar",
 			actionBtn:   menuBtn,
-			actionLabel: "快捷操作 a",
+			actionLabel: "更多操作 a",
 			summary:     summary,
 		},
 		func(mainW, mainH int) string {
@@ -510,16 +512,26 @@ func (m Model) renderCore(w int) string {
 					m.theme.kv("程序路径", binPath),
 					m.theme.kv("配置路径", cfgPath),
 				}
-				leftHint := m.theme.muted.Render("按 Enter 或「快捷操作 a」启停、校验或升级内核")
+				leftW := mainW
+				if mainW >= wideBreakpoint {
+					leftW, _ = splitWidths(mainW, coreDetailRatio, 0, 0)
+				}
+				svcBtns := renderToolbarWrap(viewportContentWidth(leftW),
+					m.zones.mark("core:reload", m.theme.btnPrimary("重载配置")),
+					m.zones.mark("core:restart", m.theme.btnSecondary("重启服务")),
+					m.zones.mark("core:check", m.theme.btnSecondary("配置校验")),
+					m.zones.mark("core:upgrade", m.theme.btnSecondary("安装/升级")),
+				)
+				footerBlock := svcBtns + "\n" + m.theme.muted.Render("提示：停服与卸载等高危操作位于「更多操作 a」（需二次确认）")
 				leftBody := strings.Join(leftLines, "\n")
 				if mainW >= wideBreakpoint {
-					leftBody = pinBottomInCard(leftBody, leftHint, mainH, true)
+					leftBody = pinBottomInCard(leftBody, footerBlock, mainH, true)
 				} else {
-					leftBody = leftBody + "\n\n" + leftHint
+					leftBody = leftBody + "\n\n" + footerBlock
 				}
 				rightLines := []string{
 					m.theme.tableHead.Render("常用运维指引"),
-					"  • 修改配置后优先选择「平滑重载」，不中断已有连接",
+					"  • 修改配置后优先选择「重载配置」，不中断已有连接",
 					"  • 变更失败时系统会自动执行静态校验并回滚至上一版本",
 					"  • 升级内核前会先校验现有配置兼容性，最低要求 1.14+",
 					"",
@@ -531,12 +543,16 @@ func (m Model) renderCore(w int) string {
 				)
 
 			case coreSubLogs:
-				content := clampLinesCount(m.logViewport.View(), viewportBoxHeight(mainH, 0))
+				logBtn := renderToolbarWrap(viewportContentWidth(mainW),
+					m.zones.mark("core:logs", m.theme.btnPrimary("刷新日志")),
+				)
+				logH := viewportBoxHeight(mainH, coreLogBarRows)
+				content := clampLinesCount(m.logViewport.View(), logH)
 				if m.logContent == "" {
-					msg := m.theme.muted.Render("按 Enter 或「快捷操作 a」选择「刷新最新运行日志」查看最近 120 行日志")
-					content = centerBlock(msg, viewportContentWidth(mainW), viewportBoxHeight(mainH, 0))
+					msg := m.theme.muted.Render("点击上方「刷新日志」或按 a 读取最近 120 行服务日志")
+					content = centerBlock(msg, viewportContentWidth(mainW), logH)
 				}
-				return m.theme.renderCardSized(fmt.Sprintf("运行日志（%d%%）", int(m.logViewport.ScrollPercent()*100)), content, mainW, mainH, true)
+				return m.theme.renderCardSized(fmt.Sprintf("运行日志（%d%%）", int(m.logViewport.ScrollPercent()*100)), logBtn+"\n\n"+content, mainW, mainH, true)
 
 			case coreSubAPI:
 				var leftLines []string
@@ -556,7 +572,19 @@ func (m Model) renderCore(w int) string {
 							m.theme.kv("累计流量", fmt.Sprintf("↓%s  ↑%s", formatBytes(m.status.API.DownloadTotal), formatBytes(m.status.API.UploadTotal))),
 						)
 					}
-					leftLines = append(leftLines, "", m.theme.muted.Render("按 Enter 或「快捷操作 a」配置管理接口与 Web 面板"))
+				}
+				leftW := mainW
+				if mainW >= wideBreakpoint {
+					leftW, _ = splitWidths(mainW, coreDetailRatio, 0, 0)
+				}
+				apiBtn := renderToolbarWrap(viewportContentWidth(leftW),
+					m.zones.mark("core:api", m.theme.btnPrimary("配置 API / 面板")),
+				)
+				leftBody := strings.Join(leftLines, "\n")
+				if mainW >= wideBreakpoint {
+					leftBody = pinBottomInCard(leftBody, apiBtn, mainH, true)
+				} else {
+					leftBody = leftBody + "\n\n" + apiBtn
 				}
 				rightLines := []string{
 					m.theme.tableHead.Render("访问与安全建议"),
@@ -565,7 +593,7 @@ func (m Model) renderCore(w int) string {
 					"  • 关闭管理接口不影响任何代理节点正常工作",
 				}
 				return renderSplitPanes(m.theme, mainW, mainH, coreDetailRatio,
-					paneSpec{title: "管理接口 (Control API) 与 Web 面板", body: strings.Join(leftLines, "\n"), active: true},
+					paneSpec{title: "管理接口 (Control API) 与 Web 面板", body: leftBody, active: true},
 					paneSpec{title: "面板访问与安全指引", body: strings.Join(rightLines, "\n")},
 				)
 
@@ -574,21 +602,28 @@ func (m Model) renderCore(w int) string {
 					m.theme.kv("主状态文件", m.statePath),
 					"",
 					m.theme.tableHead.Render("维护能力说明"),
-					"  • 导出配置快照：默认对密码与令牌脱敏，方便排障分享",
-					"  • 导入配置快照：自动校验格式并二次确认，失败自动回滚",
-					"  • 自定义 JSON 覆写：仅用于高级调试，保存前经内核校验",
-					"  • 安全卸载：支持仅卸载服务保留配置，或彻底清空全部数据",
-					"",
-					m.theme.muted.Render("按 Enter 或点击「快捷操作 a」执行维护操作"),
+					"  • 导出备份：默认对密码与令牌脱敏，方便排障分享",
+					"  • 导入恢复：自动校验格式并二次确认，失败自动回滚",
+					"  • 编辑覆写：仅用于高级调试，保存前经内核校验",
+					"  • 安全卸载：位于「更多操作 a」（需二次确认防误触）",
 				}, "\n")
+				leftW := mainW
 				if mainW >= wideBreakpoint {
+					leftW, _ = splitWidths(mainW, coreStateRatio, 0, 0)
+				}
+				stateBtns := renderToolbarWrap(viewportContentWidth(leftW),
+					m.zones.mark("core:export", m.theme.btnPrimary("导出备份")),
+					m.zones.mark("core:override", m.theme.btnSecondary("编辑覆写")),
+				)
+				if mainW >= wideBreakpoint {
+					metaBody := pinBottomInCard(meta, stateBtns, mainH, true)
 					ovContent := clampLinesCount(m.coreOverride.View(), viewportBoxHeight(mainH, 0))
 					return renderSplitPanes(m.theme, mainW, mainH, coreStateRatio,
-						paneSpec{title: "配置维护与安全卸载", body: meta},
+						paneSpec{title: "配置维护与安全卸载", body: metaBody},
 						paneSpec{title: "高级自定义 JSON 覆写预览", body: ovContent, active: true},
 					)
 				}
-				metaCard := m.theme.renderCard("配置维护与安全卸载", meta, mainW, false)
+				metaCard := m.theme.renderCard("配置维护与安全卸载", meta+"\n\n"+stateBtns, mainW, false)
 				remH := max(mainH-len(strings.Split(metaCard, "\n")), cardChromeLines+1)
 				ovContent := clampLinesCount(m.coreOverride.View(), viewportBoxHeight(remH, 0))
 				return metaCard + "\n" + m.theme.renderCardSized("高级自定义 JSON 覆写预览", ovContent, mainW, remH, true)

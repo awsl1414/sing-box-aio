@@ -293,6 +293,56 @@ func renderToolbar(btns ...string) string {
 	return strings.Join(kept, toolbarGap)
 }
 
+// renderToolbarWrap 按视觉列宽以按钮为原子单位自动折行排列 L1 胶囊按钮，
+// 避免窄屏截断按钮文字或拆断私有 CSI 鼠标热区标记。
+func renderToolbarWrap(maxW int, btns ...string) string {
+	kept := make([]string, 0, len(btns))
+	for _, b := range btns {
+		if strings.TrimSpace(b) != "" {
+			kept = append(kept, b)
+		}
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	if maxW <= 0 {
+		return strings.Join(kept, toolbarGap)
+	}
+	gapW := lipgloss.Width(toolbarGap)
+	var lines []string
+	cur := ""
+	curW := 0
+	for _, b := range kept {
+		bw := lipgloss.Width(b)
+		if cur == "" {
+			cur = b
+			curW = bw
+			continue
+		}
+		if curW+gapW+bw > maxW {
+			lines = append(lines, cur)
+			cur = b
+			curW = bw
+			continue
+		}
+		cur += toolbarGap + b
+		curW += gapW + bw
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// displayRoutingTierSummary 汇总当前客户端分流档位与去广告状态（仪表盘与订阅页共用）。
+func displayRoutingTierSummary(preset string, blockAds bool) string {
+	ad := "关"
+	if blockAds {
+		ad = "开"
+	}
+	return fmt.Sprintf("%s · 去广告:%s", displayRoutePreset(preset), ad)
+}
+
 // viewportBoxHeight 根据可用高度与额外卡片内头部行数计算滚动视口高度。
 func viewportBoxHeight(availH, extraChromeLines int) int {
 	return max(availH-cardChromeLines-extraChromeLines, 2)

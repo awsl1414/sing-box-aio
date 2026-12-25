@@ -626,10 +626,24 @@ func (m Model) handleDashboardClick(zone string) (tea.Model, tea.Cmd) {
 	}
 
 	switch zone {
+	case "dash:copy":
+		return m, m.copySubscriptionFromDashboard()
 	case "dash:sub":
 		m.activeTab = viewSubscription
 		m.refreshSubPreview()
 		return m, nil
+	case "dash:preset":
+		if m.busy && m.busyWrite {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
+		return m, m.openQuickPresetMenu()
+	case "dash:reload":
+		if m.busy && m.busyWrite {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
+		return m, m.reloadCoreCmd()
 	case "dash:menu":
 		return m, m.openDashboardActionMenu()
 	case "dash:doctor":
@@ -662,6 +676,18 @@ func (m Model) handleProtocolsClick(zone string, isDouble bool) (tea.Model, tea.
 			return m, m.clearNoticeLater()
 		}
 		return m, m.toggleSelectedProtocol()
+	case "proto:edit":
+		if len(m.protocols) > 0 {
+			return m, m.openProtoEditForm(m.protocols[safeIndex(m.protoCursor, len(m.protocols))])
+		}
+	case "proto:randport":
+		if m.busy && m.busyWrite {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
+		if len(m.protocols) > 0 {
+			return m, m.randomPortSelectedProtocol(m.protocols[safeIndex(m.protoCursor, len(m.protocols))])
+		}
 	}
 	return m, nil
 }
@@ -676,7 +702,16 @@ func (m Model) handleCertsClick(zone string, isDouble bool) (tea.Model, tea.Cmd)
 		}
 		return m, nil
 	}
-	if zone == "cert:menu" {
+	switch zone {
+	case "cert:add":
+		return m, m.openCertAddMenu()
+	case "cert:bind":
+		selectedTag, _ := m.selectedCertTags()
+		return m, m.openCertBindForm(selectedTag)
+	case "cert:sync":
+		_, managedTag := m.selectedCertTags()
+		return m, m.openCertSyncForm(managedTag)
+	case "cert:menu":
 		return m, m.openCertActionMenu()
 	}
 	return m, nil
@@ -697,7 +732,7 @@ func (m Model) handleRoutingClick(zone string, isDouble bool) (tea.Model, tea.Cm
 				m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 				return m, m.clearNoticeLater()
 			}
-			return m, m.runAction("正在切换预设...", "已切换分流预设为 "+preset, true, func(ctx context.Context) error {
+			return m, m.runAction("正在切换分流档位...", "已切换分流档位为 "+displayRoutePreset(preset), true, func(ctx context.Context) error {
 				_, err := m.svc.RoutePresetSet(ctx, service.RoutePresetSetOptions{Preset: preset})
 				return err
 			})
@@ -713,7 +748,36 @@ func (m Model) handleRoutingClick(zone string, isDouble bool) (tea.Model, tea.Cm
 		}
 		return m, nil
 	}
-	if zone == "route:menu" {
+	switch zone {
+	case "route:adblock":
+		if m.busy && m.busyWrite {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
+		return m, m.toggleRouteAdblock()
+	case "route:final":
+		if m.busy && m.busyWrite {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
+		return m, m.toggleRouteFinalPolicy()
+	case "route:ipmode":
+		return m, m.openServerNetworkForm()
+	case "route:rs:sync":
+		if m.busy && m.busyWrite {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
+		return m, m.runRulesetSync()
+	case "route:rs:source":
+		return m, m.openRulesetProviderForm()
+	case "route:add":
+		return m, m.openAddRouteItemForm()
+	case "route:warp":
+		return m, m.openWARPForm()
+	case "route:tunnel":
+		return m, m.openCloudflaredForm()
+	case "route:menu":
 		return m, m.openRoutingActionMenu()
 	}
 	return m, nil
@@ -731,6 +795,18 @@ func (m Model) handleSubscriptionClick(zone string) (tea.Model, tea.Cmd) {
 	switch zone {
 	case "sub:copy":
 		return m, m.copySubscriptionFromSubView()
+	case "sub:preset":
+		if m.busy && m.busyWrite {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
+		return m, m.openQuickPresetMenu()
+	case "sub:push":
+		if m.busy && m.busyWrite {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
+		return m, m.pushSubscriptionFromSubView()
 	case "sub:menu":
 		return m, m.openSubscriptionActionMenu()
 	}
@@ -751,7 +827,45 @@ func (m Model) handleCoreClick(zone string) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if zone == "core:menu" {
+	switch zone {
+	case "core:reload":
+		if m.busy && m.busyWrite {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
+		return m, m.runAction("正在重载代理服务...", "代理服务已重载", true, func(ctx context.Context) error {
+			_, err := m.svc.CoreReload(ctx)
+			return err
+		})
+	case "core:restart":
+		if m.busy && m.busyWrite {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
+		return m, m.runAction("正在重启代理服务...", "代理服务已重启", true, func(ctx context.Context) error {
+			_, err := m.svc.CoreRestart(ctx)
+			return err
+		})
+	case "core:check":
+		if m.busy && m.busyWrite {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
+		return m, m.runAction("正在执行静态校验...", "配置静态校验通过（零弃用警告）", false, func(ctx context.Context) error {
+			return m.svc.CoreCheck(ctx, "")
+		})
+	case "core:upgrade":
+		return m, m.openCoreInstallForm()
+	case "core:logs":
+		m.coreSub = coreSubLogs
+		return m, m.fetchLogsCmd()
+	case "core:api":
+		return m, m.openCoreAPIForm()
+	case "core:export":
+		return m, m.openStateExportForm()
+	case "core:override":
+		return m, m.openOverrideEditForm()
+	case "core:menu":
 		return m, m.openCoreActionMenu()
 	}
 	return m, nil
