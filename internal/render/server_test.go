@@ -165,8 +165,21 @@ func TestRenderServerConfigPrimaryDefaults(t *testing.T) {
 
 	exp := doc["experimental"].(map[string]any)
 	cf := exp["cache_file"].(map[string]any)
-	if cf["enabled"] != true || cf["store_dns"] != true {
-		t.Fatalf("cache_file = %+v, want enabled=true & store_dns=true", cf)
+	if cf["enabled"] != true || cf["store_dns"] != true || cf["path"] != DefaultCacheDBPath {
+		t.Fatalf("cache_file = %+v, want enabled=true & store_dns=true & path=%q", cf, DefaultCacheDBPath)
+	}
+
+	customRaw, err := RenderServerConfig(st, ServerRenderOptions{CacheFilePath: "  /tmp/custom/cache.db  "})
+	if err != nil {
+		t.Fatalf("RenderServerConfig custom CacheFilePath: %v", err)
+	}
+	var customDoc map[string]any
+	if err := json.Unmarshal(customRaw, &customDoc); err != nil {
+		t.Fatalf("unmarshal custom config: %v", err)
+	}
+	customCF := customDoc["experimental"].(map[string]any)["cache_file"].(map[string]any)
+	if customCF["path"] != "/tmp/custom/cache.db" {
+		t.Fatalf("custom cache_file.path = %v, want /tmp/custom/cache.db", customCF["path"])
 	}
 }
 

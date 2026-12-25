@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -715,6 +716,31 @@ func TestInitAndStatus(t *testing.T) {
 	if len(env.schedMgr.entries) != 2 {
 		t.Fatalf("expected 2 schedules configured, got %v", env.schedMgr.entries)
 	}
+	var foundSingBoxSpec *sys.ServiceSpec
+	for i := range env.svcMgr.installed {
+		if env.svcMgr.installed[i].Name == sys.SingBoxServiceName {
+			foundSingBoxSpec = &env.svcMgr.installed[i]
+			break
+		}
+	}
+	if foundSingBoxSpec == nil {
+		t.Fatalf("expected sing-box service spec installed")
+	}
+	if foundSingBoxSpec.WorkingDirectory != sys.DefaultSingBoxWorkingDir {
+		t.Fatalf("sing-box WorkingDirectory = %q, want %q", foundSingBoxSpec.WorkingDirectory, sys.DefaultSingBoxWorkingDir)
+	}
+	wantPre := sys.FormatSyncFirewallExecStartPre("/usr/local/bin/sing-box-aio", env.statePath)
+	if !slices.Contains(foundSingBoxSpec.ExecStartPre, wantPre) {
+		t.Fatalf("sing-box ExecStartPre = %v, want to contain %q", foundSingBoxSpec.ExecStartPre, wantPre)
+	}
+	wantCacheDB := filepath.Join(env.dir, "cache.db")
+	cfgBytes, err := os.ReadFile(env.configPath)
+	if err != nil {
+		t.Fatalf("read config.json: %v", err)
+	}
+	if !strings.Contains(string(cfgBytes), wantCacheDB) {
+		t.Fatalf("expected rendered config.json to contain controlled cache_file.path %q, got:\n%s", wantCacheDB, cfgBytes)
+	}
 
 	// 再次不带 Force 执行 Init 应被拒绝。
 	if _, err := env.svc.Init(context.Background(), InitOptions{ConfigPath: env.configPath}); err == nil {
@@ -1183,6 +1209,10 @@ func TestUninstallPreserveAndPurge(t *testing.T) {
 		env := newTestEnv(t, true)
 		_ = os.MkdirAll(env.cacheDir, 0o755)
 		_ = os.WriteFile(filepath.Join(env.cacheDir, "ai.srs"), []byte("srs"), 0o644)
+		cacheDB := filepath.Join(env.dir, "cache.db")
+		_ = os.WriteFile(cacheDB, []byte("db"), 0o644)
+		_ = os.WriteFile(env.statePath+".bak", []byte("{}"), 0o600)
+		_ = os.WriteFile(env.statePath+".tmp", []byte("{}"), 0o600)
 
 		res, err := env.svc.Uninstall(context.Background(), UninstallOptions{Purge: true})
 		if err != nil {
@@ -1191,10 +1221,119 @@ func TestUninstallPreserveAndPurge(t *testing.T) {
 		if !res.Purge {
 			t.Fatalf("expected Purge=true")
 		}
-		for _, path := range []string{env.configPath, env.statePath, env.certDir, env.cacheDir} {
+		for _, path := range []string{env.configPath, env.statePath, env.statePath + ".bak", env.statePath + ".tmp", cacheDB, env.certDir, env.cacheDir} {
 			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("expected %s removed on purge, err=%v", path, err)
 			}
 		}
 	})
+
+	t.Run("purge guards external cert, keeps non-empty parent dir, preserves bbr sysctl, and uses FirewallCleanup", func(t *testing.T) {
+		root := t.TempDir()
+		extDir := t.TempDir()
+		extCert := filepath.Join(extDir, "fullchain.pem")
+		extKey := filepath.Join(extDir, "privkey.pem")
+		_ = os.WriteFile(extCert, []byte("ext-cert"), 0o644)
+		_ = os.WriteFile(extKey, []byte("ext-key"), 0o600)
+
+		statePath := filepath.Join(root, "etc/sing-box-aio/state.json")
+		configPath := filepath.Join(root, "etc/sing-box/config.json")
+		certDir := filepath.Join(root, "etc/sing-box-aio/certs")
+		cacheDir := filepath.Join(root, "var/lib/sing-box-aio/rulesets")
+		cacheDB := filepath.Join(root, "var/lib/sing-box-aio/cache.db")
+		bbrPath := filepath.Join(root, "etc/sysctl.d/99-sing-box-aio-bbr.conf")
+		extraUserFile := filepath.Join(root, "etc/sing-box/user-notes.txt")
+
+		for _, dir := range []string{filepath.Dir(statePath), filepath.Dir(configPath), certDir, cacheDir, filepath.Dir(bbrPath)} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = os.WriteFile(configPath, []byte("{}"), 0o640)
+		_ = os.WriteFile(cacheDB, []byte("db"), 0o644)
+		_ = os.WriteFile(bbrPath, []byte("net.ipv4.tcp_congestion_control = bbr\n"), 0o644)
+		_ = os.WriteFile(extraUserFile, []byte("keep me"), 0o644)
+
+		store := state.NewStore(statePath)
+		st, err := state.DefaultState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Core.ConfigPath = configPath
+		st.Routing.Ruleset.CacheDir = cacheDir
+		st.Certificates.SelfSigned.CertPath = extCert
+		st.Certificates.SelfSigned.KeyPath = extKey
+		if err := store.Save(st); err != nil {
+			t.Fatal(err)
+		}
+
+		fw := newFakeFirewall()
+		multiCleanupCalls := 0
+		svc := NewService(Deps{
+			Store:      store,
+			SysRootDir: root,
+			Firewall:   fw,
+			FirewallCleanup: func(_ context.Context) error {
+				multiCleanupCalls++
+				return nil
+			},
+			CertDir: certDir,
+		})
+
+		res, err := svc.Uninstall(context.Background(), UninstallOptions{Purge: true})
+		if err != nil {
+			t.Fatalf("Uninstall purge failed: %v", err)
+		}
+		if multiCleanupCalls != 1 || fw.cleaned != 0 {
+			t.Fatalf("expected FirewallCleanup called once instead of single backend, multi=%d single=%d", multiCleanupCalls, fw.cleaned)
+		}
+		if _, err := os.Stat(extCert); err != nil {
+			t.Fatalf("external cert must NOT be deleted: %v", err)
+		}
+		if _, err := os.Stat(extKey); err != nil {
+			t.Fatalf("external key must NOT be deleted: %v", err)
+		}
+		if _, err := os.Stat(bbrPath); err != nil {
+			t.Fatalf("BBR sysctl conf must NOT be deleted: %v", err)
+		}
+		if _, err := os.Stat(extraUserFile); err != nil {
+			t.Fatalf("user file in non-empty /etc/sing-box must NOT be deleted: %v", err)
+		}
+		if _, err := os.Stat(filepath.Dir(statePath)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected empty parent dir %s removed", filepath.Dir(statePath))
+		}
+		if _, err := os.Stat(filepath.Dir(cacheDB)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected empty parent dir %s removed", filepath.Dir(cacheDB))
+		}
+		for _, wantPreserved := range []string{extCert, extKey, bbrPath} {
+			if !slices.Contains(res.Preserved, wantPreserved) {
+				t.Fatalf("Preserved = %v, want to contain %q", res.Preserved, wantPreserved)
+			}
+		}
+	})
+}
+
+func TestSyncFirewallDoesNotTouchServiceManager(t *testing.T) {
+	env := newTestEnv(t, true)
+	res, err := env.svc.SyncFirewall(context.Background())
+	if err != nil {
+		t.Fatalf("SyncFirewall failed: %v", err)
+	}
+	if !res.Synced || res.Backend != string(sys.FirewallNFTables) || res.AllowCount == 0 {
+		t.Fatalf("unexpected FirewallSyncResult: %+v", res)
+	}
+	if len(env.fw.plans) != 1 {
+		t.Fatalf("expected 1 firewall Apply call, got %d", len(env.fw.plans))
+	}
+	if len(env.svcMgr.actions) != 0 {
+		t.Fatalf("SyncFirewall must NOT invoke ServiceManager, got actions=%v", env.svcMgr.actions)
+	}
+
+	// nil firewall gracefully skips
+	envNoFW := newTestEnv(t, true)
+	envNoFW.svc = NewService(Deps{Store: envNoFW.store, ServiceManager: envNoFW.svcMgr})
+	resNoFW, err := envNoFW.svc.SyncFirewall(context.Background())
+	if err != nil || resNoFW.Synced {
+		t.Fatalf("expected skipped result with nil firewall, got res=%+v err=%v", resNoFW, err)
+	}
 }

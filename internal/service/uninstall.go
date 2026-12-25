@@ -7,12 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
 	"github.com/awsl1414/sing-box-aio/internal/routing"
 	"github.com/awsl1414/sing-box-aio/internal/state"
 	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
+
+const defaultBBRSysctlPath = "/etc/sysctl.d/99-sing-box-aio-bbr.conf"
 
 // UninstallOptions 控制卸载清理范围。
 type UninstallOptions struct {
@@ -51,17 +54,19 @@ func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 	certDir := s.certDir()
 	cacheDir := routing.DefaultCacheDir
 	var (
+		st           *state.State
 		selfCertPath string
 		selfKeyPath  string
 	)
 
 	if s.deps.Store != nil {
-		st, err := s.deps.Store.Load()
+		loaded, err := s.deps.Store.Load()
 		if err != nil {
 			if app.IsPermissionError(err) {
 				return nil, app.PermissionError("permission_denied", fmt.Sprintf("无权读取状态文件 %s: %v", s.deps.Store.Path(), err), err)
 			}
-		} else if st != nil {
+		} else if loaded != nil {
+			st = loaded
 			configPath = configPathOf(st)
 			if p := strings.TrimSpace(st.Routing.Ruleset.CacheDir); p != "" {
 				cacheDir = p
@@ -70,6 +75,7 @@ func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 			selfKeyPath = strings.TrimSpace(st.Certificates.SelfSigned.KeyPath)
 		}
 	}
+	cacheDBPath := s.cacheDBPath(st)
 
 	if s.deps.ServiceManager != nil {
 		for _, svcName := range []string{sys.SingBoxServiceName, sys.SubServerServiceName} {
@@ -93,6 +99,15 @@ func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 
 	if s.deps.Firewall != nil {
 		result.FirewallBackend = string(s.deps.Firewall.Backend())
+	}
+	switch {
+	case s.deps.FirewallCleanup != nil:
+		if err := s.deps.FirewallCleanup(ctx); err != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("清理防火墙规则失败: %v", err))
+		} else {
+			result.FirewallCleaned = true
+		}
+	case s.deps.Firewall != nil:
 		if err := s.deps.Firewall.Cleanup(ctx); err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("清理防火墙规则失败: %v", err))
 		} else {
@@ -112,14 +127,22 @@ func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 	if !opts.Purge {
 		result.Preserved = append(result.Preserved, statePath, certDir, cacheDir)
 	} else {
-		if removed, err := removeFileIfExists(statePath); err != nil {
-			result.Errors = append(result.Errors, fmt.Sprintf("删除状态文件 %s 失败: %v", statePath, err))
-		} else if removed {
-			result.FilesRemoved = append(result.FilesRemoved, statePath)
+		for _, target := range []string{statePath, statePath + ".bak", statePath + ".tmp", cacheDBPath} {
+			if removed, err := removeFileIfExists(target); err != nil {
+				result.Errors = append(result.Errors, fmt.Sprintf("删除文件 %s 失败: %v", target, err))
+			} else if removed {
+				result.FilesRemoved = append(result.FilesRemoved, target)
+			}
 		}
 
 		for _, certFile := range []string{selfCertPath, selfKeyPath} {
 			if certFile == "" {
+				continue
+			}
+			if !isPathWithinDir(certFile, certDir) {
+				if _, err := os.Stat(certFile); err == nil {
+					result.Preserved = append(result.Preserved, certFile)
+				}
 				continue
 			}
 			if removed, err := removeFileIfExists(certFile); err != nil {
@@ -141,6 +164,24 @@ func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 				result.DirsRemoved = append(result.DirsRemoved, dir)
 			}
 		}
+
+		// 仅使用 os.Remove 尝试移除已清空的托管父目录，绝不递归删除可能存放用户数据的目录。
+		for _, parentDir := range s.managedParentDirs(statePath, configPath, cacheDBPath) {
+			if !isSafeDirToRemove(parentDir) {
+				continue
+			}
+			removed, err := removeEmptyDirIfExists(parentDir)
+			if err != nil {
+				result.Errors = append(result.Errors, fmt.Sprintf("删除空目录 %s 失败: %v", parentDir, err))
+			} else if removed {
+				result.DirsRemoved = append(result.DirsRemoved, parentDir)
+			}
+		}
+	}
+
+	bbrPath := s.bbrSysctlPath()
+	if _, err := os.Stat(bbrPath); err == nil {
+		result.Preserved = append(result.Preserved, bbrPath)
 	}
 
 	if len(result.Errors) > 0 {
@@ -161,6 +202,102 @@ func removeFileIfExists(path string) (bool, error) {
 		return false, err
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Service) bbrSysctlPath() string {
+	if root := strings.TrimSpace(s.deps.SysRootDir); root != "" && filepath.Clean(root) != "/" {
+		return filepath.Join(root, strings.TrimPrefix(defaultBBRSysctlPath, "/"))
+	}
+	return defaultBBRSysctlPath
+}
+
+func (s *Service) managedParentDirs(statePath, configPath, cacheDBPath string) []string {
+	if root := strings.TrimSpace(s.deps.SysRootDir); root != "" && filepath.Clean(root) != "/" {
+		return uniqueCleanPaths(
+			filepath.Join(root, "var/lib/sing-box-aio"),
+			filepath.Join(root, "etc/sing-box-aio"),
+			filepath.Join(root, "etc/sing-box"),
+		)
+	}
+	if filepath.Clean(statePath) == filepath.Clean(state.DefaultStatePath) &&
+		filepath.Clean(configPath) == filepath.Clean(DefaultConfigPath) {
+		return []string{
+			"/var/lib/sing-box-aio",
+			"/etc/sing-box-aio",
+			"/etc/sing-box",
+		}
+	}
+	return uniqueCleanPaths(
+		filepath.Dir(cacheDBPath),
+		filepath.Dir(statePath),
+		filepath.Dir(configPath),
+	)
+}
+
+func uniqueCleanPaths(paths ...string) []string {
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		cleaned := filepath.Clean(strings.TrimSpace(p))
+		if cleaned == "" || cleaned == "." {
+			continue
+		}
+		if _, dup := seen[cleaned]; dup {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		out = append(out, cleaned)
+	}
+	return out
+}
+
+func isPathWithinDir(targetPath, baseDir string) bool {
+	target := strings.TrimSpace(targetPath)
+	base := strings.TrimSpace(baseDir)
+	if target == "" || base == "" {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	absBase, err := filepath.Abs(base)
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(absTarget); err == nil {
+		absTarget = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(absBase); err == nil {
+		absBase = resolved
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && rel != "." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func removeEmptyDirIfExists(dir string) (bool, error) {
+	if strings.TrimSpace(dir) == "" {
+		return false, nil
+	}
+	if _, err := os.Stat(dir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if err := os.Remove(dir); err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+			return false, nil
+		}
+		if entries, readErr := os.ReadDir(dir); readErr == nil && len(entries) > 0 {
+			return false, nil
+		}
 		return false, err
 	}
 	return true, nil

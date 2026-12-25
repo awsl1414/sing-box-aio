@@ -26,6 +26,7 @@ func newCoreCommand(opts *Options) *cobra.Command {
 	cmd.AddCommand(newCoreServiceActionCommand(opts, "restart"))
 	cmd.AddCommand(newCoreReloadCommand(opts))
 	cmd.AddCommand(newCoreCheckCommand(opts))
+	cmd.AddCommand(newCoreSyncFirewallCommand(opts))
 	cmd.AddCommand(newCoreLogsCommand(opts))
 	cmd.AddCommand(newCoreAPICommand(opts))
 	return cmd
@@ -163,6 +164,28 @@ func newCoreCheckCommand(opts *Options) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&configPath, "config", "", "指定待校验配置文件路径")
 	return cmd
+}
+
+func newCoreSyncFirewallCommand(opts *Options) *cobra.Command {
+	return markPrivilegeSystem(&cobra.Command{
+		Use:   "sync-firewall",
+		Short: "按当前 state.json 同步自有防火墙规则（不重载或重启 sing-box）",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res, err := opts.service().SyncFirewall(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, res, func(w io.Writer) error {
+				if !res.Synced {
+					_, err := fmt.Fprintln(w, "未检测到可托管防火墙后端，已跳过规则同步")
+					return err
+				}
+				_, err := fmt.Fprintf(w, "防火墙规则同步完成（backend=%s, 放行=%d, UDP跳跃=%d）\n", res.Backend, res.AllowCount, res.UDPHopCount)
+				return err
+			})
+		},
+	})
 }
 
 func newCoreLogsCommand(opts *Options) *cobra.Command {

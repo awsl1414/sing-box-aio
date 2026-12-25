@@ -341,6 +341,25 @@ func TestSystemdServiceAndSchedule(t *testing.T) {
 	if !strings.Contains(string(sbUnit), "ExecStart=/usr/local/bin/sing-box run -c /etc/sing-box/config.json") {
 		t.Fatalf("unexpected sing-box.service:\n%s", sbUnit)
 	}
+	if !strings.Contains(string(sbUnit), "WorkingDirectory="+DefaultSingBoxWorkingDir) {
+		t.Fatalf("sing-box.service missing WorkingDirectory=%s:\n%s", DefaultSingBoxWorkingDir, sbUnit)
+	}
+
+	// 验证 ExecStartPre 在 systemd 与 OpenRC 模板中的非致命渲染
+	preSpec := DefaultSingBoxServiceSpec("/usr/local/bin/sing-box", "/etc/sing-box/config.json")
+	preSpec.ExecStartPre = []string{FormatSyncFirewallExecStartPre("/usr/local/bin/sing-box-aio", "/etc/sing-box-aio/state.json")}
+	renderedUnit := renderSystemdServiceUnit(preSpec)
+	wantPre := "ExecStartPre=-/usr/local/bin/sing-box-aio --state /etc/sing-box-aio/state.json core sync-firewall"
+	if !strings.Contains(renderedUnit, wantPre) {
+		t.Fatalf("systemd unit missing %q:\n%s", wantPre, renderedUnit)
+	}
+	renderedOpenRC := renderOpenRCScript(preSpec)
+	if !strings.Contains(renderedOpenRC, `directory="/var/lib/sing-box-aio"`) {
+		t.Fatalf("openrc script missing working directory:\n%s", renderedOpenRC)
+	}
+	if !strings.Contains(renderedOpenRC, "start_pre() {\n\t/usr/local/bin/sing-box-aio --state /etc/sing-box-aio/state.json core sync-firewall || true\n}") {
+		t.Fatalf("openrc script missing non-fatal start_pre():\n%s", renderedOpenRC)
+	}
 
 	subUnit, err := os.ReadFile(filepath.Join(root, "etc/systemd/system/sing-box-aio-sub.service"))
 	if err != nil {
@@ -600,20 +619,97 @@ func TestBuildFirewallPlan(t *testing.T) {
 
 func TestDetectFirewallBackendPriority(t *testing.T) {
 	tests := []struct {
-		bins []string
-		want FirewallBackend
+		name   string
+		bins   []string
+		ufwOut string
+		ufwErr error
+		fwdOut string
+		fwdErr error
+		want   FirewallBackend
 	}{
-		{[]string{"nft", "ufw", "firewall-cmd", "iptables"}, FirewallNFTables},
-		{[]string{"ufw", "firewall-cmd", "iptables"}, FirewallUFW},
-		{[]string{"firewall-cmd", "iptables"}, FirewallFirewalld},
-		{[]string{"iptables"}, FirewallIPTables},
-		{nil, FirewallNone},
+		{
+			name:   "nft with active ufw picks ufw",
+			bins:   []string{"nft", "ufw", "firewall-cmd", "iptables"},
+			ufwOut: "Status: active\n",
+			fwdOut: "running\n",
+			want:   FirewallUFW,
+		},
+		{
+			name:   "nft with active ufw lowercase picks ufw",
+			bins:   []string{"nft", "ufw"},
+			ufwOut: "status: active\n",
+			want:   FirewallUFW,
+		},
+		{
+			name:   "nft with inactive ufw falls back to nft",
+			bins:   []string{"nft", "ufw"},
+			ufwOut: "Status: inactive\n",
+			want:   FirewallNFTables,
+		},
+		{
+			name:   "nft with ufw error falls back to nft",
+			bins:   []string{"nft", "ufw"},
+			ufwErr: errors.New("permission denied"),
+			want:   FirewallNFTables,
+		},
+		{
+			name:   "nft with running firewalld picks firewalld",
+			bins:   []string{"nft", "firewall-cmd", "iptables"},
+			fwdOut: "running\n",
+			want:   FirewallFirewalld,
+		},
+		{
+			name:   "nft with stopped firewalld falls back to nft",
+			bins:   []string{"nft", "firewall-cmd", "iptables"},
+			fwdOut: "not running\n",
+			want:   FirewallNFTables,
+		},
+		{
+			name:   "nft with firewalld error falls back to nft",
+			bins:   []string{"nft", "firewall-cmd"},
+			fwdErr: errors.New("not running"),
+			want:   FirewallNFTables,
+		},
+		{
+			name:   "nft with inactive ufw and running firewalld picks firewalld",
+			bins:   []string{"nft", "ufw", "firewall-cmd"},
+			ufwOut: "Status: inactive\n",
+			fwdOut: "running\n",
+			want:   FirewallFirewalld,
+		},
+		{
+			name: "pure nft",
+			bins: []string{"nft"},
+			want: FirewallNFTables,
+		},
+		{
+			name: "pure iptables",
+			bins: []string{"iptables"},
+			want: FirewallIPTables,
+		},
+		{
+			name: "none",
+			bins: nil,
+			want: FirewallNone,
+		},
 	}
 	for _, tc := range tests {
-		got := DetectFirewallBackend(newFakeRunner(tc.bins...))
-		if got != tc.want {
-			t.Fatalf("DetectFirewallBackend(%v) = %q, want %q", tc.bins, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			r := newFakeRunner(tc.bins...)
+			r.handler = func(name string, args []string, _ string) (string, error) {
+				if name == "ufw" && slices.Equal(args, []string{"status"}) {
+					return tc.ufwOut, tc.ufwErr
+				}
+				if name == "firewall-cmd" && slices.Equal(args, []string{"--state"}) {
+					return tc.fwdOut, tc.fwdErr
+				}
+				return "", nil
+			}
+			got := DetectFirewallBackend(r)
+			if got != tc.want {
+				t.Fatalf("DetectFirewallBackend() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -643,7 +739,7 @@ func TestNFTablesManagerApplyAndCleanup(t *testing.T) {
 		"tcp dport 443 accept",
 		"udp dport 18443 accept",
 		"udp dport 20000-30000 accept",
-		"udp dport 20000-30000 redirect to :18443",
+		`iifname != "lo" fib daddr type local udp dport 20000-30000 redirect to :18443`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("nft script missing %q:\n%s", want, script)
@@ -788,8 +884,9 @@ func TestIPTablesManagerIdempotentApplyAndCleanup(t *testing.T) {
 			t.Fatalf("%s PREROUTING should contain exactly 1 jump rule, got %v", tool, nat)
 		}
 		natRules := st.chains[tool+":nat:"+IPTablesNatChain]
-		if !slices.Contains(natRules, "-p udp --dport 20000:30000 -j REDIRECT --to-ports 18443") {
-			t.Fatalf("%s missing hop redirect rule: %v", tool, natRules)
+		wantNat := "! -i lo -m addrtype --dst-type LOCAL -p udp --dport 20000:30000 -j REDIRECT --to-ports 18443"
+		if !slices.Contains(natRules, wantNat) {
+			t.Fatalf("%s missing scoped hop redirect rule %q: %v", tool, wantNat, natRules)
 		}
 	}
 
@@ -885,6 +982,99 @@ func TestUFWAndFirewalldFrontends(t *testing.T) {
 		}
 		if fileExists(xmlPath) {
 			t.Fatalf("firewalld service xml was not deleted")
+		}
+	})
+}
+
+func TestCleanupAllManagedFirewalls(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("cleans all backends isolated namespaces only", func(t *testing.T) {
+		root := t.TempDir()
+		xmlPath := filepath.Join(root, "etc/firewalld/services/sing-box-aio.xml")
+		writeTestFile(t, xmlPath, "<service/>")
+
+		ipt := newFakeIPTablesState()
+		// 预先创建自有链与跳转规则，确保 CleanupAllManagedFirewalls 只清理它们
+		for _, tool := range []string{"iptables", "ip6tables"} {
+			ipt.chains[tool+":filter:"+IPTablesInChain] = []string{"-p tcp --dport 443 -j ACCEPT"}
+			ipt.chains[tool+":filter:INPUT"] = append([]string{"-j " + IPTablesInChain}, ipt.chains[tool+":filter:INPUT"]...)
+			ipt.chains[tool+":nat:"+IPTablesNatChain] = []string{"! -i lo -m addrtype --dst-type LOCAL -p udp --dport 20000:30000 -j REDIRECT --to-ports 18443"}
+			ipt.chains[tool+":nat:PREROUTING"] = append([]string{"-j " + IPTablesNatChain}, ipt.chains[tool+":nat:PREROUTING"]...)
+		}
+
+		var ufwDeleted []int
+		r := newFakeRunner("nft", "ufw", "firewall-cmd", "iptables", "ip6tables")
+		r.handler = func(name string, args []string, stdin string) (string, error) {
+			switch name {
+			case "nft":
+				return "", errors.New("Error: No such file or directory")
+			case "ufw":
+				if slices.Equal(args, []string{"status"}) {
+					return "Status: active\n", nil
+				}
+				if slices.Equal(args, []string{"status", "numbered"}) {
+					return "Status: active\n[ 1] 22/tcp ALLOW IN Anywhere\n[ 2] 443/tcp ALLOW IN Anywhere # sing-box-aio\n", nil
+				}
+				if len(args) == 3 && args[0] == "--force" && args[1] == "delete" {
+					n, _ := strconv.Atoi(args[2])
+					ufwDeleted = append(ufwDeleted, n)
+				}
+				return "", nil
+			case "firewall-cmd":
+				return "success\n", nil
+			default:
+				return ipt.handle(name, args, stdin)
+			}
+		}
+
+		if err := CleanupAllManagedFirewalls(ctx, r, root); err != nil {
+			t.Fatalf("CleanupAllManagedFirewalls: %v", err)
+		}
+		if !r.hasCall("nft", "delete", "table", "inet", NFTTableName) {
+			t.Fatalf("expected nft delete managed table")
+		}
+		if !reflect.DeepEqual(ufwDeleted, []int{2}) {
+			t.Fatalf("expected only commented ufw rule [2] deleted, got %v", ufwDeleted)
+		}
+		if fileExists(xmlPath) {
+			t.Fatalf("expected firewalld service xml removed")
+		}
+		if !r.hasCall("firewall-cmd", "--permanent", "--remove-service="+firewalldServiceName) {
+			t.Fatalf("expected firewall-cmd remove service")
+		}
+		for _, k := range []string{
+			"iptables:filter:" + IPTablesInChain,
+			"iptables:nat:" + IPTablesNatChain,
+			"ip6tables:filter:" + IPTablesInChain,
+			"ip6tables:nat:" + IPTablesNatChain,
+		} {
+			if _, exists := ipt.chains[k]; exists {
+				t.Fatalf("custom chain %s still exists", k)
+			}
+		}
+		if !slices.Equal(ipt.chains["iptables:filter:INPUT"], []string{"-j HOST_DEFAULT"}) {
+			t.Fatalf("host INPUT altered: %v", ipt.chains["iptables:filter:INPUT"])
+		}
+	})
+
+	t.Run("skips ufw when status fails and firewalld when xml missing", func(t *testing.T) {
+		root := t.TempDir()
+		r := newFakeRunner("ufw", "firewall-cmd")
+		r.handler = func(name string, args []string, _ string) (string, error) {
+			if name == "ufw" && slices.Equal(args, []string{"status"}) {
+				return "", errors.New("ufw unavailable")
+			}
+			return "", nil
+		}
+		if err := CleanupAllManagedFirewalls(ctx, r, root); err != nil {
+			t.Fatalf("expected graceful skip, got: %v", err)
+		}
+		if r.hasCall("ufw", "status", "numbered") {
+			t.Fatalf("must not query ufw numbered when ufw status failed")
+		}
+		if r.hasCall("firewall-cmd", "--reload") {
+			t.Fatalf("must not reload firewalld when sing-box-aio.xml does not exist")
 		}
 	})
 }

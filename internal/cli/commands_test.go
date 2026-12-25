@@ -636,6 +636,17 @@ func TestCoreAndUninstallAndOverrideEdit(t *testing.T) {
 	mustOK(t, code, out, errOut, "core reload")
 	code, out, errOut = env.exec("core", "check")
 	mustOK(t, code, out, errOut, "core check")
+	code, out, errOut = env.exec("core", "sync-firewall")
+	mustOK(t, code, out, errOut, "core sync-firewall")
+	if !strings.Contains(out, "防火墙规则同步完成") || env.fw.applied == 0 {
+		t.Fatalf("unexpected sync-firewall output=%q applied=%d", out, env.fw.applied)
+	}
+	code, out, errOut = env.exec("core", "sync-firewall", "--json")
+	mustOK(t, code, out, errOut, "core sync-firewall --json")
+	var fwEnv app.JSONResponse
+	if err := json.Unmarshal([]byte(out), &fwEnv); err != nil || !fwEnv.OK {
+		t.Fatalf("sync-firewall json not ok: %s (err=%v)", out, err)
+	}
 	code, out, errOut = env.exec("core", "logs", "-n", "20")
 	mustOK(t, code, out, errOut, "core logs")
 	if !strings.Contains(out, "lines=20") {

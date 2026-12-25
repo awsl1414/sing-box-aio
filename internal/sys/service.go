@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	SingBoxServiceName      = "sing-box"
-	SubServerServiceName    = "sing-box-aio-sub"
-	CertSyncScheduleName    = "cert-sync"
-	RulesetSyncScheduleName = "ruleset-sync"
+	SingBoxServiceName       = "sing-box"
+	SubServerServiceName     = "sing-box-aio-sub"
+	CertSyncScheduleName     = "cert-sync"
+	RulesetSyncScheduleName  = "ruleset-sync"
+	DefaultSingBoxWorkingDir = "/var/lib/sing-box-aio"
 
 	scheduleUnitPrefix = "sing-box-aio-"
 	defaultLogLines    = 100
@@ -32,6 +33,7 @@ type ManagerOptions struct {
 type ServiceSpec struct {
 	Name             string
 	Description      string
+	ExecStartPre     []string
 	ExecStart        string
 	ExecReload       string
 	After            []string
@@ -80,16 +82,28 @@ func DefaultSingBoxServiceSpec(binaryPath, configPath string) ServiceSpec {
 		configPath = "/etc/sing-box/config.json"
 	}
 	return ServiceSpec{
-		Name:        SingBoxServiceName,
-		Description: "sing-box service",
-		ExecStart:   fmt.Sprintf("%s run -c %s", quoteSystemdArg(binaryPath), quoteSystemdArg(configPath)),
-		ExecReload:  "/bin/kill -HUP $MAINPID",
-		After:       []string{"network-online.target", "nss-lookup.target"},
-		Wants:       []string{"network-online.target"},
-		Restart:     "on-failure",
-		RestartSec:  "5s",
-		LimitNOFILE: 1048576,
+		Name:             SingBoxServiceName,
+		Description:      "sing-box service",
+		ExecStart:        fmt.Sprintf("%s run -c %s", quoteSystemdArg(binaryPath), quoteSystemdArg(configPath)),
+		ExecReload:       "/bin/kill -HUP $MAINPID",
+		After:            []string{"network-online.target", "nss-lookup.target"},
+		Wants:            []string{"network-online.target"},
+		Restart:          "on-failure",
+		RestartSec:       "5s",
+		WorkingDirectory: DefaultSingBoxWorkingDir,
+		LimitNOFILE:      1048576,
 	}
+}
+
+// FormatSyncFirewallExecStartPre 生成非致命（- 前缀）的防火墙规则重启自愈前置命令。
+func FormatSyncFirewallExecStartPre(selfBin, statePath string) string {
+	if strings.TrimSpace(selfBin) == "" {
+		selfBin = "/usr/local/bin/sing-box-aio"
+	}
+	if strings.TrimSpace(statePath) != "" {
+		return fmt.Sprintf("-%s --state %s core sync-firewall", quoteSystemdArg(selfBin), quoteSystemdArg(statePath))
+	}
+	return fmt.Sprintf("-%s core sync-firewall", quoteSystemdArg(selfBin))
 }
 
 func DefaultSubServerServiceSpec(binaryPath, statePath string) ServiceSpec {
@@ -568,6 +582,11 @@ func renderSystemdServiceUnit(spec ServiceSpec) string {
 	for _, env := range spec.Environment {
 		fmt.Fprintf(&b, "Environment=%s\n", env)
 	}
+	for _, pre := range spec.ExecStartPre {
+		if trimmed := strings.TrimSpace(pre); trimmed != "" {
+			fmt.Fprintf(&b, "ExecStartPre=%s\n", trimmed)
+		}
+	}
 	fmt.Fprintf(&b, "ExecStart=%s\n", spec.ExecStart)
 	if spec.ExecReload != "" {
 		fmt.Fprintf(&b, "ExecReload=%s\n", spec.ExecReload)
@@ -639,6 +658,22 @@ func renderOpenRCScript(spec ServiceSpec) string {
 	b.WriteString("\tneed net\n")
 	b.WriteString("\tafter firewall\n")
 	b.WriteString("}\n")
+	if hasNonEmpty(spec.ExecStartPre) {
+		b.WriteString("\nstart_pre() {\n")
+		for _, pre := range spec.ExecStartPre {
+			trimmed := strings.TrimSpace(pre)
+			if trimmed == "" {
+				continue
+			}
+			if strings.HasPrefix(trimmed, "-") {
+				// 对应 systemd 的 "-" 前缀：前置命令失败时不阻断服务启动。
+				fmt.Fprintf(&b, "\t%s || true\n", strings.TrimPrefix(trimmed, "-"))
+			} else {
+				fmt.Fprintf(&b, "\t%s || return $?\n", trimmed)
+			}
+		}
+		b.WriteString("}\n")
+	}
 	b.WriteString("\nextra_started_commands=\"reload\"\n")
 	b.WriteString("reload() {\n")
 	b.WriteString("\tebegin \"Reloading ${name}\"\n")
@@ -646,6 +681,15 @@ func renderOpenRCScript(spec ServiceSpec) string {
 	b.WriteString("\teend $?\n")
 	b.WriteString("}\n")
 	return b.String()
+}
+
+func hasNonEmpty(items []string) bool {
+	for _, item := range items {
+		if strings.TrimSpace(item) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func splitExecStart(execStart string) (cmd, args string) {
