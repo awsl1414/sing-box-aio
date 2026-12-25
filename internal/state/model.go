@@ -87,6 +87,8 @@ type ManagedCert struct {
 	Mode         string             `json:"mode"`
 	CertPath     string             `json:"cert_path"`
 	KeyPath      string             `json:"key_path"`
+	Domain       string             `json:"domain,omitempty"`
+	CAIssued     bool               `json:"ca_issued,omitempty"`
 	Remote       *ManagedCertRemote `json:"remote,omitempty"`
 	ETag         string             `json:"etag"`
 	SHA256       string             `json:"sha256"`

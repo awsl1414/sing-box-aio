@@ -490,15 +490,21 @@ func TestCertCommands(t *testing.T) {
 		t.Fatalf("expected ExitValidation for missing s3 bucket, got %d (%s)", code, out)
 	}
 
-	// 验证 http/webdav/s3 flag 注册对等与默认值。
+	// 验证 http/webdav/s3/local flag 注册对等与默认值。
 	root := NewRootCommand(&Options{
 		StatePath:      env.statePath,
 		ServiceFactory: func(_ string) *service.Service { return env.svc },
 	})
-	for _, sub := range []string{"http", "webdav", "s3"} {
+	for _, sub := range []string{"local", "http", "webdav", "s3"} {
 		cmd, _, err := root.Find([]string{"cert", "import", sub})
 		if err != nil {
 			t.Fatalf("find cert import %s: %v", sub, err)
+		}
+		if dFlag := cmd.Flags().Lookup("domain"); dFlag == nil || dFlag.DefValue != "" {
+			t.Errorf("cert import %s missing --domain (default empty), got %v", sub, dFlag)
+		}
+		if sub == "local" {
+			continue
 		}
 		flag := cmd.Flags().Lookup("allow-insecure")
 		if flag == nil || flag.DefValue != "false" {
@@ -512,6 +518,79 @@ func TestCertCommands(t *testing.T) {
 		} else if psFlag != nil {
 			t.Errorf("cert import %s should not expose --path-style", sub)
 		}
+	}
+
+	// 测试 cert import local --domain 及 cert set-domain（合法、域名不匹配退出码 3、不存在退出码 4）。
+	code, out, errOut = env.exec("cert", "import", "local", "dom-cert", "--cert", ss.CertPath, "--key", ss.KeyPath, "--mode", "copy", "--domain", "local.example.com")
+	mustOK(t, code, out, errOut, "cert import local --domain")
+	code, out, errOut = env.exec("cert", "set-domain", "dom-cert", "local.example.com", "--json")
+	mustOK(t, code, out, errOut, "cert set-domain valid")
+	code, out, _ = env.exec("cert", "set-domain", "dom-cert", "mismatch.example.org", "--json")
+	if code != app.ExitValidation {
+		t.Fatalf("cert set-domain mismatch exit code = %d, want %d (%s)", code, app.ExitValidation, out)
+	}
+	code, out, _ = env.exec("cert", "set-domain", "no-such-cert", "local.example.com", "--json")
+	if code != app.ExitNotFound {
+		t.Fatalf("cert set-domain missing exit code = %d, want %d (%s)", code, app.ExitNotFound, out)
+	}
+
+	// 测试 cert import s3 --domain 透传校验（通过本地伪造 S3 端点）。
+	s3CertBytes, _ := os.ReadFile(ss.CertPath)
+	s3KeyBytes, _ := os.ReadFile(ss.KeyPath)
+	s3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/certs/fullchain.pem":
+			_, _ = w.Write(s3CertBytes)
+		case "/certs/privkey.pem":
+			_, _ = w.Write(s3KeyBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer s3Srv.Close()
+	code, out, errOut = env.exec(
+		"cert", "import", "s3", "s3-dom-cert",
+		"--endpoint", s3Srv.URL,
+		"--bucket", "certs",
+		"--cert-key", "fullchain.pem",
+		"--key-key", "privkey.pem",
+		"--access-key", "ak",
+		"--secret-key", "sk",
+		"--allow-insecure",
+		"--domain", "local.example.com",
+		"--json",
+	)
+	mustOK(t, code, out, errOut, "cert import s3 --domain")
+	stAfterS3, err := state.NewStore(env.statePath).Load()
+	if err != nil {
+		t.Fatalf("load state after s3 import: %v", err)
+	}
+	var foundS3 bool
+	for _, mc := range stAfterS3.Certificates.Managed {
+		if mc.Tag == "s3-dom-cert" {
+			foundS3 = true
+			if mc.Domain != "local.example.com" {
+				t.Fatalf("s3-dom-cert Domain = %q, want local.example.com", mc.Domain)
+			}
+		}
+	}
+	if !foundS3 {
+		t.Fatalf("s3-dom-cert not persisted in state")
+	}
+	code, out, _ = env.exec(
+		"cert", "import", "s3", "s3-bad-dom",
+		"--endpoint", s3Srv.URL,
+		"--bucket", "certs",
+		"--cert-key", "fullchain.pem",
+		"--key-key", "privkey.pem",
+		"--access-key", "ak",
+		"--secret-key", "sk",
+		"--allow-insecure",
+		"--domain", "wrong.example.org",
+		"--json",
+	)
+	if code != app.ExitValidation {
+		t.Fatalf("cert import s3 mismatched --domain exit code = %d, want %d (%s)", code, app.ExitValidation, out)
 	}
 
 	// 使用 --allow-insecure（及 s3 --path-style）从本地 HTTP 替身导入 s3/http/webdav 并持久化至 state.json。

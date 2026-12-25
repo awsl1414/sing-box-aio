@@ -1446,3 +1446,334 @@ func contains(list []string, target string) bool {
 	}
 	return false
 }
+
+func makeTestCA(t *testing.T, now time.Time) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate CA key: %v", err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 64))
+	if err != nil {
+		t.Fatalf("generate CA serial: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "Test Root CA"},
+		NotBefore:             now.Add(-24 * time.Hour),
+		NotAfter:              now.Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("create CA cert: %v", err)
+	}
+	caCert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse CA cert: %v", err)
+	}
+	return caCert, caKey
+}
+
+func makeCASignedCert(t *testing.T, caCert *x509.Certificate, caKey *ecdsa.PrivateKey, dnsNames []string, notBefore, notAfter time.Time) testCertPair {
+	t.Helper()
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate leaf key: %v", err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 64))
+	if err != nil {
+		t.Fatalf("generate leaf serial: %v", err)
+	}
+	cn := ""
+	if len(dnsNames) > 0 {
+		cn = dnsNames[0]
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: cn},
+		DNSNames:              dnsNames,
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("create CA-signed leaf cert: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse leaf cert: %v", err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(leafKey)
+	if err != nil {
+		t.Fatalf("marshal leaf key: %v", err)
+	}
+	return testCertPair{
+		certPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		keyPEM:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
+		leaf:    leaf,
+	}
+}
+
+func TestIsSelfSignedDetection(t *testing.T) {
+	now := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+	caCert, caKey := makeTestCA(t, now)
+
+	selfGen, err := GenerateSelfSignedPEM("gen.local", 90, now)
+	if err != nil {
+		t.Fatalf("GenerateSelfSignedPEM: %v", err)
+	}
+	selfGenBlock, _ := pem.Decode(selfGen.CertPEM)
+	selfGenLeaf, err := x509.ParseCertificate(selfGenBlock.Bytes)
+	if err != nil {
+		t.Fatalf("parse selfGen leaf: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		pair testCertPair
+		want bool
+	}{
+		{
+			name: "GenerateSelfSignedPEM product",
+			pair: testCertPair{certPEM: selfGen.CertPEM, keyPEM: selfGen.KeyPEM, leaf: selfGenLeaf},
+			want: true,
+		},
+		{
+			name: "self-signed ECDSA P-256",
+			pair: makeTestCert(t, "ecdsa-p256", "self.example.com", now.Add(-time.Hour), now.Add(30*24*time.Hour)),
+			want: true,
+		},
+		{
+			name: "self-signed RSA 2048",
+			pair: makeTestCert(t, "rsa-2048", "self-rsa.example.com", now.Add(-time.Hour), now.Add(30*24*time.Hour)),
+			want: true,
+		},
+		{
+			name: "CA-signed single domain",
+			pair: makeCASignedCert(t, caCert, caKey, []string{"node1.llz.asia"}, now.Add(-time.Hour), now.Add(90*24*time.Hour)),
+			want: false,
+		},
+		{
+			name: "CA-signed wildcard domain",
+			pair: makeCASignedCert(t, caCert, caKey, []string{"*.llz.asia"}, now.Add(-time.Hour), now.Add(90*24*time.Hour)),
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			info, err := ParseAndInspectAt(tc.pair.certPEM, tc.pair.keyPEM, now)
+			if err != nil {
+				t.Fatalf("ParseAndInspectAt failed: %v", err)
+			}
+			if info.IsSelfSigned != tc.want {
+				t.Errorf("IsSelfSigned = %v, want %v", info.IsSelfSigned, tc.want)
+			}
+			if got := IsSelfSignedCert(tc.pair.leaf); got != tc.want {
+				t.Errorf("IsSelfSignedCert = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestManagedCertDomainAndCAImport(t *testing.T) {
+	now := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+	caCert, caKey := makeTestCA(t, now)
+	wildcard := makeCASignedCert(t, caCert, caKey, []string{"*.llz.asia"}, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	single := makeCASignedCert(t, caCert, caKey, []string{"single.llz.asia"}, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	selfSigned := makeTestCert(t, "ecdsa-p256", "self.local", now.Add(-time.Hour), now.Add(90*24*time.Hour))
+
+	srcDir := t.TempDir()
+	writePair := func(name string, p testCertPair) (string, string) {
+		cp := filepath.Join(srcDir, name+".pem")
+		kp := filepath.Join(srcDir, name+".key")
+		if err := os.WriteFile(cp, p.certPEM, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(kp, p.keyPEM, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return cp, kp
+	}
+	wcCert, wcKey := writePair("wc", wildcard)
+	sgCert, sgKey := writePair("sg", single)
+	ssCert, ssKey := writePair("ss", selfSigned)
+
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{ManagedDir: t.TempDir(), Now: func() time.Time { return now }}
+
+	// 通配符 CA 证书 + 显式匹配域名 -> 成功写入 Domain + CAIssued=true。
+	if _, err := mgr.ImportLocal(st, ImportLocalOptions{
+		Tag: "wc-ok", CertPath: wcCert, KeyPath: wcKey, Mode: "copy", Domain: " oracle-micro1.llz.asia ",
+	}); err != nil {
+		t.Fatalf("ImportLocal wildcard matching domain failed: %v", err)
+	}
+	mc := findManagedCert(st, "wc-ok")
+	if mc == nil || mc.Domain != "oracle-micro1.llz.asia" || !mc.CAIssued {
+		t.Fatalf("unexpected wc-ok managed cert: %+v", mc)
+	}
+
+	// 通配符 CA 证书 + 不匹配域名 -> 严格报错 cert_domain_mismatch 且不写入状态。
+	_, err = mgr.ImportLocal(st, ImportLocalOptions{
+		Tag: "wc-bad", CertPath: wcCert, KeyPath: wcKey, Mode: "copy", Domain: "other.example.com",
+	})
+	assertAppErrorCode(t, err, "cert_domain_mismatch")
+	if findManagedCert(st, "wc-bad") != nil {
+		t.Fatalf("mismatched domain cert must not be persisted")
+	}
+
+	// 通配符 CA 证书未传 Domain -> 留空。
+	if _, err := mgr.ImportLocal(st, ImportLocalOptions{
+		Tag: "wc-empty", CertPath: wcCert, KeyPath: wcKey, Mode: "copy",
+	}); err != nil {
+		t.Fatalf("ImportLocal wildcard empty domain failed: %v", err)
+	}
+	if mc := findManagedCert(st, "wc-empty"); mc == nil || mc.Domain != "" || !mc.CAIssued {
+		t.Fatalf("unexpected wc-empty managed cert: %+v", mc)
+	}
+
+	// 单域名 CA 证书未传 Domain -> 自动派生 Domain 且 CAIssued=true。
+	if _, err := mgr.ImportLocal(st, ImportLocalOptions{
+		Tag: "sg-auto", CertPath: sgCert, KeyPath: sgKey, Mode: "copy",
+	}); err != nil {
+		t.Fatalf("ImportLocal single domain failed: %v", err)
+	}
+	if mc := findManagedCert(st, "sg-auto"); mc == nil || mc.Domain != "single.llz.asia" || !mc.CAIssued {
+		t.Fatalf("unexpected sg-auto managed cert: %+v", mc)
+	}
+
+	// 自签托管证书 -> CAIssued=false。
+	if _, err := mgr.ImportLocal(st, ImportLocalOptions{
+		Tag: "ss-managed", CertPath: ssCert, KeyPath: ssKey, Mode: "copy",
+	}); err != nil {
+		t.Fatalf("ImportLocal self-signed failed: %v", err)
+	}
+	if mc := findManagedCert(st, "ss-managed"); mc == nil || mc.CAIssued || mc.Domain != "self.local" {
+		t.Fatalf("unexpected ss-managed cert: %+v", mc)
+	}
+}
+
+func TestSyncOneNotAfterBackfillAndDomainGuard(t *testing.T) {
+	now := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+	caCert, caKey := makeTestCA(t, now)
+	v1 := makeCASignedCert(t, caCert, caKey, []string{"*.llz.asia"}, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	wrongDomain := makeCASignedCert(t, caCert, caKey, []string{"*.other.example"}, now.Add(-time.Hour), now.Add(150*24*time.Hour))
+	v2 := makeCASignedCert(t, caCert, caKey, []string{"*.llz.asia"}, now.Add(-time.Hour), now.Add(180*24*time.Hour))
+
+	var (
+		certBody atomic.Value
+		keyBody  atomic.Value
+		etagCert atomic.Value
+		etagKey  atomic.Value
+	)
+	certBody.Store(v1.certPEM)
+	keyBody.Store(v1.keyPEM)
+	etagCert.Store(`"c1"`)
+	etagKey.Store(`"k1"`)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body []byte
+		var etag string
+		switch r.URL.Path {
+		case "/fullchain.pem":
+			body = certBody.Load().([]byte)
+			etag = etagCert.Load().(string)
+		case "/privkey.pem":
+			body = keyBody.Load().([]byte)
+			etag = etagKey.Load().(string)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{
+		ManagedDir:    t.TempDir(),
+		AllowInsecure: true,
+		HTTPClient:    srv.Client(),
+		Now:           func() time.Time { return now },
+	}
+
+	if _, err := mgr.ImportRemote(context.Background(), st, ImportRemoteOptions{
+		Tag:        "le-wildcard",
+		SourceType: "http",
+		Domain:     "oracle-micro1.llz.asia",
+		Remote: state.ManagedCertRemote{
+			Endpoint: srv.URL,
+			CertKey:  "fullchain.pem",
+			KeyKey:   "privkey.pem",
+		},
+	}); err != nil {
+		t.Fatalf("ImportRemote failed: %v", err)
+	}
+	mc := findManagedCert(st, "le-wildcard")
+	if !mc.CAIssued || mc.Domain != "oracle-micro1.llz.asia" {
+		t.Fatalf("expected CAIssued=true and Domain set, got %+v", mc)
+	}
+
+	// 1. etag_unchanged 跳过时必须回填既有 NotAfter（严禁零值 0001-01-01）。
+	skipRes, err := mgr.SyncOne(context.Background(), st, "le-wildcard", SyncOptions{})
+	if err != nil {
+		t.Fatalf("SyncOne skip failed: %v", err)
+	}
+	if !skipRes.Skipped || skipRes.Reason != "etag_unchanged" {
+		t.Fatalf("expected etag_unchanged skip, got %+v", skipRes)
+	}
+	wantNotAfter := v1.leaf.NotAfter.UTC().Truncate(time.Second)
+	if skipRes.NotAfter.IsZero() || !skipRes.NotAfter.Equal(wantNotAfter) {
+		t.Fatalf("skipRes.NotAfter = %v, want %v", skipRes.NotAfter, wantNotAfter)
+	}
+
+	// 2. 新证书不覆盖已绑定的 mc.Domain 时拒绝覆盖并保护磁盘现有证书。
+	origBytes, _ := os.ReadFile(mc.CertPath)
+	certBody.Store(wrongDomain.certPEM)
+	keyBody.Store(wrongDomain.keyPEM)
+	etagCert.Store(`"c-wrong"`)
+	etagKey.Store(`"k-wrong"`)
+	_, err = mgr.SyncOne(context.Background(), st, "le-wildcard", SyncOptions{})
+	assertAppErrorCode(t, err, "cert_domain_mismatch")
+	afterBytes, _ := os.ReadFile(mc.CertPath)
+	if !bytes.Equal(origBytes, afterBytes) {
+		t.Fatalf("disk cert must remain untouched when domain mismatch")
+	}
+	if mc.LastError == "" {
+		t.Fatalf("expected LastError set on domain mismatch")
+	}
+
+	// 3. 新证书仍覆盖 mc.Domain 时原子更新并保持 CAIssued=true。
+	certBody.Store(v2.certPEM)
+	keyBody.Store(v2.keyPEM)
+	etagCert.Store(`"c2"`)
+	etagKey.Store(`"k2"`)
+	okRes, err := mgr.SyncOne(context.Background(), st, "le-wildcard", SyncOptions{})
+	if err != nil || !okRes.Changed {
+		t.Fatalf("SyncOne v2 failed: res=%+v err=%v", okRes, err)
+	}
+	if !mc.CAIssued || mc.Domain != "oracle-micro1.llz.asia" || mc.LastError != "" {
+		t.Fatalf("unexpected managed cert after v2 sync: %+v", mc)
+	}
+}

@@ -476,9 +476,9 @@ func newTestEnv(t *testing.T, initState bool) *testEnv {
 	return env
 }
 
-func makeECDSACertFiles(t *testing.T, dir, prefix string, validDays int, now time.Time) (certPath, keyPath string, certPEM, keyPEM []byte) {
+func makeECDSACertFiles(t *testing.T, dir, prefix, domain string, validDays int, now time.Time) (certPath, keyPath string, certPEM, keyPEM []byte) {
 	t.Helper()
-	ss, err := cert.GenerateSelfSignedPEM(prefix+".example.com", validDays, now)
+	ss, err := cert.GenerateSelfSignedPEM(domain, validDays, now)
 	if err != nil {
 		t.Fatalf("GenerateSelfSignedPEM: %v", err)
 	}
@@ -848,10 +848,10 @@ func TestCertLifecycleSyncAndTelegramAlerts(t *testing.T) {
 	env := newTestEnv(t, true)
 	ctx := context.Background()
 
-	// 准备远端 HTTP 证书服务器。
+	// 准备远端 HTTP 证书服务器（模拟同一域名续期）。
 	srcDir := t.TempDir()
-	_, _, cert1PEM, key1PEM := makeECDSACertFiles(t, srcDir, "c1", 10, env.fixedNow)
-	_, _, cert2PEM, key2PEM := makeECDSACertFiles(t, srcDir, "c2", 90, env.fixedNow)
+	_, _, cert1PEM, key1PEM := makeECDSACertFiles(t, srcDir, "sync-c1", "sync.example.com", 10, env.fixedNow)
+	_, _, cert2PEM, key2PEM := makeECDSACertFiles(t, srcDir, "sync-c2", "sync.example.com", 90, env.fixedNow)
 
 	var (
 		mu       sync.Mutex
