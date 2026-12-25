@@ -1,0 +1,976 @@
+package cert
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/awsl1414/sing-box-aio/internal/app"
+	"github.com/awsl1414/sing-box-aio/internal/state"
+)
+
+type testCertPair struct {
+	certPEM []byte
+	keyPEM  []byte
+	leaf    *x509.Certificate
+}
+
+func makeTestCert(t *testing.T, keyType string, sni string, notBefore, notAfter time.Time) testCertPair {
+	t.Helper()
+
+	var pub any
+	var priv any
+	var err error
+
+	switch keyType {
+	case "ecdsa-p256":
+		k, e := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		pub, priv, err = &k.PublicKey, k, e
+	case "rsa-2048":
+		k, e := rsa.GenerateKey(rand.Reader, 2048)
+		pub, priv, err = &k.PublicKey, k, e
+	case "ed25519":
+		p, k, e := ed25519.GenerateKey(rand.Reader)
+		pub, priv, err = p, k, e
+	default:
+		t.Fatalf("unsupported test keyType: %s", keyType)
+	}
+	if err != nil {
+		t.Fatalf("generate %s key: %v", keyType, err)
+	}
+
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 64))
+	if err != nil {
+		t.Fatalf("generate serial: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: sni},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	if ip := net.ParseIP(sni); ip != nil {
+		tmpl.IPAddresses = []net.IP{ip}
+	} else if sni != "" {
+		tmpl.DNSNames = []string{sni}
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		t.Fatalf("create %s cert: %v", keyType, err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse cert: %v", err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatalf("marshal pkcs8 key: %v", err)
+	}
+	return testCertPair{
+		certPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		keyPEM:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
+		leaf:    leaf,
+	}
+}
+
+func assertAppErrorCode(t *testing.T, err error, wantCode string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error code %q, got nil", wantCode)
+	}
+	var appErr *app.AppError
+	if !errors.As(err, &appErr) {
+		t.Fatalf("expected *app.AppError with code %q, got %T: %v", wantCode, err, err)
+	}
+	if appErr.Code != wantCode {
+		t.Fatalf("expected error code %q, got %q (msg=%s)", wantCode, appErr.Code, appErr.Message)
+	}
+}
+
+func TestGenerateSelfSigned(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name      string
+		sni       string
+		validDays int
+		sepKeyDir bool
+		wantDNS   []string
+		wantIP    []string
+	}{
+		{
+			name:      "default domain sni shared dir",
+			sni:       "www.bing.com",
+			validDays: 0,
+			sepKeyDir: false,
+			wantDNS:   []string{"www.bing.com"},
+		},
+		{
+			name:      "ip literal sni separate key dir",
+			sni:       "192.0.2.10",
+			validDays: 90,
+			sepKeyDir: true,
+			wantIP:    []string{"192.0.2.10"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			certDir := filepath.Join(tmpDir, "certs", "sub")
+			keyDir := certDir
+			if tc.sepKeyDir {
+				keyDir = filepath.Join(tmpDir, "private")
+			}
+			certPath := filepath.Join(certDir, "self.pem")
+			keyPath := filepath.Join(keyDir, "self.key")
+
+			res, err := GenerateSelfSigned(SelfSignOptions{
+				SNI:       tc.sni,
+				ValidDays: tc.validDays,
+				CertPath:  certPath,
+				KeyPath:   keyPath,
+				Now:       func() time.Time { return fixedNow },
+			})
+			if err != nil {
+				t.Fatalf("GenerateSelfSigned failed: %v", err)
+			}
+
+			certStat, err := os.Stat(certPath)
+			if err != nil {
+				t.Fatalf("stat cert: %v", err)
+			}
+			if got := certStat.Mode().Perm(); got != CertFileMode {
+				t.Errorf("cert mode = %o, want %o", got, CertFileMode)
+			}
+			keyStat, err := os.Stat(keyPath)
+			if err != nil {
+				t.Fatalf("stat key: %v", err)
+			}
+			if got := keyStat.Mode().Perm(); got != KeyFileMode {
+				t.Errorf("key mode = %o, want %o", got, KeyFileMode)
+			}
+
+			if tc.sepKeyDir {
+				keyDirStat, err := os.Stat(keyDir)
+				if err != nil {
+					t.Fatalf("stat key dir: %v", err)
+				}
+				if got := keyDirStat.Mode().Perm(); got != KeyDirMode {
+					t.Errorf("separate key dir mode = %o, want %o", got, KeyDirMode)
+				}
+			}
+
+			info, err := ParseAndInspectAt(res.CertPEM, res.KeyPEM, fixedNow)
+			if err != nil {
+				t.Fatalf("ParseAndInspectAt failed: %v", err)
+			}
+			if info.KeyAlgorithm != "ECDSA-P256" {
+				t.Errorf("KeyAlgorithm = %q, want ECDSA-P256", info.KeyAlgorithm)
+			}
+
+			wantDays := tc.validDays
+			if wantDays <= 0 {
+				wantDays = DefaultSelfSignedValidDays
+			}
+			if info.DaysRemaining != wantDays {
+				t.Errorf("DaysRemaining = %d, want %d", info.DaysRemaining, wantDays)
+			}
+
+			block, _ := pem.Decode(res.CertPEM)
+			leaf, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatalf("parse leaf: %v", err)
+			}
+			rawSum := sha256.Sum256(leaf.Raw)
+			spkiSum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
+			if res.SHA256 != hex.EncodeToString(rawSum[:]) || info.CertSHA256 != res.SHA256 {
+				t.Errorf("CertSHA256 mismatch: res=%q info=%q want=%q", res.SHA256, info.CertSHA256, hex.EncodeToString(rawSum[:]))
+			}
+			if res.PubKeySHA256 != hex.EncodeToString(spkiSum[:]) || info.PubKeySHA256 != res.PubKeySHA256 {
+				t.Errorf("PubKeySHA256 mismatch: res=%q info=%q want=%q", res.PubKeySHA256, info.PubKeySHA256, hex.EncodeToString(spkiSum[:]))
+			}
+			if len(res.SHA256) != 64 || res.SHA256 != strings.ToLower(res.SHA256) {
+				t.Errorf("SHA256 should be 64-char lowercase hex, got %q", res.SHA256)
+			}
+			if len(tc.wantDNS) > 0 && (len(info.DNSNames) != 1 || info.DNSNames[0] != tc.wantDNS[0]) {
+				t.Errorf("DNSNames = %v, want %v", info.DNSNames, tc.wantDNS)
+			}
+			if len(tc.wantIP) > 0 && (len(info.IPAddresses) != 1 || info.IPAddresses[0] != tc.wantIP[0]) {
+				t.Errorf("IPAddresses = %v, want %v", info.IPAddresses, tc.wantIP)
+			}
+		})
+	}
+}
+
+func TestParseAndValidateCert(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	ecdsaValid := makeTestCert(t, "ecdsa-p256", "valid.example.com", now.Add(-time.Hour), now.Add(60*24*time.Hour))
+	ecdsaOther := makeTestCert(t, "ecdsa-p256", "other.example.com", now.Add(-time.Hour), now.Add(60*24*time.Hour))
+	rsaValid := makeTestCert(t, "rsa-2048", "rsa.example.com", now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	ed25519Valid := makeTestCert(t, "ed25519", "ed.example.com", now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	expired := makeTestCert(t, "ecdsa-p256", "exp.example.com", now.Add(-48*time.Hour), now.Add(-time.Minute))
+	exactExpiry := makeTestCert(t, "ecdsa-p256", "boundary.example.com", now.Add(-48*time.Hour), now)
+
+	t.Run("mismatch key pair rejected", func(t *testing.T) {
+		_, err := ParseAndInspectAt(ecdsaValid.certPEM, ecdsaOther.keyPEM, now)
+		assertAppErrorCode(t, err, "cert_key_mismatch")
+	})
+
+	t.Run("invalid pem rejected", func(t *testing.T) {
+		_, err := ParseAndInspectAt([]byte("not-a-pem"), ecdsaValid.keyPEM, now)
+		assertAppErrorCode(t, err, "cert_pem_invalid")
+	})
+
+	tests := []struct {
+		name      string
+		pair      testCertPair
+		opts      ValidateOptions
+		wantAlgo  string
+		wantError string
+	}{
+		{
+			name:     "valid ecdsa-p256",
+			pair:     ecdsaValid,
+			opts:     ValidateOptions{Now: now, ForbidEd25519: true},
+			wantAlgo: "ECDSA-P256",
+		},
+		{
+			name:     "valid rsa-2048",
+			pair:     rsaValid,
+			opts:     ValidateOptions{Now: now, ForbidEd25519: true},
+			wantAlgo: "RSA-2048",
+		},
+		{
+			name:      "expired cert rejected",
+			pair:      expired,
+			opts:      ValidateOptions{Now: now},
+			wantError: "cert_expired",
+		},
+		{
+			name:      "not_after equal now rejected",
+			pair:      exactExpiry,
+			opts:      ValidateOptions{Now: now},
+			wantError: "cert_expired",
+		},
+		{
+			name: "downgrade overwrite blocked",
+			pair: ecdsaValid,
+			opts: ValidateOptions{
+				Now:              now,
+				ExistingNotAfter: now.Add(120 * 24 * time.Hour),
+				Force:            false,
+			},
+			wantError: "cert_downgrade",
+		},
+		{
+			name: "downgrade overwrite allowed with force",
+			pair: ecdsaValid,
+			opts: ValidateOptions{
+				Now:              now,
+				ExistingNotAfter: now.Add(120 * 24 * time.Hour),
+				Force:            true,
+			},
+			wantAlgo: "ECDSA-P256",
+		},
+		{
+			name: "replacing expired existing cert is not downgrade",
+			pair: ecdsaValid,
+			opts: ValidateOptions{
+				Now:              now,
+				ExistingNotAfter: now.Add(-24 * time.Hour),
+				Force:            false,
+			},
+			wantAlgo: "ECDSA-P256",
+		},
+		{
+			name:      "ed25519 forbidden for hysteria2",
+			pair:      ed25519Valid,
+			opts:      ValidateOptions{Now: now, ForbidEd25519: true},
+			wantError: "cert_ed25519_forbidden",
+		},
+		{
+			name:     "ed25519 allowed when not forbidden",
+			pair:     ed25519Valid,
+			opts:     ValidateOptions{Now: now, ForbidEd25519: false},
+			wantAlgo: "Ed25519",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			info, err := ParseAndInspectAt(tc.pair.certPEM, tc.pair.keyPEM, now)
+			if err != nil {
+				t.Fatalf("ParseAndInspectAt failed: %v", err)
+			}
+			if tc.wantAlgo != "" && info.KeyAlgorithm != tc.wantAlgo {
+				t.Errorf("KeyAlgorithm = %q, want %q", info.KeyAlgorithm, tc.wantAlgo)
+			}
+			err = ValidateCert(info, tc.opts)
+			if tc.wantError != "" {
+				assertAppErrorCode(t, err, tc.wantError)
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestS3BuildURLAndSigV4(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     S3Config
+		key     string
+		wantURL string
+	}{
+		{
+			name: "virtual hosted r2 endpoint",
+			cfg: S3Config{
+				Endpoint: "https://acct.r2.cloudflarestorage.com",
+				Bucket:   "certs",
+			},
+			key:     "example.com/fullchain.pem",
+			wantURL: "https://certs.acct.r2.cloudflarestorage.com/example.com/fullchain.pem",
+		},
+		{
+			name: "explicit path style with spaces",
+			cfg: S3Config{
+				Endpoint:  "https://oss-cn-hangzhou.aliyuncs.com",
+				Bucket:    "my-certs",
+				PathStyle: true,
+			},
+			key:     "prod dir/full chain.pem",
+			wantURL: "https://oss-cn-hangzhou.aliyuncs.com/my-certs/prod%20dir/full%20chain.pem",
+		},
+		{
+			name: "ip endpoint auto path style",
+			cfg: S3Config{
+				Endpoint: "http://127.0.0.1:9000",
+				Bucket:   "certs",
+			},
+			key:     "site/key.pem",
+			wantURL: "http://127.0.0.1:9000/certs/site/key.pem",
+		},
+		{
+			name: "bucket already in host avoids duplicate prefix",
+			cfg: S3Config{
+				Endpoint: "https://mybucket.s3.us-west-2.amazonaws.com",
+				Bucket:   "mybucket",
+			},
+			key:     "tls/cert.pem",
+			wantURL: "https://mybucket.s3.us-west-2.amazonaws.com/tls/cert.pem",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := BuildS3ObjectURL(tc.cfg, tc.key)
+			if err != nil {
+				t.Fatalf("BuildS3ObjectURL failed: %v", err)
+			}
+			if got != tc.wantURL {
+				t.Errorf("URL = %q, want %q", got, tc.wantURL)
+			}
+		})
+	}
+
+	t.Run("sigv4 signature vector matches independent hmac calculation", func(t *testing.T) {
+		fixedTime := time.Date(2013, 5, 24, 0, 0, 0, 0, time.UTC)
+		cfg := S3Config{
+			Endpoint:  "https://s3.amazonaws.com",
+			Bucket:    "examplebucket",
+			Region:    "us-east-1",
+			AccessKey: "AKIAIOSFODNN7EXAMPLE",
+			SecretKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+		}
+		req, err := NewS3Request(context.Background(), http.MethodGet, cfg, "test file.txt", fixedTime, map[string]string{
+			"If-None-Match": `"abc-123"`,
+		})
+		if err != nil {
+			t.Fatalf("NewS3Request failed: %v", err)
+		}
+
+		// 按 AWS SigV4 规范独立计算预期签名。
+		payloadHash := "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+		canonicalReq := "GET\n" +
+			"/test%20file.txt\n" +
+			"\n" +
+			"host:examplebucket.s3.amazonaws.com\n" +
+			"if-none-match:\"abc-123\"\n" +
+			"x-amz-content-sha256:" + payloadHash + "\n" +
+			"x-amz-date:20130524T000000Z\n" +
+			"\n" +
+			"host;if-none-match;x-amz-content-sha256;x-amz-date\n" +
+			payloadHash
+		crSum := sha256.Sum256([]byte(canonicalReq))
+		stringToSign := "AWS4-HMAC-SHA256\n" +
+			"20130524T000000Z\n" +
+			"20130524/us-east-1/s3/aws4_request\n" +
+			hex.EncodeToString(crSum[:])
+
+		mac := func(key []byte, msg string) []byte {
+			h := hmac.New(sha256.New, key)
+			h.Write([]byte(msg))
+			return h.Sum(nil)
+		}
+		kDate := mac([]byte("AWS4"+cfg.SecretKey), "20130524")
+		kRegion := mac(kDate, "us-east-1")
+		kService := mac(kRegion, "s3")
+		kSigning := mac(kService, "aws4_request")
+		wantSig := hex.EncodeToString(mac(kSigning, stringToSign))
+		wantAuth := "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;if-none-match;x-amz-content-sha256;x-amz-date, Signature=" + wantSig
+
+		if got := req.Header.Get("X-Amz-Date"); got != "20130524T000000Z" {
+			t.Errorf("X-Amz-Date = %q", got)
+		}
+		if got := req.Header.Get("X-Amz-Content-Sha256"); got != payloadHash {
+			t.Errorf("X-Amz-Content-Sha256 = %q", got)
+		}
+		if got := req.Header.Get("Authorization"); got != wantAuth {
+			t.Errorf("Authorization mismatch:\n got: %s\nwant: %s", got, wantAuth)
+		}
+	})
+
+	t.Run("unsupported method rejected", func(t *testing.T) {
+		cfg := S3Config{
+			Endpoint:  "https://s3.amazonaws.com",
+			Bucket:    "certs",
+			AccessKey: "ak",
+			SecretKey: "sk",
+		}
+		_, err := NewS3Request(context.Background(), http.MethodPut, cfg, "a.pem", time.Now(), nil)
+		assertAppErrorCode(t, err, "s3_method_unsupported")
+	})
+}
+
+func TestFetchersAndSyncPipeline(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	certV1 := makeTestCert(t, "ecdsa-p256", "sync.example.com", now.Add(-time.Hour), now.Add(60*24*time.Hour))
+	certV2 := makeTestCert(t, "ecdsa-p256", "sync.example.com", now.Add(-time.Hour), now.Add(120*24*time.Hour))
+	certDowngrade := makeTestCert(t, "ecdsa-p256", "sync.example.com", now.Add(-time.Hour), now.Add(30*24*time.Hour))
+	certEd25519 := makeTestCert(t, "ed25519", "sync.example.com", now.Add(-time.Hour), now.Add(180*24*time.Hour))
+
+	t.Run("http and webdav reject plaintext http when insecure disabled", func(t *testing.T) {
+		for _, sourceType := range []string{"http", "webdav", "s3"} {
+			f, err := NewFetcher(sourceType, FetchOptions{AllowInsecure: false})
+			if err != nil {
+				t.Fatalf("NewFetcher(%s): %v", sourceType, err)
+			}
+			_, err = f.Fetch(context.Background(), FetchRequest{
+				Cert: state.ManagedCert{
+					SourceType: sourceType,
+					Remote: &state.ManagedCertRemote{
+						Endpoint:  "http://example.com",
+						Bucket:    "certs",
+						CertKey:   "fullchain.pem",
+						KeyKey:    "privkey.pem",
+						AccessKey: "ak",
+						SecretKey: "sk",
+					},
+				},
+			})
+			assertAppErrorCode(t, err, "cert_insecure_scheme")
+		}
+	})
+
+	t.Run("http bearer auth, etag 304 skip, partial update, and 500 preserves disk", func(t *testing.T) {
+		var (
+			etagCert   atomic.Value
+			etagKey    atomic.Value
+			serverFail atomic.Bool
+			getCount   atomic.Int32
+		)
+		certBody := &atomic.Value{}
+		keyBody := &atomic.Value{}
+		certBody.Store(certV1.certPEM)
+		keyBody.Store(certV1.keyPEM)
+		etagCert.Store(`"cert-v1"`)
+		etagKey.Store(`"key-v1"`)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer secret-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if serverFail.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			var body []byte
+			var etag string
+			switch r.URL.Path {
+			case "/fullchain.pem":
+				body = certBody.Load().([]byte)
+				etag = etagCert.Load().(string)
+			case "/privkey.pem":
+				body = keyBody.Load().([]byte)
+				etag = etagKey.Load().(string)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("ETag", etag)
+			if r.Header.Get("If-None-Match") == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			getCount.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(body)
+		}))
+		defer srv.Close()
+
+		st, err := state.DefaultState()
+		if err != nil {
+			t.Fatalf("DefaultState: %v", err)
+		}
+		mgr := &Manager{
+			ManagedDir:    t.TempDir(),
+			AllowInsecure: true,
+			HTTPClient:    srv.Client(),
+			Now:           func() time.Time { return now },
+		}
+
+		// 首次导入
+		info, err := mgr.ImportRemote(context.Background(), st, ImportRemoteOptions{
+			Tag:        "http-main",
+			SourceType: "http",
+			Remote: state.ManagedCertRemote{
+				Endpoint:  srv.URL,
+				CertKey:   "fullchain.pem",
+				KeyKey:    "privkey.pem",
+				SecretKey: "secret-token",
+			},
+		})
+		if err != nil {
+			t.Fatalf("ImportRemote failed: %v", err)
+		}
+		if info.KeyAlgorithm != "ECDSA-P256" {
+			t.Fatalf("got algo %s", info.KeyAlgorithm)
+		}
+		if err := mgr.Bind(st, "anytls", "http-main"); err != nil {
+			t.Fatalf("Bind failed: %v", err)
+		}
+
+		// ETag 未变：跳过 GET
+		getBefore := getCount.Load()
+		syncRes, err := mgr.SyncOne(context.Background(), st, "http-main", SyncOptions{})
+		if err != nil {
+			t.Fatalf("SyncOne unchanged failed: %v", err)
+		}
+		if syncRes.Changed || !syncRes.Skipped || syncRes.NeedsReload {
+			t.Errorf("unexpected unchanged SyncResult: %+v", syncRes)
+		}
+		if getCount.Load() != getBefore {
+			t.Errorf("expected no GET on unchanged ETag, delta=%d", getCount.Load()-getBefore)
+		}
+
+		// 远端 500：保留现有有效证书并记录 last_error
+		mc := findManagedCert(st, "http-main")
+		origCertBytes, _ := os.ReadFile(mc.CertPath)
+		serverFail.Store(true)
+		syncRes, err = mgr.SyncOne(context.Background(), st, "http-main", SyncOptions{})
+		if err == nil || syncRes.Changed {
+			t.Fatalf("expected error on 500, got res=%+v err=%v", syncRes, err)
+		}
+		afterCertBytes, _ := os.ReadFile(mc.CertPath)
+		if !bytes.Equal(origCertBytes, afterCertBytes) {
+			t.Fatalf("existing cert file was modified on remote 500 failure")
+		}
+		if mc.LastError == "" {
+			t.Errorf("expected LastError to be populated")
+		}
+		serverFail.Store(false)
+
+		// 远端推送降级证书：被拒绝且不破坏磁盘文件
+		certBody.Store(certDowngrade.certPEM)
+		keyBody.Store(certDowngrade.keyPEM)
+		etagCert.Store(`"cert-down"`)
+		etagKey.Store(`"key-down"`)
+		_, err = mgr.SyncOne(context.Background(), st, "http-main", SyncOptions{})
+		assertAppErrorCode(t, err, "cert_downgrade")
+		afterCertBytes, _ = os.ReadFile(mc.CertPath)
+		if !bytes.Equal(origCertBytes, afterCertBytes) {
+			t.Fatalf("existing cert file was modified on downgrade failure")
+		}
+
+		// 远端更新为有效续期证书：原子更新且 NeedsReload=true
+		certBody.Store(certV2.certPEM)
+		keyBody.Store(certV2.keyPEM)
+		etagCert.Store(`"cert-v2"`)
+		etagKey.Store(`"key-v2"`)
+		syncRes, err = mgr.SyncOne(context.Background(), st, "http-main", SyncOptions{})
+		if err != nil {
+			t.Fatalf("SyncOne v2 failed: %v", err)
+		}
+		if !syncRes.Changed || !syncRes.NeedsReload {
+			t.Errorf("expected Changed=true NeedsReload=true, got %+v", syncRes)
+		}
+		if mc.LastError != "" {
+			t.Errorf("expected LastError cleared, got %q", mc.LastError)
+		}
+		updatedBytes, _ := os.ReadFile(mc.CertPath)
+		if !bytes.Equal(updatedBytes, certV2.certPEM) {
+			t.Errorf("cert file content was not updated to v2")
+		}
+	})
+
+	t.Run("s3 and webdav signed head skip and sync", func(t *testing.T) {
+		var (
+			s3Heads atomic.Int32
+			s3Gets  atomic.Int32
+		)
+		s3Cert := &atomic.Value{}
+		s3Key := &atomic.Value{}
+		s3ETag := &atomic.Value{}
+		s3Cert.Store(certV1.certPEM)
+		s3Key.Store(certV1.keyPEM)
+		s3ETag.Store(`"s3-v1"`)
+
+		s3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			auth := r.Header.Get("Authorization")
+			if !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 ") || r.Header.Get("X-Amz-Date") == "" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			etag := s3ETag.Load().(string)
+			w.Header().Set("ETag", etag)
+			if r.Method == http.MethodHead {
+				s3Heads.Add(1)
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			s3Gets.Add(1)
+			switch r.URL.Path {
+			case "/certs/example.com/fullchain.pem":
+				_, _ = w.Write(s3Cert.Load().([]byte))
+			case "/certs/example.com/privkey.pem":
+				_, _ = w.Write(s3Key.Load().([]byte))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer s3Srv.Close()
+
+		davSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			user, pass, ok := r.BasicAuth()
+			if !ok || user != "davuser" || pass != "davpass" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("ETag", `"dav-v1"`)
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			if r.Header.Get("If-None-Match") == `"dav-v1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			switch r.URL.Path {
+			case "/dav/fullchain.pem":
+				_, _ = w.Write(certV1.certPEM)
+			case "/dav/privkey.pem":
+				_, _ = w.Write(certV1.keyPEM)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer davSrv.Close()
+
+		st, err := state.DefaultState()
+		if err != nil {
+			t.Fatalf("DefaultState: %v", err)
+		}
+		mgr := &Manager{
+			ManagedDir:    t.TempDir(),
+			AllowInsecure: true,
+			HTTPClient:    s3Srv.Client(),
+			S3PathStyle:   true,
+			Now:           func() time.Time { return now },
+		}
+
+		if _, err := mgr.ImportRemote(context.Background(), st, ImportRemoteOptions{
+			Tag:        "r2-main",
+			SourceType: "s3",
+			Remote: state.ManagedCertRemote{
+				Endpoint:  s3Srv.URL,
+				Bucket:    "certs",
+				Region:    "auto",
+				CertKey:   "example.com/fullchain.pem",
+				KeyKey:    "example.com/privkey.pem",
+				AccessKey: "test-ak",
+				SecretKey: "test-sk",
+			},
+		}); err != nil {
+			t.Fatalf("ImportRemote s3 failed: %v", err)
+		}
+		if _, err := mgr.ImportRemote(context.Background(), st, ImportRemoteOptions{
+			Tag:        "dav-main",
+			SourceType: "webdav",
+			Remote: state.ManagedCertRemote{
+				Endpoint:  davSrv.URL + "/dav",
+				CertKey:   "fullchain.pem",
+				KeyKey:    "privkey.pem",
+				AccessKey: "davuser",
+				SecretKey: "davpass",
+			},
+		}); err != nil {
+			t.Fatalf("ImportRemote webdav failed: %v", err)
+		}
+
+		// SyncAll：S3 走 HEAD 跳过无 GET，WebDAV HEAD 405 回退 GET 304 跳过。
+		s3GetsBefore := s3Gets.Load()
+		results := mgr.SyncAll(context.Background(), st, SyncOptions{})
+		if len(results) != 2 {
+			t.Fatalf("expected 2 results, got %d", len(results))
+		}
+		for _, r := range results {
+			if r.Err != nil || !r.Skipped || r.Changed {
+				t.Errorf("expected skipped result, got %+v", r)
+			}
+		}
+		if s3Heads.Load() < 2 {
+			t.Errorf("expected signed HEAD requests to S3, got %d", s3Heads.Load())
+		}
+		if s3Gets.Load() != s3GetsBefore {
+			t.Errorf("expected zero S3 GETs on matching ETag")
+		}
+
+		// 将 S3 证书绑定到 Hysteria-2 后，远端推 Ed25519 必须被拦截且磁盘保留旧证。
+		if err := mgr.Bind(st, "hysteria2", "r2-main"); err != nil {
+			t.Fatalf("Bind hysteria2 failed: %v", err)
+		}
+		mc := findManagedCert(st, "r2-main")
+		origBytes, _ := os.ReadFile(mc.CertPath)
+
+		s3Cert.Store(certEd25519.certPEM)
+		s3Key.Store(certEd25519.keyPEM)
+		s3ETag.Store(`"s3-ed25519"`)
+		_, err = mgr.SyncOne(context.Background(), st, "r2-main", SyncOptions{})
+		assertAppErrorCode(t, err, "cert_ed25519_forbidden")
+
+		afterBytes, _ := os.ReadFile(mc.CertPath)
+		if !bytes.Equal(origBytes, afterBytes) {
+			t.Fatalf("existing cert file overwritten by rejected Ed25519 cert")
+		}
+	})
+}
+
+func TestLocalModesBindingsWarningsAndRemoveProtection(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	extDir := t.TempDir()
+	managedDir := t.TempDir()
+
+	writePair := func(prefix string, pair testCertPair) (string, string) {
+		c := filepath.Join(extDir, prefix+".pem")
+		k := filepath.Join(extDir, prefix+".key")
+		if err := os.WriteFile(c, pair.certPEM, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(k, pair.keyPEM, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return c, k
+	}
+
+	expSoon := makeTestCert(t, "ecdsa-p256", "soon.example.com", now.Add(-24*time.Hour), now.Add(10*24*time.Hour))
+	renewed := makeTestCert(t, "ecdsa-p256", "soon.example.com", now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	edPair := makeTestCert(t, "ed25519", "ed.example.com", now.Add(-time.Hour), now.Add(90*24*time.Hour))
+
+	srcCert, srcKey := writePair("src", expSoon)
+	refCert, refKey := writePair("ref", expSoon)
+	edCert, edKey := writePair("ed", edPair)
+
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Certificates.Providers = []state.CertProvider{
+		{Tag: "acme-main", Type: "acme", Domains: []string{"example.com"}, KeyType: "ecdsa-p256", Challenge: "http01"},
+	}
+	st.Subscription.Server.TLSMode = "self_signed"
+
+	mgr := &Manager{
+		ManagedDir: managedDir,
+		Now:        func() time.Time { return now },
+	}
+
+	// copy 模式
+	if _, err := mgr.ImportLocal(st, ImportLocalOptions{
+		Tag:      "local-copy",
+		CertPath: srcCert,
+		KeyPath:  srcKey,
+		Mode:     "copy",
+	}); err != nil {
+		t.Fatalf("ImportLocal copy failed: %v", err)
+	}
+	copyEntry := findManagedCert(st, "local-copy")
+	if !strings.HasPrefix(copyEntry.CertPath, managedDir) {
+		t.Errorf("copy mode should store inside managedDir, got %s", copyEntry.CertPath)
+	}
+
+	// reference 模式
+	if _, err := mgr.ImportLocal(st, ImportLocalOptions{
+		Tag:      "local-ref",
+		CertPath: refCert,
+		KeyPath:  refKey,
+		Mode:     "reference",
+	}); err != nil {
+		t.Fatalf("ImportLocal reference failed: %v", err)
+	}
+	refEntry := findManagedCert(st, "local-ref")
+	if refEntry.CertPath != refCert {
+		t.Errorf("reference mode should keep external path, got %s want %s", refEntry.CertPath, refCert)
+	}
+
+	// Ed25519 本地导入允许（未绑 Hy2），但绑定到 Hysteria-2 时必须拦截。
+	if _, err := mgr.ImportLocal(st, ImportLocalOptions{
+		Tag:      "ed-cert",
+		CertPath: edCert,
+		KeyPath:  edKey,
+		Mode:     "copy",
+	}); err != nil {
+		t.Fatalf("ImportLocal ed25519 failed: %v", err)
+	}
+	err = mgr.Bind(st, "hysteria2", "ed-cert")
+	assertAppErrorCode(t, err, "cert_ed25519_forbidden")
+
+	// ResolveCertRef 覆盖全部三类来源
+	for _, tc := range []struct {
+		ref      string
+		wantKind string
+	}{
+		{"self_signed", "self_signed"},
+		{"acme-main", "provider"},
+		{"local-copy", "managed"},
+	} {
+		r, err := mgr.ResolveCertRef(st, tc.ref)
+		if err != nil {
+			t.Fatalf("ResolveCertRef(%s): %v", tc.ref, err)
+		}
+		if r.Kind != tc.wantKind {
+			t.Errorf("ResolveCertRef(%s).Kind = %q, want %q", tc.ref, r.Kind, tc.wantKind)
+		}
+	}
+	_, err = mgr.ResolveCertRef(st, "missing-tag")
+	assertAppErrorCode(t, err, "cert_ref_not_found")
+
+	// ListStatus 与 14 天到期预警
+	statuses := mgr.ListStatus(st)
+	var foundSoon bool
+	for _, s := range statuses {
+		if s.Tag == "local-copy" {
+			foundSoon = true
+			if !s.ExpiringSoon || s.Expired || s.DaysRemaining != 10 {
+				t.Errorf("unexpected expiring status for local-copy: %+v", s)
+			}
+		}
+	}
+	if !foundSoon {
+		t.Fatalf("local-copy missing from ListStatus")
+	}
+
+	// 外部续期后 SyncOne：copy 模式拷贝新文件，reference 模式仅更新元数据。
+	if err := os.WriteFile(srcCert, renewed.certPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcKey, renewed.keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(refCert, renewed.certPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(refKey, renewed.keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	copySync, err := mgr.SyncOne(context.Background(), st, "local-copy", SyncOptions{})
+	if err != nil || !copySync.Changed {
+		t.Fatalf("copy SyncOne failed: res=%+v err=%v", copySync, err)
+	}
+	copyEntry = findManagedCert(st, "local-copy")
+	gotCopied, _ := os.ReadFile(copyEntry.CertPath)
+	if !bytes.Equal(gotCopied, renewed.certPEM) {
+		t.Errorf("copy mode did not copy renewed cert")
+	}
+
+	refSync, err := mgr.SyncOne(context.Background(), st, "local-ref", SyncOptions{})
+	if err != nil || !refSync.Changed {
+		t.Fatalf("reference SyncOne failed: res=%+v err=%v", refSync, err)
+	}
+	refEntry = findManagedCert(st, "local-ref")
+	if refEntry.SHA256 != refSync.SHA256 {
+		t.Errorf("reference metadata SHA256 not updated: got %q want %q", refEntry.SHA256, refSync.SHA256)
+	}
+
+	// Bind 与 Remove 引用保护
+	if err := mgr.Bind(st, "hysteria2", "local-copy"); err != nil {
+		t.Fatalf("Bind hysteria2 local-copy failed: %v", err)
+	}
+	if !mgr.IsBoundToHysteria2(st, "local-copy") {
+		t.Errorf("IsBoundToHysteria2 should be true")
+	}
+	err = mgr.Remove(st, "local-copy", false)
+	assertAppErrorCode(t, err, "cert_in_use")
+
+	err = mgr.Remove(st, "self_signed", false)
+	assertAppErrorCode(t, err, "cert_builtin_protected")
+
+	err = mgr.Bind(st, "sub-server", "local-copy")
+	assertAppErrorCode(t, err, "cert_sub_server_ref_unsupported")
+
+	// sub-server 绑定 self_signed 应出现在 BoundTargets
+	if targets := mgr.BoundTargets(st, "self_signed"); !contains(targets, "sub-server") {
+		t.Errorf("expected sub-server in BoundTargets(self_signed), got %v", targets)
+	}
+
+	// force 删除应清理条目并清除悬空引用
+	if err := mgr.Remove(st, "local-copy", true); err != nil {
+		t.Fatalf("force Remove failed: %v", err)
+	}
+	if st.Protocols.Hysteria2.CertRef != "" {
+		t.Errorf("expected hysteria2.cert_ref cleared after force remove, got %q", st.Protocols.Hysteria2.CertRef)
+	}
+}
+
+func contains(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
