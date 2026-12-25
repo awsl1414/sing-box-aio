@@ -28,6 +28,11 @@ func (s *State) RedactedCopy() (*State, error) {
 
 	cp.Core.API.Secret = maskIfSet(cp.Core.API.Secret)
 
+	for i := range cp.Certificates.Providers {
+		cp.Certificates.Providers[i].DNSAPIToken = maskIfSet(cp.Certificates.Providers[i].DNSAPIToken)
+		cp.Certificates.Providers[i].OriginCAKey = maskIfSet(cp.Certificates.Providers[i].OriginCAKey)
+	}
+
 	for i := range cp.Certificates.Managed {
 		if cp.Certificates.Managed[i].Remote != nil {
 			cp.Certificates.Managed[i].Remote.AccessKey = maskIfSet(cp.Certificates.Managed[i].Remote.AccessKey)
@@ -56,6 +61,7 @@ func (s *State) RedactedCopy() (*State, error) {
 	p.ShadowTLSSS2022.SSPassword = maskIfSet(p.ShadowTLSSS2022.SSPassword)
 
 	p.VLESSHTTPUpgradeECH.UUID = maskIfSet(p.VLESSHTTPUpgradeECH.UUID)
+	p.VLESSHTTPUpgradeECH.ECHKey = maskIfSet(p.VLESSHTTPUpgradeECH.ECHKey)
 
 	cp.Tunnel.Cloudflared.Token = maskIfSet(cp.Tunnel.Cloudflared.Token)
 

@@ -97,8 +97,15 @@ func AddExternalOutbound(st *state.State, ob state.ExternalOutbound) error {
 	if ob.ServerPort < 0 || ob.ServerPort > 65535 {
 		return fmt.Errorf("%w: external outbound server_port %d out of range", ErrInvalidRule, ob.ServerPort)
 	}
-	if (ob.Type == "socks" || ob.Type == "http") && (ob.Server == "" || ob.ServerPort == 0) {
-		return fmt.Errorf("%w: %s outbound %q requires server and server_port", ErrInvalidRule, ob.Type, ob.Tag)
+	switch ob.Type {
+	case "socks", "http":
+		if ob.Server == "" || ob.ServerPort == 0 {
+			return fmt.Errorf("%w: %s outbound %q requires server and server_port", ErrInvalidRule, ob.Type, ob.Tag)
+		}
+	case "wireguard":
+		return fmt.Errorf("%w: external outbound %q cannot use type \"wireguard\" (WARP/WireGuard must use top-level endpoints)", ErrInvalidRule, ob.Tag)
+	default:
+		return fmt.Errorf("%w: unsupported external outbound type %q (allowed: socks, http)", ErrInvalidRule, ob.Type)
 	}
 
 	for i, existing := range st.Routing.ExternalOutbounds {

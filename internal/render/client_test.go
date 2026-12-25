@@ -1,15 +1,23 @@
 package render
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/awsl1414/sing-box-aio/internal/cert"
 	"github.com/awsl1414/sing-box-aio/internal/state"
+)
+
+var (
+	testSelfPin    = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x01}, 32))
+	testManagedPin = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x02}, 32))
 )
 
 func makeFullClientTestState(t *testing.T) *state.State {
@@ -24,12 +32,13 @@ func makeFullClientTestState(t *testing.T) *state.State {
 	st.Server.HostnameTag = "sg01"
 
 	st.Certificates.SelfSigned.SHA256 = strings.Repeat("ab", 32)
+	st.Certificates.SelfSigned.PubKeySHA256 = testSelfPin
 	st.Certificates.SelfSigned.SNI = "www.bing.com"
 	st.Certificates.Providers = []state.CertProvider{
 		{Tag: "acme-main", Type: "acme", Domains: []string{"proxy.example.com"}, KeyType: "ecdsa-p256", Challenge: "http01"},
 	}
 	st.Certificates.Managed = []state.ManagedCert{
-		{Tag: "managed-pin", SourceType: "local", Mode: "copy", SHA256: strings.Repeat("cd", 32)},
+		{Tag: "managed-pin", SourceType: "local", Mode: "copy", SHA256: strings.Repeat("cd", 32), PubKeySHA256: testManagedPin},
 	}
 
 	st.Protocols.Hysteria2.Obfs.MinPacketSize = 512
@@ -58,6 +67,7 @@ func makeFullClientTestState(t *testing.T) *state.State {
 	st.Protocols.VLESSHTTPUpgradeECH.Enabled = true
 	st.Protocols.VLESSHTTPUpgradeECH.CertRef = "acme-main"
 	st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled = true
+	st.Protocols.VLESSHTTPUpgradeECH.ECHConfig = "ech-config-base64-sample"
 	st.Protocols.VLESSHTTPUpgradeECH.CDNHost = "ech.example.com"
 	st.Protocols.VLESSHTTPUpgradeECH.CDNAddress = "cloudflare-ech.com"
 
@@ -200,6 +210,7 @@ func TestRenderClientSingBoxPrimaryDefaults(t *testing.T) {
 	}
 	st.Server.IPv4 = "198.51.100.7"
 	st.Certificates.SelfSigned.SHA256 = strings.Repeat("01", 32)
+	st.Certificates.SelfSigned.PubKeySHA256 = testSelfPin
 
 	raw, err := RenderClientSingBox(st, ClientRenderOptions{})
 	if err != nil {
@@ -217,13 +228,21 @@ func TestRenderClientSingBoxPrimaryDefaults(t *testing.T) {
 				t.Errorf("hysteria2 with server_ports must omit conflicting server_port")
 			}
 			ports := m["server_ports"].([]any)
-			if len(ports) != 1 || ports[0] != "20000-30000" {
-				t.Errorf("hysteria2 server_ports = %v, want [20000-30000]", ports)
+			if len(ports) != 1 || ports[0] != "20000:30000" {
+				t.Errorf("hysteria2 server_ports = %v, want [20000:30000]", ports)
 			}
 			tlsObj := m["tls"].(map[string]any)
-			pins := tlsObj["certificate_sha256"].([]any)
-			if len(pins) != 1 || pins[0] != strings.Repeat("01", 32) {
-				t.Errorf("hysteria2 certificate_sha256 = %v", pins)
+			if _, hasLegacy := tlsObj["certificate_sha256"]; hasLegacy {
+				t.Errorf("hysteria2 tls must not contain deprecated certificate_sha256")
+			}
+			pins := tlsObj["certificate_public_key_sha256"].([]any)
+			if len(pins) != 1 || pins[0] != testSelfPin {
+				t.Errorf("hysteria2 certificate_public_key_sha256 = %v, want [%s]", pins, testSelfPin)
+			}
+			if pinStr, ok := pins[0].(string); !ok || len(pinStr) != 44 {
+				t.Errorf("certificate_public_key_sha256 must be 44-char base64, got %v", pins[0])
+			} else if decoded, err := base64.StdEncoding.DecodeString(pinStr); err != nil || len(decoded) != 32 {
+				t.Errorf("certificate_public_key_sha256 invalid base64: %v len=%d", err, len(decoded))
 			}
 			if tlsObj["insecure"] == true {
 				t.Errorf("hysteria2 must not default insecure=true")
@@ -233,6 +252,70 @@ func TestRenderClientSingBoxPrimaryDefaults(t *testing.T) {
 	for _, want := range []string{"selector", "urltest", "vless", "hysteria2", "anytls", "direct"} {
 		if !foundTypes[want] {
 			t.Errorf("missing expected outbound type %q", want)
+		}
+	}
+}
+
+func TestRenderClientSingBoxPortRangeColonAndPinFallback(t *testing.T) {
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "self.pem")
+	keyPath := filepath.Join(dir, "self.key")
+	gen, err := cert.GenerateSelfSigned(cert.SelfSignOptions{
+		SNI:      "www.bing.com",
+		CertPath: certPath,
+		KeyPath:  keyPath,
+	})
+	if err != nil {
+		t.Fatalf("GenerateSelfSigned: %v", err)
+	}
+
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Server.IPv4 = "198.51.100.7"
+	st.Certificates.SelfSigned.CertPath = certPath
+	st.Certificates.SelfSigned.PubKeySHA256 = ""
+	st.Protocols.Hysteria2.HopPorts = []string{"20000-30000"}
+
+	raw, err := RenderClientSingBox(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox: %v", err)
+	}
+	doc := assertClientSingBoxZeroDeprecation(t, raw)
+
+	for _, item := range doc["outbounds"].([]any) {
+		m := item.(map[string]any)
+		if m["type"] != "hysteria2" {
+			continue
+		}
+		ports := m["server_ports"].([]any)
+		if len(ports) != 1 || ports[0] != "20000:30000" {
+			t.Fatalf("hyphen input must normalize to colon server_ports, got %v", ports)
+		}
+		pins := m["tls"].(map[string]any)["certificate_public_key_sha256"].([]any)
+		if len(pins) != 1 || pins[0] != gen.PubKeySHA256 {
+			t.Fatalf("fallback derived pin = %v, want [%s]", pins, gen.PubKeySHA256)
+		}
+	}
+
+	// 旧 state 若无 cert_path 且仅存非法 hex 字符串，不应输出 certificate_public_key_sha256 或 certificate_sha256。
+	stNoCert, _ := state.DefaultState()
+	stNoCert.Server.IPv4 = "198.51.100.7"
+	stNoCert.Certificates.SelfSigned.CertPath = ""
+	stNoCert.Certificates.SelfSigned.PubKeySHA256 = strings.Repeat("aa", 32)
+	rawNoCert, err := RenderClientSingBox(stNoCert, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox no cert: %v", err)
+	}
+	docNoCert := assertClientSingBoxZeroDeprecation(t, rawNoCert)
+	for _, item := range docNoCert["outbounds"].([]any) {
+		m := item.(map[string]any)
+		if m["type"] == "hysteria2" {
+			tlsObj := m["tls"].(map[string]any)
+			if _, hasPin := tlsObj["certificate_public_key_sha256"]; hasPin {
+				t.Fatalf("invalid hex pin must not be emitted: %+v", tlsObj)
+			}
 		}
 	}
 }
@@ -271,10 +354,10 @@ func TestRenderClientSingBoxAllProtocolsAndCloudflared(t *testing.T) {
 		}
 	}
 
-	// 验证 managed 证书 SHA-256 钉扎应用于 AnyTLS。
+	// 验证 managed 证书 Base64 SPKI SHA-256 钉扎应用于 AnyTLS。
 	anytlsTLS := tags["sg01-anytls"]["tls"].(map[string]any)
-	if pins := anytlsTLS["certificate_sha256"].([]any); len(pins) != 1 || pins[0] != strings.Repeat("cd", 32) {
-		t.Errorf("anytls certificate_sha256 = %v", pins)
+	if pins := anytlsTLS["certificate_public_key_sha256"].([]any); len(pins) != 1 || pins[0] != testManagedPin {
+		t.Errorf("anytls certificate_public_key_sha256 = %v, want [%s]", pins, testManagedPin)
 	}
 	// 验证 Hysteria-2 gecko 参数与 bbr_profile。
 	hy2 := tags["sg01-hysteria2"]
@@ -290,11 +373,14 @@ func TestRenderClientSingBoxAllProtocolsAndCloudflared(t *testing.T) {
 	if vmess["server"] != "cdn.example.com" {
 		t.Errorf("vmess server = %v, want cdn.example.com", vmess["server"])
 	}
-	// 验证 VLESS HTTPUpgrade + ECH。
+	// 验证 VLESS HTTPUpgrade + ECH 透传 config。
 	hu := tags["sg01-vless-hu-ech"]
 	huTLS := hu["tls"].(map[string]any)
-	if ech, ok := huTLS["ech"].(map[string]any); !ok || ech["enabled"] != true {
+	ech, ok := huTLS["ech"].(map[string]any)
+	if !ok || ech["enabled"] != true {
 		t.Errorf("vless httpupgrade ech block missing: %+v", huTLS)
+	} else if cfgs, ok := ech["config"].([]any); !ok || len(cfgs) != 1 || cfgs[0] != "ech-config-base64-sample" {
+		t.Errorf("vless httpupgrade ech config mismatch: %+v", ech)
 	}
 	// 验证 ShadowTLS v3 detour 链接。
 	if tags["sg01-shadowtls-ss2022"]["detour"] != "sg01-shadowtls-ss2022-stls" {
@@ -397,6 +483,19 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 			var mh map[string]any
 			if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
 				t.Fatalf("yaml.Unmarshal mihomo: %v\n%s", err, string(mhRaw))
+			}
+			// 验证 Mihomo 透传 Hysteria-2 gecko 包长参数。
+			var sawHy2Gecko bool
+			for _, rawProxy := range mh["proxies"].([]any) {
+				pm := rawProxy.(map[string]any)
+				if pm["type"] == "hysteria2" {
+					if pm["obfs-min-packet-size"] == 512 && pm["obfs-max-packet-size"] == 1200 {
+						sawHy2Gecko = true
+					}
+				}
+			}
+			if !sawHy2Gecko {
+				t.Errorf("mihomo hysteria2 missing gecko obfs-min-packet-size/obfs-max-packet-size")
 			}
 			providers := mh["rule-providers"].(map[string]any)
 			if len(providers) == 0 {

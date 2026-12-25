@@ -73,6 +73,9 @@ func (s *State) Validate() error {
 	if err := s.validateProtocols(); err != nil {
 		return err
 	}
+	if err := s.validateTunnel(); err != nil {
+		return err
+	}
 	if err := s.validateRouting(); err != nil {
 		return err
 	}
@@ -180,6 +183,23 @@ func (s *State) validateProtocols() error {
 	return nil
 }
 
+func (s *State) validateTunnel() error {
+	cf := s.Tunnel.Cloudflared
+	if !cf.Enabled {
+		return nil
+	}
+	proto := strings.ToLower(strings.TrimSpace(cf.Protocol))
+	switch proto {
+	case "", "auto", "quic", "http2", "h2mux":
+	default:
+		return fmt.Errorf("%w: tunnel.cloudflared.protocol %q is invalid", ErrValidation, cf.Protocol)
+	}
+	if cf.PostQuantum && (proto == "http2" || proto == "h2mux") {
+		return fmt.Errorf("%w: tunnel.cloudflared.post_quantum is only compatible with protocol \"auto\" or \"quic\", got %q", ErrValidation, cf.Protocol)
+	}
+	return nil
+}
+
 func (s *State) validateRouting() error {
 	r := s.Routing
 	switch r.IPStrategy {
@@ -206,6 +226,19 @@ func (s *State) validateRouting() error {
 	case "", "proxy", "direct":
 	default:
 		return fmt.Errorf("%w: routing.client_profile.final_policy %q is invalid", ErrValidation, r.ClientProfile.FinalPolicy)
+	}
+	for i, ob := range r.ExternalOutbounds {
+		obType := strings.ToLower(strings.TrimSpace(ob.Type))
+		switch obType {
+		case "":
+		case "wireguard":
+			return fmt.Errorf("%w: routing.external_outbounds[%d].type \"wireguard\" is forbidden (WARP/WireGuard must use top-level endpoints)", ErrValidation, i)
+		case "dns":
+			return fmt.Errorf("%w: routing.external_outbounds[%d].type \"dns\" is forbidden (removed legacy outbound)", ErrValidation, i)
+		case "socks", "http":
+		default:
+			return fmt.Errorf("%w: routing.external_outbounds[%d].type %q is unsupported (allowed: socks, http)", ErrValidation, i, ob.Type)
+		}
 	}
 	for i, cr := range r.CustomRules {
 		switch cr.Scope {

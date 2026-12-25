@@ -86,7 +86,7 @@ func DefaultSingBoxServiceSpec(binaryPath, configPath string) ServiceSpec {
 	return ServiceSpec{
 		Name:        SingBoxServiceName,
 		Description: "sing-box service",
-		ExecStart:   fmt.Sprintf("%s run -c %s", binaryPath, configPath),
+		ExecStart:   fmt.Sprintf("%s run -c %s", quoteSystemdArg(binaryPath), quoteSystemdArg(configPath)),
 		ExecReload:  "/bin/kill -HUP $MAINPID",
 		After:       []string{"network-online.target", "nss-lookup.target"},
 		Wants:       []string{"network-online.target"},
@@ -101,20 +101,33 @@ func DefaultSubServerServiceSpec(binaryPath, statePath string) ServiceSpec {
 	if binaryPath == "" {
 		binaryPath = "/usr/local/bin/sing-box-aio"
 	}
-	execStart := binaryPath + " sub-server"
+	execStart := quoteSystemdArg(binaryPath) + " sub-server"
 	if statePath != "" {
-		execStart = fmt.Sprintf("%s --state %s sub-server", binaryPath, statePath)
+		execStart = fmt.Sprintf("%s --state %s sub-server", quoteSystemdArg(binaryPath), quoteSystemdArg(statePath))
 	}
 	return ServiceSpec{
 		Name:        SubServerServiceName,
 		Description: "sing-box-aio subscription server",
 		ExecStart:   execStart,
+		ExecReload:  "/bin/kill -HUP $MAINPID",
 		After:       []string{"network-online.target"},
 		Wants:       []string{"network-online.target"},
 		Restart:     "on-failure",
 		RestartSec:  "5s",
 		LimitNOFILE: 65536,
 	}
+}
+
+func quoteSystemdArg(arg string) string {
+	if arg == "" {
+		return `""`
+	}
+	if strings.ContainsAny(arg, " \t\"'\\") {
+		escaped := strings.ReplaceAll(arg, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+		return `"` + escaped + `"`
+	}
+	return arg
 }
 
 // NewServiceManager 根据探测到的 Init 系统构建对应的服务管理器。
@@ -648,6 +661,26 @@ func renderOpenRCScript(spec ServiceSpec) string {
 
 func splitExecStart(execStart string) (cmd, args string) {
 	trimmed := strings.TrimSpace(execStart)
+	if strings.HasPrefix(trimmed, `"`) {
+		var buf strings.Builder
+		escaped := false
+		for i := 1; i < len(trimmed); i++ {
+			c := trimmed[i]
+			if escaped {
+				buf.WriteByte(c)
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				return buf.String(), strings.TrimSpace(trimmed[i+1:])
+			}
+			buf.WriteByte(c)
+		}
+	}
 	i := strings.IndexAny(trimmed, " \t")
 	if i < 0 {
 		return trimmed, ""

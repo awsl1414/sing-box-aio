@@ -94,7 +94,8 @@ func TestSubServerAuthAnd404(t *testing.T) {
 		"/rules/" + token + "/%2e%2e/state.json",
 		"/rules/" + token + "/sub/cn.srs",
 		"/rules/" + token + "/cn.json",
-		"/rules/" + token + "/CN.srs",
+		"/rules/" + token + "/.srs",
+		"/rules/" + token + "/a..b.srs",
 	}
 
 	for _, p := range badPaths {
@@ -239,6 +240,12 @@ func TestSubServerRulesSelfHostedAndETag(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cacheDir, "fakeip-filter.mrs"), mrsContent, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "CN.srs"), srsContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "foo.bar.srs"), srsContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	st := newTestState(t, cacheDir)
 	srv, err := New(nil, cert.NewManager(), Options{InitialState: st})
@@ -277,6 +284,16 @@ func TestSubServerRulesSelfHostedAndETag(t *testing.T) {
 	srv.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusOK || rec3.Body.String() != string(mrsContent) {
 		t.Fatalf("fakeip-filter.mrs unexpected resp: code=%d body=%q", rec3.Code, rec3.Body.String())
+	}
+
+	// 大写与含单点的合法规则集文件名应正常返回 200。
+	for _, name := range []string{"CN.srs", "foo.bar.srs"} {
+		req := httptest.NewRequest(http.MethodGet, "/rules/"+token+"/"+name, nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != string(srsContent) {
+			t.Fatalf("%s unexpected resp: code=%d body=%q", name, rec.Code, rec.Body.String())
+		}
 	}
 
 	// 不存在的规则返回 404。

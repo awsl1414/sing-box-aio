@@ -27,6 +27,8 @@ var forbiddenKeys = map[string]bool{
 	"dynamic_record_sizing_disabled": true,
 	"fragment":                       true,
 	"record_fragment":                true,
+	"route_only":                     true,
+	"certificate_sha256":             true,
 }
 
 func assertZeroDeprecationCompliance(t *testing.T, raw []byte) map[string]any {
@@ -134,8 +136,10 @@ func TestRenderServerConfigPrimaryDefaults(t *testing.T) {
 	if first := rules[0].(map[string]any); first["action"] != "sniff" {
 		t.Fatalf("first route rule must be action=sniff, got %+v", first)
 	}
-	if second := rules[1].(map[string]any); second["action"] != "resolve" || second["route_only"] != true {
-		t.Fatalf("second route rule must be action=resolve with route_only=true, got %+v", second)
+	if second := rules[1].(map[string]any); second["action"] != "resolve" || second["strategy"] != st.Routing.IPStrategy {
+		t.Fatalf("second route rule must be action=resolve with strategy=%q, got %+v", st.Routing.IPStrategy, second)
+	} else if _, hasRouteOnly := second["route_only"]; hasRouteOnly {
+		t.Fatalf("second route rule must not contain route_only, got %+v", second)
 	}
 
 	exp := doc["experimental"].(map[string]any)
@@ -154,8 +158,25 @@ func TestRenderServerConfigAllFeaturesAndCompliance(t *testing.T) {
 	st.Core.API.DashboardEnabled = true
 
 	st.Certificates.Providers = []state.CertProvider{
-		{Tag: "acme-main", Type: "acme", Domains: []string{"example.com"}, KeyType: "ecdsa-p256", Challenge: "dns01"},
-		{Tag: "cf-origin", Type: "cloudflare_origin_ca", Domains: []string{"*.example.com"}, KeyType: "rsa-2048"},
+		{
+			Tag:           "acme-main",
+			Type:          "acme",
+			Domains:       []string{"example.com"},
+			KeyType:       "ecdsa-p256",
+			Challenge:     "dns01",
+			Email:         "ops@example.com",
+			DataDirectory: "/var/lib/sing-box/acme",
+			DNSProvider:   "cloudflare",
+			DNSAPIToken:   "cf-dns-token",
+		},
+		{
+			Tag:           "cf-origin",
+			Type:          "cloudflare_origin_ca",
+			Domains:       []string{"*.example.com"},
+			KeyType:       "rsa-2048",
+			OriginCAKey:   "v1.0-origin-key",
+			DataDirectory: "/var/lib/sing-box/origin-ca",
+		},
 	}
 
 	st.Protocols.Hysteria2.CertRef = "acme-main"
@@ -194,12 +215,13 @@ func TestRenderServerConfigAllFeaturesAndCompliance(t *testing.T) {
 		{Tag: "ext-socks", Type: "socks", Server: "198.51.100.10", ServerPort: 1080},
 	}
 	st.Routing.CustomRules = []state.CustomRule{
-		{ID: "c1", Name: "custom-server", Scope: "server", Outbound: "warp-ep", RuleSets: []string{"ai"}, Enabled: true},
+		{ID: "c1", Name: "custom-server", Scope: "server", Outbound: "warp", RuleSets: []string{"ai"}, Enabled: true},
 		{ID: "c2", Name: "client-only", Scope: "client", Outbound: "direct", RuleSets: []string{"games"}, Enabled: true},
 	}
 	st.Routing.ServerRules = []state.ServerRule{
 		{ID: "s1", Name: "block-ads", Outbound: "block", RuleSets: []string{"ads"}, Enabled: true},
 		{ID: "s2", Name: "media-ext", Outbound: "ext-socks", Domains: []string{"example.org"}, Enabled: true},
+		{ID: "s3", Name: "warp-rule", Outbound: "warp", Domains: []string{"warp.example"}, Enabled: true},
 	}
 	st.CustomOverride = map[string]any{
 		"log": map[string]any{
@@ -232,19 +254,29 @@ func TestRenderServerConfigAllFeaturesAndCompliance(t *testing.T) {
 	if acme["type"] != "acme" || acme["key_type"] != "p256" || acme["disable_http_challenge"] != true {
 		t.Fatalf("unexpected acme provider: %+v", acme)
 	}
+	if acme["email"] != "ops@example.com" || acme["data_directory"] != "/var/lib/sing-box/acme" {
+		t.Fatalf("acme email/data_directory missing: %+v", acme)
+	}
+	dns01, ok := acme["dns01_challenge"].(map[string]any)
+	if !ok || dns01["provider"] != "cloudflare" || dns01["api_token"] != "cf-dns-token" {
+		t.Fatalf("unexpected acme dns01_challenge: %+v", acme["dns01_challenge"])
+	}
 	cfOrigin := cps[1].(map[string]any)
 	if cfOrigin["type"] != "cloudflare-origin-ca" || cfOrigin["request_type"] != "origin-rsa" {
 		t.Fatalf("unexpected cloudflare origin provider: %+v", cfOrigin)
 	}
+	if cfOrigin["origin_ca_key"] != "v1.0-origin-key" || cfOrigin["data_directory"] != "/var/lib/sing-box/origin-ca" {
+		t.Fatalf("unexpected cloudflare origin ca extra fields: %+v", cfOrigin)
+	}
 
-	// 验证 WARP endpoint 使用 peers.tag，且不含 allowed_ips。
+	// 验证 WARP endpoint 使用 tag="warp" 与 peers.tag，且不含 allowed_ips。
 	endpoints := doc["endpoints"].([]any)
 	if len(endpoints) != 1 {
 		t.Fatalf("endpoints count = %d, want 1", len(endpoints))
 	}
 	ep := endpoints[0].(map[string]any)
 	peer := ep["peers"].([]any)[0].(map[string]any)
-	if ep["type"] != "wireguard" || peer["tag"] != "warp-peer" {
+	if ep["type"] != "wireguard" || ep["tag"] != "warp" || peer["tag"] != "warp-peer" {
 		t.Fatalf("unexpected warp endpoint: %+v", ep)
 	}
 
@@ -280,6 +312,23 @@ func TestRenderServerConfigAllFeaturesAndCompliance(t *testing.T) {
 	if rs0["initial_path"] == nil || !strings.HasSuffix(rs0["initial_path"].(string), ".srs") {
 		t.Fatalf("expected .srs initial_path on rule_set, got %+v", rs0)
 	}
+	if !strings.HasPrefix(rs0["url"].(string), "https://github.com/DustinWin/ruleset_geodata/releases/download/sing-box-ruleset/") {
+		t.Fatalf("expected rule_set url resolved via routing.ResolveRuleset, got %q", rs0["url"])
+	}
+	// 验证 server_rules 与 custom_rules 中引用 "warp" 的出站与 endpoint tag 精确一致。
+	var sawWARPOutbound bool
+	for _, r := range route["rules"].([]any) {
+		rm := r.(map[string]any)
+		if rm["outbound"] == "warp" {
+			sawWARPOutbound = true
+			if rm["outbound"] != ep["tag"] {
+				t.Fatalf("rule outbound %v does not match endpoint tag %v", rm["outbound"], ep["tag"])
+			}
+		}
+	}
+	if !sawWARPOutbound {
+		t.Fatalf("expected at least one route rule targeting warp")
+	}
 
 	// 验证 custom_override RFC 7396 合并：level 改为 warn，timestamp 被删除。
 	logObj := doc["log"].(map[string]any)
@@ -306,6 +355,94 @@ func TestRenderServerConfigRejectsMissingWARPCreds(t *testing.T) {
 	st.Routing.WARP.Enabled = true
 	if _, err := RenderServerConfig(st, ServerRenderOptions{}); app.ExitCodeOf(err) != app.ExitValidation {
 		t.Fatalf("expected ExitValidation when WARP creds missing, got %v", err)
+	}
+}
+
+func TestRenderServerConfigECHKeyBoundary(t *testing.T) {
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Protocols.VLESSHTTPUpgradeECH.Enabled = true
+	st.Protocols.VLESSHTTPUpgradeECH.CertRef = "self_signed"
+	st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled = true
+
+	// 未提供任何 ECH key 或 key_path 时必须返回校验错误。
+	if _, err := RenderServerConfig(st, ServerRenderOptions{}); app.ExitCodeOf(err) != app.ExitValidation {
+		t.Fatalf("expected ExitValidation when ECH enabled without keys, got %v", err)
+	}
+
+	// 通过 state.ECHKey 传入 PEM 块时应保持块完整并写入 tls.ech.key。
+	pemKey := "-----BEGIN ECH KEYS-----\nAAECAw==\n-----END ECH KEYS-----"
+	st.Protocols.VLESSHTTPUpgradeECH.ECHKey = pemKey
+	raw, err := RenderServerConfig(st, ServerRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderServerConfig with state ECHKey failed: %v", err)
+	}
+	doc := assertZeroDeprecationCompliance(t, raw)
+	var foundKey bool
+	for _, item := range doc["inbounds"].([]any) {
+		m := item.(map[string]any)
+		if m["tag"] == "vless-httpupgrade-ech-in" {
+			ech := m["tls"].(map[string]any)["ech"].(map[string]any)
+			keys := ech["key"].([]any)
+			if len(keys) != 1 || keys[0] != pemKey {
+				t.Fatalf("unexpected tls.ech.key: %+v", keys)
+			}
+			foundKey = true
+		}
+	}
+	if !foundKey {
+		t.Fatalf("vless-httpupgrade-ech-in not found")
+	}
+}
+
+func TestRenderServerConfigRejectsWireguardAndCloudflaredPQConflict(t *testing.T) {
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Routing.ExternalOutbounds = []state.ExternalOutbound{
+		{Tag: "wg-ext", Type: "wireguard"},
+	}
+	if _, err := RenderServerConfig(st, ServerRenderOptions{}); app.ExitCodeOf(err) != app.ExitValidation {
+		t.Fatalf("expected ExitValidation for wireguard external outbound, got %v", err)
+	}
+
+	st2, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st2.Tunnel.Cloudflared = state.CloudflaredConfig{
+		Enabled:     true,
+		Token:       "cf-token",
+		Protocol:    "http2",
+		PostQuantum: true,
+	}
+	if _, err := RenderServerConfig(st2, ServerRenderOptions{}); app.ExitCodeOf(err) != app.ExitValidation {
+		t.Fatalf("expected ExitValidation for cloudflared post_quantum + http2, got %v", err)
+	}
+}
+
+func TestRenderServerConfigMetaCubeXJSDelivrReuse(t *testing.T) {
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Routing.Ruleset.Provider = "metacubex"
+	st.Routing.Ruleset.Mirror = "jsdelivr"
+	st.Routing.ServerRules = []state.ServerRule{
+		{ID: "sr1", Outbound: "direct", RuleSets: []string{"ai"}, Enabled: true},
+	}
+	raw, err := RenderServerConfig(st, ServerRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderServerConfig: %v", err)
+	}
+	doc := assertZeroDeprecationCompliance(t, raw)
+	rs := doc["route"].(map[string]any)["rule_set"].([]any)[0].(map[string]any)
+	want := "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/category-ai-!cn.srs"
+	if rs["url"] != want {
+		t.Fatalf("rule_set url = %v, want %q", rs["url"], want)
 	}
 }
 

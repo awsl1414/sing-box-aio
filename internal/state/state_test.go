@@ -32,6 +32,9 @@ func TestDefaultStateValidAndSchemaComplete(t *testing.T) {
 	if st.Protocols.Hysteria2.Obfs.Type != "gecko" {
 		t.Fatalf("hysteria2 obfs type = %q, want gecko", st.Protocols.Hysteria2.Obfs.Type)
 	}
+	if st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled {
+		t.Fatalf("expected vless_httpupgrade_ech.ech_enabled to default to false")
+	}
 	if st.Protocols.VLESSReality.PrivateKey == "" || st.Protocols.VLESSReality.PublicKey == "" {
 		t.Fatalf("expected generated Reality keypair")
 	}
@@ -333,6 +336,76 @@ func TestValidateBoundaries(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			name: "external outbound wireguard forbidden",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{
+					{Tag: "wg-ext", Type: "wireguard"},
+				}
+			},
+			wantErr: true,
+			errSub:  "wireguard",
+		},
+		{
+			name: "external outbound dns forbidden",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{
+					{Tag: "dns-ext", Type: "dns"},
+				}
+			},
+			wantErr: true,
+			errSub:  "dns",
+		},
+		{
+			name: "cloudflared post_quantum with http2 forbidden",
+			mutate: func(s *State) {
+				s.Tunnel.Cloudflared = CloudflaredConfig{
+					Enabled:     true,
+					Token:       "tok",
+					Protocol:    "http2",
+					PostQuantum: true,
+				}
+			},
+			wantErr: true,
+			errSub:  "post_quantum",
+		},
+		{
+			name: "cloudflared post_quantum with h2mux forbidden",
+			mutate: func(s *State) {
+				s.Tunnel.Cloudflared = CloudflaredConfig{
+					Enabled:     true,
+					Token:       "tok",
+					Protocol:    "h2mux",
+					PostQuantum: true,
+				}
+			},
+			wantErr: true,
+			errSub:  "post_quantum",
+		},
+		{
+			name: "cloudflared post_quantum with quic allowed",
+			mutate: func(s *State) {
+				s.Tunnel.Cloudflared = CloudflaredConfig{
+					Enabled:     true,
+					Token:       "tok",
+					Protocol:    "quic",
+					PostQuantum: true,
+				}
+			},
+			wantErr: false,
+		},
+		{
+			name: "cloudflared without post_quantum allows http2",
+			mutate: func(s *State) {
+				s.Tunnel.Cloudflared = CloudflaredConfig{
+					Enabled:     true,
+					Token:       "tok",
+					Protocol:    "http2",
+					PostQuantum: false,
+				}
+			},
+			wantErr: false,
+		},
 	}
 
 	for _, tc := range tests {
@@ -364,6 +437,11 @@ func TestRedactedCopyAndExportImport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DefaultState() failed: %v", err)
 	}
+	st.Certificates.Providers = []CertProvider{
+		{Tag: "acme-dns", Type: "acme", Challenge: "dns01", DNSAPIToken: "cf-dns-token"},
+		{Tag: "origin-ca", Type: "cloudflare_origin_ca", OriginCAKey: "v1.0-origin-key"},
+	}
+	st.Protocols.VLESSHTTPUpgradeECH.ECHKey = "ech-private-key"
 	st.Certificates.Managed = []ManagedCert{
 		{
 			Tag:        "r2-cert",
@@ -395,28 +473,31 @@ func TestRedactedCopyAndExportImport(t *testing.T) {
 
 	// Verify secrets masked in copy.
 	checks := map[string]string{
-		"core.api.secret":                     redacted.Core.API.Secret,
-		"managed.remote.access_key":           redacted.Certificates.Managed[0].Remote.AccessKey,
-		"managed.remote.secret_key":           redacted.Certificates.Managed[0].Remote.SecretKey,
-		"protocols.vless_reality.uuid":        redacted.Protocols.VLESSReality.UUID,
-		"protocols.vless_reality.private_key": redacted.Protocols.VLESSReality.PrivateKey,
-		"protocols.vless_reality.short_id":    redacted.Protocols.VLESSReality.ShortID,
-		"protocols.hysteria2.password":        redacted.Protocols.Hysteria2.Password,
-		"protocols.hysteria2.obfs.password":   redacted.Protocols.Hysteria2.Obfs.Password,
-		"protocols.anytls.password":           redacted.Protocols.AnyTLS.Password,
-		"protocols.tuic_v5.uuid":              redacted.Protocols.TUICv5.UUID,
-		"protocols.tuic_v5.password":          redacted.Protocols.TUICv5.Password,
-		"protocols.vmess_ws.uuid":             redacted.Protocols.VMessWS.UUID,
-		"protocols.naive.password":            redacted.Protocols.Naive.Password,
-		"protocols.shadowtls.stls_password":   redacted.Protocols.ShadowTLSSS2022.STLSPassword,
-		"protocols.shadowtls.ss_password":     redacted.Protocols.ShadowTLSSS2022.SSPassword,
-		"protocols.httpupgrade.uuid":          redacted.Protocols.VLESSHTTPUpgradeECH.UUID,
-		"tunnel.cloudflared.token":            redacted.Tunnel.Cloudflared.Token,
-		"routing.warp.private_key":            redacted.Routing.WARP.PrivateKey,
-		"routing.external_outbounds.password": redacted.Routing.ExternalOutbounds[0].Password,
-		"subscription.server.token":           redacted.Subscription.Server.Token,
-		"subscription.gitlab.token":           redacted.Subscription.GitLab.Token,
-		"subscription.telegram.bot_token":     redacted.Subscription.Telegram.BotToken,
+		"core.api.secret":                      redacted.Core.API.Secret,
+		"certificates.providers.dns_api_token": redacted.Certificates.Providers[0].DNSAPIToken,
+		"certificates.providers.origin_ca_key": redacted.Certificates.Providers[1].OriginCAKey,
+		"managed.remote.access_key":            redacted.Certificates.Managed[0].Remote.AccessKey,
+		"managed.remote.secret_key":            redacted.Certificates.Managed[0].Remote.SecretKey,
+		"protocols.vless_reality.uuid":         redacted.Protocols.VLESSReality.UUID,
+		"protocols.vless_reality.private_key":  redacted.Protocols.VLESSReality.PrivateKey,
+		"protocols.vless_reality.short_id":     redacted.Protocols.VLESSReality.ShortID,
+		"protocols.hysteria2.password":         redacted.Protocols.Hysteria2.Password,
+		"protocols.hysteria2.obfs.password":    redacted.Protocols.Hysteria2.Obfs.Password,
+		"protocols.anytls.password":            redacted.Protocols.AnyTLS.Password,
+		"protocols.tuic_v5.uuid":               redacted.Protocols.TUICv5.UUID,
+		"protocols.tuic_v5.password":           redacted.Protocols.TUICv5.Password,
+		"protocols.vmess_ws.uuid":              redacted.Protocols.VMessWS.UUID,
+		"protocols.naive.password":             redacted.Protocols.Naive.Password,
+		"protocols.shadowtls.stls_password":    redacted.Protocols.ShadowTLSSS2022.STLSPassword,
+		"protocols.shadowtls.ss_password":      redacted.Protocols.ShadowTLSSS2022.SSPassword,
+		"protocols.httpupgrade.uuid":           redacted.Protocols.VLESSHTTPUpgradeECH.UUID,
+		"protocols.httpupgrade.ech_key":        redacted.Protocols.VLESSHTTPUpgradeECH.ECHKey,
+		"tunnel.cloudflared.token":             redacted.Tunnel.Cloudflared.Token,
+		"routing.warp.private_key":             redacted.Routing.WARP.PrivateKey,
+		"routing.external_outbounds.password":  redacted.Routing.ExternalOutbounds[0].Password,
+		"subscription.server.token":            redacted.Subscription.Server.Token,
+		"subscription.gitlab.token":            redacted.Subscription.GitLab.Token,
+		"subscription.telegram.bot_token":      redacted.Subscription.Telegram.BotToken,
 	}
 	for field, val := range checks {
 		if val != RedactedValue {

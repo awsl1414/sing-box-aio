@@ -15,12 +15,12 @@ globs: ["internal/protocol/**", "internal/render/**", "internal/cert/**", "inter
 - **证书与 TLS**：
   - 使用顶层 `certificate_providers`（`acme` / `cloudflare_origin_ca`）并在 TLS 中通过 `certificate_provider` 引用。
   - 自签证书与 ACME 证书算法统一采用 **ECDSA P-256 或 RSA**，**严禁使用 Ed25519**（避免 Hysteria2 1.14 默认 Chrome QUIC 拟态握手失败）。
-  - 客户端自签校验使用标准 `certificate_sha256` / `certificate_public_key_sha256`。
+  - 客户端自签校验使用标准 `certificate_public_key_sha256`（SPKI DER 的 Base64 SHA-256）。
   - TLS 分片使用新版 `segment` / `disorder` / `record`。
 - **DNS 与路由**：
   - 使用新版 DNS Server 对象格式、`route.default_domain_resolver`、`evaluate` + `match_response`、`optimistic: true` 与 `cache_file.store_dns`。
   - 规则集使用 `.srs`（配合 `initial_path` 防启动阻塞与多 tag `{tag}`），通过顶层 `http_clients` + `route.default_http_client` 下载。
-  - 协议嗅探与 IP 策略通过 `route.rules` 的 `action: sniff` / `action: resolve`（`strategy` + `route_only`）配置，`fallback_delay` 使用时间字符串（如 `"300ms"`）。
+  - 协议嗅探与 IP 策略通过 `route.rules` 的 `action: sniff` / `action: resolve`（`strategy`）配置，`fallback_delay` 使用时间字符串（如 `"300ms"`）。
 - **隧道与 WireGuard**：
   - Cloudflare 固定隧道使用原生 `cloudflared` inbound，不依赖外部 `cloudflared` 二进制。
   - WARP / WireGuard 使用顶层 `endpoints`（`type: wireguard`）并采用 `peers.tag` 规范，禁止硬编码默认回退账户。
