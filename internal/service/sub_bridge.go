@@ -213,6 +213,9 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 		return nil, err
 	}
 	proto := strings.TrimSpace(strings.ToLower(name))
+	if err := rejectNonApplicablePoorNetOpts(proto, opts.ProtoSetOptions); err != nil {
+		return nil, err
+	}
 	if opts.Port != nil {
 		oldPort, wasEnabled, ok := protocolPortAndEnabled(st, proto)
 		if !ok {
@@ -223,6 +226,7 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 		}
 	}
 
+	var extraWarnings []string
 	switch proto {
 	case "vless_reality":
 		cfg := &st.Protocols.VLESSReality
@@ -234,6 +238,13 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 		}
 		if opts.UUID != nil {
 			cfg.UUID = strings.TrimSpace(*opts.UUID)
+		}
+		if opts.IPMode != nil {
+			mode, err := normalizeIPModeOption("protocols.vless_reality.ip_mode", *opts.IPMode)
+			if err != nil {
+				return nil, err
+			}
+			cfg.IPMode = mode
 		}
 	case "hysteria2":
 		cfg := &st.Protocols.Hysteria2
@@ -270,6 +281,20 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 		if opts.BBRProfile != nil {
 			cfg.BBRProfile = strings.TrimSpace(*opts.BBRProfile)
 		}
+		brutalOn, err := applyHysteria2Bandwidth(cfg, opts.UpMbps, opts.DownMbps)
+		if err != nil {
+			return nil, err
+		}
+		if brutalOn {
+			extraWarnings = append(extraWarnings, hy2BrutalWarning)
+		}
+		if opts.IPMode != nil {
+			mode, err := normalizeIPModeOption("protocols.hysteria2.ip_mode", *opts.IPMode)
+			if err != nil {
+				return nil, err
+			}
+			cfg.IPMode = mode
+		}
 	case "anytls":
 		cfg := &st.Protocols.AnyTLS
 		if opts.Port != nil {
@@ -280,6 +305,13 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 		}
 		if opts.CertRef != nil {
 			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+		}
+		if opts.IPMode != nil {
+			mode, err := normalizeIPModeOption("protocols.anytls.ip_mode", *opts.IPMode)
+			if err != nil {
+				return nil, err
+			}
+			cfg.IPMode = mode
 		}
 	case "tuic_v5":
 		cfg := &st.Protocols.TUICv5
@@ -294,6 +326,13 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 		}
 		if opts.CertRef != nil {
 			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+		}
+		if opts.IPMode != nil {
+			mode, err := normalizeIPModeOption("protocols.tuic_v5.ip_mode", *opts.IPMode)
+			if err != nil {
+				return nil, err
+			}
+			cfg.IPMode = mode
 		}
 	case "vmess_ws":
 		cfg := &st.Protocols.VMessWS
@@ -317,6 +356,13 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 		}
 		if opts.CDNAddress != nil {
 			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
+		}
+		if opts.CDNAddresses != nil {
+			addrs, err := cleanCDNAddresses("protocols.vmess_ws.cdn_addresses", *opts.CDNAddresses)
+			if err != nil {
+				return nil, err
+			}
+			cfg.CDNAddresses = addrs
 		}
 	case "naive":
 		cfg := &st.Protocols.Naive
@@ -352,6 +398,13 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 		if opts.SSPassword != nil {
 			cfg.SSPassword = *opts.SSPassword
 		}
+		if opts.IPMode != nil {
+			mode, err := normalizeIPModeOption("protocols.shadowtls_ss2022.ip_mode", *opts.IPMode)
+			if err != nil {
+				return nil, err
+			}
+			cfg.IPMode = mode
+		}
 	case "vless_httpupgrade_ech":
 		cfg := &st.Protocols.VLESSHTTPUpgradeECH
 		if opts.Port != nil {
@@ -375,6 +428,13 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 		if opts.CDNAddress != nil {
 			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
 		}
+		if opts.CDNAddresses != nil {
+			addrs, err := cleanCDNAddresses("protocols.vless_httpupgrade_ech.cdn_addresses", *opts.CDNAddresses)
+			if err != nil {
+				return nil, err
+			}
+			cfg.CDNAddresses = addrs
+		}
 		if err := s.ensureECHKeypair(ctx, st); err != nil {
 			return nil, err
 		}
@@ -385,6 +445,7 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 	if err != nil {
 		return nil, err
 	}
+	applyRes.Warnings = append(applyRes.Warnings, extraWarnings...)
 	if curPort, _, ok := protocolPortAndEnabled(st, proto); ok {
 		if warn := cdnPortWarning(st, proto, curPort); warn != "" {
 			applyRes.Warnings = append(applyRes.Warnings, warn)

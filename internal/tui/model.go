@@ -16,6 +16,7 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/cert"
 	"github.com/awsl1414/sing-box-aio/internal/service"
 	"github.com/awsl1414/sing-box-aio/internal/state"
+	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
 
 type viewTab int
@@ -115,6 +116,7 @@ type Model struct {
 	customRules   []state.CustomRule
 	outbounds     []state.ExternalOutbound
 	dashboard     *service.DashboardInfo
+	doctorReport  *sys.DoctorReport
 
 	// 各视图光标与子页状态。
 	protoCursor int
@@ -316,6 +318,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setNotice(noticeWarn, "已显示含 private_token 的 GitLab Raw 直链，请注意保密")
 		} else {
 			m.setNotice(noticeOK, "已切换为无明文 token 的 GitLab Raw 直链")
+		}
+		return m, m.clearNoticeLater()
+
+	case doctorLoadedMsg:
+		m.busy = false
+		m.busyLabel = ""
+		if msg.err != nil {
+			m.setNotice(noticeErr, fmt.Sprintf("网络体检失败: %v", msg.err))
+			return m, m.clearNoticeLater()
+		}
+		m.doctorReport = msg.report
+		warnCount := 0
+		if msg.report != nil {
+			for _, adv := range msg.report.Advices {
+				if strings.EqualFold(adv.Level, "warn") {
+					warnCount++
+				}
+			}
+		}
+		if warnCount > 0 {
+			m.setNotice(noticeWarn, fmt.Sprintf("网络体检完成：发现 %d 条风险警告，详见仪表盘卡片", warnCount))
+		} else {
+			m.setNotice(noticeOK, "网络体检完成（只读，未修改任何配置）")
 		}
 		return m, m.clearNoticeLater()
 	}
@@ -561,15 +586,15 @@ func (m Model) contextHints() string {
 	switch m.activeTab {
 	case viewDashboard:
 		if m.uninitialized {
-			return m.theme.hint("i", "初始化")
+			return m.theme.hint("i", "初始化") + " " + m.theme.hint("d/D", "体检/带Peer体检")
 		}
-		return m.theme.hint("enter/i", "重初始化") + " " + m.theme.hint("s", "重载")
+		return m.theme.hint("enter/i", "重初始化") + " " + m.theme.hint("s", "重载") + " " + m.theme.hint("d/D", "体检/带Peer体检")
 	case viewProtocols:
 		return m.theme.hint("j/k", "选择") + " " + m.theme.hint("space/enter", "启停") + " " + m.theme.hint("e", "编辑") + " " + m.theme.hint("R", "随机端口") + " " + m.theme.hint("u", "重置凭据") + " " + m.theme.hint("h/H", "跳跃端口+/-")
 	case viewCerts:
 		return m.theme.hint("j/k", "选择") + " " + m.theme.hint("g", "自签") + " " + m.theme.hint("p/P", "Prov+/-") + " " + m.theme.hint("i/I", "导入") + " " + m.theme.hint("s", "Sync") + " " + m.theme.hint("R", "Reload") + " " + m.theme.hint("b", "绑定") + " " + m.theme.hint("d", "删除")
 	case viewRouting:
-		return m.theme.hint("h/l", "子页") + " " + m.theme.hint("j/k", "选择") + " " + m.theme.hint("p", "预设") + " " + m.theme.hint("a", "去广告") + " " + m.theme.hint("f", "兜底") + " " + m.theme.hint("N", "NAT64") + " " + m.theme.hint("s", "同步")
+		return m.theme.hint("h/l", "子页") + " " + m.theme.hint("j/k", "选择") + " " + m.theme.hint("p", "预设") + " " + m.theme.hint("v/V", "IPv6/双栈") + " " + m.theme.hint("a", "去广告") + " " + m.theme.hint("f", "兜底") + " " + m.theme.hint("N", "NAT64") + " " + m.theme.hint("s", "同步")
 	case viewSubscription:
 		return m.theme.hint("f", "格式") + " " + m.theme.hint("j/k", "滚动") + " " + m.theme.hint("e", "启停") + " " + m.theme.hint("t", "轮换Token") + " " + m.theme.hint("p", "端口") + " " + m.theme.hint("g/G", "GitLab") + " " + m.theme.hint("v/Q", "直链Token/QR") + " " + m.theme.hint("m/M", "TG")
 	case viewCore:
@@ -595,10 +620,10 @@ func (m Model) renderHelpOverlay(w int) string {
 		m.theme.cardTitle.Render("快捷键与操作说明"),
 		"",
 		m.theme.kv("全局导航", "1-6 直达视图 · tab/shift+tab 或 ]/[ 前后切换 · r 刷新 · ? 帮助 · q/ctrl+c 退出"),
-		m.theme.kv("仪表盘 (1)", "i 一键初始化向导 · s 重载 sing-box 配置"),
-		m.theme.kv("协议端口 (2)", "j/k 选择 · space/enter 启停 · e 编辑参数/端口/SNI/混淆 · R 随机空闲端口 · u 重置 UUID/密钥 · h 添加跳跃端口 · H 移除跳跃端口"),
+		m.theme.kv("仪表盘 (1)", "i 一键初始化向导 · s 重载 sing-box 配置 · d 只读网络体检 · D 指定 Peer 体检"),
+		m.theme.kv("协议端口 (2)", "j/k 选择 · space/enter 启停 · e 编辑参数/IP栈/Brutal/CDN多优选 · R 随机空闲端口 · u 重置 UUID/密钥 · h/H 跳跃端口+/-"),
 		m.theme.kv("证书中心 (3)", "j/k 选择 · g 重新生成 P-256 自签 · p 添加 Provider · P 删除 Provider · i 本地导入 · I 远端导入 · s Sync 全部 · R Reload · t 定时周期 · b 绑定 · d 删除"),
-		m.theme.kv("分流隧道 (4)", "h/l 切换子页 · p 预设 · a 去广告开关 · f 兜底策略 · N NAT64/DNS64 · m 源/镜像 · s 同步规则集 · t 规则集调度 · n 新增(含 WireGuard) · d 删除 · K/J 排序 · w WARP · c Cloudflared · o IP 策略"),
+		m.theme.kv("分流隧道 (4)", "h/l 切换子页 · p 预设 · v/V 切换 client_ipv6 / 配置 output_ip_mode · a 去广告开关 · f 兜底策略 · N NAT64/DNS64 · m 源/镜像 · s 同步规则集 · t 规则集调度 · n 新增(7类出口含detour) · d 删除 · K/J 排序 · w WARP · c Cloudflared(含多优选) · o IP 策略"),
 		m.theme.kv("订阅通知 (5)", "f/space 切换格式 (Sing-box/Mihomo/URI/Base64/QR) · j/k 滚动 · e 启停 sub-server · t 轮换 Token · p 改端口 · T 改 TLS · g/G GitLab 配置/推送 · v 切换直链 Token · Q 切换直链 QR · m/M TG 配置/推送"),
 		m.theme.kv("内核维护 (6)", "h/l 子页 · s 启动 · x 停止 · R 重启 · o 重载 · c check · L 刷新日志 · u 安装/升级 · A API 配置 · E 导出状态 · I 导入状态 · O 编辑覆写 · D 安全卸载"),
 		"",

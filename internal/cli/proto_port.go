@@ -114,10 +114,14 @@ func newProtoSetCommand(opts *Options) *cobra.Command {
 		obfsMinPacketSize int
 		obfsMaxPacketSize int
 		bbrProfile        string
+		upMbps            int
+		downMbps          int
+		ipMode            string
 		hopIntervalMax    string
 		enableTLS         bool
 		cdnHost           string
 		cdnAddress        string
+		cdnAddresses      []string
 		username          string
 		enableQUIC        bool
 		stlsPassword      string
@@ -166,6 +170,15 @@ func newProtoSetCommand(opts *Options) *cobra.Command {
 			if f.Changed("bbr-profile") {
 				req.BBRProfile = &bbrProfile
 			}
+			if f.Changed("up-mbps") {
+				req.UpMbps = &upMbps
+			}
+			if f.Changed("down-mbps") {
+				req.DownMbps = &downMbps
+			}
+			if f.Changed("ip-mode") {
+				req.IPMode = &ipMode
+			}
 			if f.Changed("hop-interval-max") {
 				req.HopIntervalMax = &hopIntervalMax
 			}
@@ -177,6 +190,10 @@ func newProtoSetCommand(opts *Options) *cobra.Command {
 			}
 			if f.Changed("cdn-address") {
 				req.CDNAddress = &cdnAddress
+			}
+			if f.Changed("cdn-addresses") {
+				addrs := strSliceTrimmed(cdnAddresses)
+				req.CDNAddresses = &addrs
 			}
 			if f.Changed("username") {
 				req.Username = &username
@@ -217,10 +234,14 @@ func newProtoSetCommand(opts *Options) *cobra.Command {
 	f.IntVar(&obfsMinPacketSize, "obfs-min-packet-size", 0, "Hysteria2 gecko 最小包长")
 	f.IntVar(&obfsMaxPacketSize, "obfs-max-packet-size", 0, "Hysteria2 gecko 最大包长")
 	f.StringVar(&bbrProfile, "bbr-profile", "", "Hysteria2 BBR 策略（standard / conservative / aggressive）")
+	f.IntVar(&upMbps, "up-mbps", 0, "Hysteria2 Brutal 上行带宽 Mbps（0 关闭并恢复 bbr_profile）")
+	f.IntVar(&downMbps, "down-mbps", 0, "Hysteria2 Brutal 下行带宽 Mbps（0 关闭并恢复 bbr_profile）")
+	f.StringVar(&ipMode, "ip-mode", "", "直连协议输出栈覆写（空 / v4 / v6 / both）")
 	f.StringVar(&hopIntervalMax, "hop-interval-max", "", "Hysteria2 端口跳跃最大间隔（如 60s）")
 	f.BoolVar(&enableTLS, "tls", false, "VMess-WS 是否启用 TLS")
 	f.StringVar(&cdnHost, "cdn-host", "", "CDN Host / SNI 覆写")
 	f.StringVar(&cdnAddress, "cdn-address", "", "CDN 优选接入地址")
+	f.StringSliceVar(&cdnAddresses, "cdn-addresses", nil, "CDN 多优选地址列表（逗号分隔或重复传入，传空清空）")
 	f.StringVar(&username, "username", "", "NaiveProxy 用户名")
 	f.BoolVar(&enableQUIC, "quic", false, "NaiveProxy 是否启用 QUIC")
 	f.StringVar(&stlsPassword, "stls-password", "", "ShadowTLS v3 密码")

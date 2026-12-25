@@ -198,6 +198,13 @@ func stateUsedPortsByNetwork(st *state.State, excludeProto string) map[string]ma
 // checkPortConflict 同时检查 state.json 同传输层冲突与宿主机实时端口占用；
 // 当 exemptHostSelf 为 true 时仅跳过宿主机占用检测（用于已启用协议维持自身原端口）。
 func (s *Service) checkPortConflict(st *state.State, proto string, port int, force, exemptHostSelf bool) error {
+	return s.checkPortConflictWithFlag(st, proto, port, force, exemptHostSelf, "--random")
+}
+
+func (s *Service) checkPortConflictWithFlag(st *state.State, proto string, port int, force, exemptHostSelf bool, randomFlag string) error {
+	if strings.TrimSpace(randomFlag) == "" {
+		randomFlag = "--random"
+	}
 	if err := validateTCPUDPPort(port); err != nil {
 		return err
 	}
@@ -210,7 +217,7 @@ func (s *Service) checkPortConflict(st *state.State, proto string, port int, for
 		if owner, exists := used[netName][port]; exists {
 			return app.ValidationError(
 				"port_in_use",
-				fmt.Sprintf("端口 %d/%s 已被 %s 占用，请更换端口或使用 --random 分配空闲端口", port, netName, owner),
+				fmt.Sprintf("端口 %d/%s 已被 %s 占用，请更换端口或使用 %s 分配空闲端口", port, netName, owner, randomFlag),
 				nil,
 			)
 		}
@@ -223,7 +230,7 @@ func (s *Service) checkPortConflict(st *state.State, proto string, port int, for
 		if !availFn(netName, port) {
 			return app.ValidationError(
 				"port_in_use",
-				fmt.Sprintf("宿主机端口 %d/%s 当前已被其他进程占用（可使用 --random 自动分配或 --force 跳过检测）", port, netName),
+				fmt.Sprintf("宿主机端口 %d/%s 当前已被其他进程占用（可使用 %s 自动分配或 --force 跳过检测）", port, netName, randomFlag),
 				nil,
 			)
 		}
@@ -238,7 +245,7 @@ func cdnRecommendedPorts(st *state.State, proto string) ([]int, bool) {
 	switch proto {
 	case "vmess_ws":
 		cfg := st.Protocols.VMessWS
-		if strings.TrimSpace(cfg.CDNHost) == "" && strings.TrimSpace(cfg.CDNAddress) == "" {
+		if strings.TrimSpace(cfg.CDNHost) == "" && strings.TrimSpace(cfg.CDNAddress) == "" && len(cfg.CDNAddresses) == 0 {
 			return nil, false
 		}
 		if cfg.TLS {
@@ -417,7 +424,7 @@ func (s *Service) ProtoEnableWithOptions(ctx context.Context, name string, opts 
 	}
 
 	var extraWarnings []string
-	if checkErr := s.checkPortConflict(st, proto, curPort, opts.Force, wasEnabled); checkErr != nil {
+	if checkErr := s.checkPortConflictWithFlag(st, proto, curPort, opts.Force, wasEnabled, "--random-port"); checkErr != nil {
 		if !opts.RandomPort {
 			return nil, checkErr
 		}

@@ -11,12 +11,23 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/awsl1414/sing-box-aio/internal/service"
+	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
 
 func (m Model) updateDashboard(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "i":
 		return m, m.openInitForm()
+	case "d":
+		if m.busy {
+			return m, nil
+		}
+		return m, m.runDoctorCmd(sys.DoctorOptions{})
+	case "D":
+		if m.busy {
+			return m, nil
+		}
+		return m, m.openDoctorForm()
 	case "enter":
 		if m.uninitialized {
 			return m, m.openInitForm()
@@ -33,6 +44,42 @@ func (m Model) updateDashboard(key string) (tea.Model, tea.Cmd) {
 	default:
 		return m, nil
 	}
+}
+
+func (m *Model) runDoctorCmd(opts sys.DoctorOptions) tea.Cmd {
+	m.busy = true
+	m.busyLabel = "正在执行只读网络体检..."
+	svc := m.svc
+	return func() tea.Msg {
+		report, err := svc.Doctor(context.Background(), opts)
+		return doctorLoadedMsg{report: report, err: err}
+	}
+}
+
+func (m *Model) openDoctorForm() tea.Cmd {
+	peer := ""
+	portStr := "443"
+	countStr := "10"
+	af := newActiveForm(
+		"只读网络体检 (Doctor)",
+		"严格只读，不修改宿主机状态；Peer 留空时仅检查内核网络能力",
+		m.width,
+		func() tea.Cmd {
+			port, _ := strconv.Atoi(strings.TrimSpace(portStr))
+			count, _ := strconv.Atoi(strings.TrimSpace(countStr))
+			return m.runDoctorCmd(sys.DoctorOptions{
+				Peer:     strings.TrimSpace(peer),
+				PeerPort: port,
+				Count:    count,
+			})
+		},
+		huh.NewGroup(
+			huh.NewInput().Title("对端主机名或 IP (可选)").Placeholder("如 1.1.1.1 或 example.com").Value(&peer),
+			huh.NewInput().Title("TCP 探测端口").Placeholder("443").Value(&portStr).Validate(validateOptionalPort),
+			huh.NewInput().Title("探测次数 (1-50)").Placeholder("10").Value(&countStr).Validate(validateOptionalInt("探测次数", 1)),
+		),
+	)
+	return m.openForm(af)
 }
 
 func (m *Model) openInitForm() tea.Cmd {
@@ -90,9 +137,14 @@ func (m Model) renderDashboard(w int) string {
 			m.theme.warnText.Render("未检测到初始化状态文件: " + m.statePath),
 			"",
 			"请按 " + m.theme.keyHint.Render("i") + " 或 " + m.theme.keyHint.Render("Enter") + " 启动一键初始化向导。",
+			"按 " + m.theme.keyHint.Render("d") + " / " + m.theme.keyHint.Render("D") + " 可在不初始化的情况下执行只读网络体检。",
 			"初始化将探测 OS/架构/双栈 IP/kTLS，生成 ECDSA P-256 自签证书，并默认启用主力 3 协议（VLESS-Reality / Hysteria-2 / AnyTLS）。",
 		}, "\n")
-		return m.theme.renderCard("尚未初始化", body, w, true)
+		out := m.theme.renderCard("尚未初始化", body, w, true)
+		if m.doctorReport != nil {
+			out += "\n" + m.renderDoctorCard(w)
+		}
+		return out
 	}
 
 	st := m.status
@@ -252,7 +304,68 @@ func (m Model) renderDashboard(w int) string {
 		sections = append(sections, m.theme.renderCard("系统提示", strings.Join(st.Warnings, "\n"), w, false))
 	}
 
+	if m.doctorReport != nil {
+		sections = append(sections, m.renderDoctorCard(w))
+	}
+
 	return strings.Join(sections, "\n")
+}
+
+func (m Model) renderDoctorCard(w int) string {
+	r := m.doctorReport
+	if r == nil {
+		return ""
+	}
+	k := r.Kernel
+	lines := []string{
+		m.theme.kv("内核能力", fmt.Sprintf("kernel=%s · bbr=%v(%s) · fq=%v(%s) · kTLS=%v · tcp_brutal=%v",
+			orDash(k.KernelVersion), k.BBREnabled, orDash(k.CongestionControl),
+			k.FQEnabled, orDash(k.DefaultQdisc), k.SupportsKTLS, k.TCPBrutalAvailable)),
+	}
+	if r.IPv4 != nil {
+		lines = append(lines, m.theme.kv("IPv4 ("+r.IPv4.Target+")", formatDoctorStack(r.IPv4)))
+	}
+	if r.IPv6 != nil {
+		lines = append(lines, m.theme.kv("IPv6 ("+r.IPv6.Target+")", formatDoctorStack(r.IPv6)))
+	}
+	if len(r.Advices) == 0 {
+		lines = append(lines, m.theme.okText.Render("[INFO] 当前内核与已探测链路未发现明显风险。"))
+	} else {
+		for _, adv := range r.Advices {
+			tag := strings.ToUpper(strings.TrimSpace(adv.Level))
+			line := fmt.Sprintf("[%s] %s", tag, adv.Message)
+			switch tag {
+			case "WARN":
+				lines = append(lines, m.theme.warnText.Render(line))
+			case "RECOMMEND":
+				lines = append(lines, m.theme.accent.Render(line))
+			default:
+				lines = append(lines, m.theme.muted.Render(line))
+			}
+		}
+	}
+	return m.theme.renderCard("网络诊断体检 (Doctor · 只读)", strings.Join(lines, "\n"), w, false)
+}
+
+func formatDoctorStack(s *sys.StackProbeSummary) string {
+	if s == nil {
+		return "-"
+	}
+	var parts []string
+	if s.ICMP.Available {
+		parts = append(parts, fmt.Sprintf("ICMP loss=%.1f%% avg=%.1fms", s.ICMP.LossPercent, s.ICMP.AvgMs))
+	} else if s.ICMP.Error != "" {
+		parts = append(parts, "ICMP 不可用")
+	}
+	if s.TCP.Available {
+		parts = append(parts, fmt.Sprintf("TCP loss=%.1f%% p90=%.1fms syn_retrans~=%d", s.TCP.LossPercent, s.TCP.P90Ms, s.TCP.SuspectedSYNRetrans))
+	} else if s.TCP.Error != "" {
+		parts = append(parts, "TCP 不可用")
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, " · ")
 }
 
 func boolText(t theme, on bool, onText, offText string) string {

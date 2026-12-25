@@ -4,6 +4,7 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/cert"
 	"github.com/awsl1414/sing-box-aio/internal/service"
 	"github.com/awsl1414/sing-box-aio/internal/state"
+	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
 
 type noticeKind int
@@ -71,4 +72,9 @@ type gitlabLinksMsg struct {
 	withToken bool
 	showQR    bool
 	err       error
+}
+
+type doctorLoadedMsg struct {
+	report *sys.DoctorReport
+	err    error
 }
