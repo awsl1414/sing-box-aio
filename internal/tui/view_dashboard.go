@@ -39,6 +39,8 @@ func (m *Model) openInitForm() tea.Cmd {
 	hostname := ""
 	sni := "www.bing.com"
 	subPort := "39481"
+	nat64DNS := ""
+	disableNAT64 := false
 	force := m.uninitialized == false
 	skipCore := false
 	disableSub := false
@@ -53,6 +55,8 @@ func (m *Model) openInitForm() tea.Cmd {
 				HostnameTag:      strings.TrimSpace(hostname),
 				SelfSignSNI:      strings.TrimSpace(sni),
 				DisableSubServer: disableSub,
+				NAT64DNS:         strings.TrimSpace(nat64DNS),
+				DisableNAT64:     disableNAT64,
 				SkipCoreInstall:  skipCore,
 			}
 			if p, err := strconv.Atoi(strings.TrimSpace(subPort)); err == nil && p > 0 {
@@ -67,6 +71,8 @@ func (m *Model) openInitForm() tea.Cmd {
 			huh.NewInput().Title("节点主机标签 (HostnameTag)").Placeholder("留空使用系统主机名").Value(&hostname),
 			huh.NewInput().Title("自签证书 SNI").Placeholder("www.bing.com").Value(&sni),
 			huh.NewInput().Title("订阅服务端口").Placeholder("39481").Value(&subPort).Validate(validateOptionalPort),
+			huh.NewInput().Title("自定义 DNS64 地址 (可选)").Placeholder("纯 IPv6 默认 2a00:1098:2b::1").Value(&nat64DNS),
+			huh.NewConfirm().Title("禁用纯 IPv6 自动 NAT64").Value(&disableNAT64),
 			huh.NewConfirm().Title("跳过内核下载安装").Value(&skipCore),
 			huh.NewConfirm().Title("禁用内置订阅服务").Value(&disableSub),
 			huh.NewConfirm().Title("覆盖已有 state.json (Force)").Value(&force),
@@ -107,11 +113,19 @@ func (m Model) renderDashboard(w int) string {
 	}
 
 	// 顶部双列卡片：宿主机环境 + 内核与 API。
+	geoText := formatGeoText(st.GeoCountry, st.GeoRegion, st.GeoASN, st.GeoOrg)
+	nat64Text := m.theme.muted.Render("关闭")
+	if st.NAT64Enabled {
+		dnsLabel := orDash(st.NAT64DNS)
+		nat64Text = m.theme.okText.Render("已启用") + " (" + dnsLabel + ")"
+	}
 	hostBody := strings.Join([]string{
 		m.theme.kv("OS", fmt.Sprintf("%s %s", orDash(st.Host.OSName), st.Host.OSVersion)),
 		m.theme.kv("架构/Init", fmt.Sprintf("%s / %s", orDash(st.Host.Arch), orDash(string(st.Host.InitSystem)))),
 		m.theme.kv("IPv4", orDash(st.Host.PublicIPv4)),
 		m.theme.kv("IPv6", orDash(st.Host.PublicIPv6)),
+		m.theme.kv("归属地", orDash(geoText)),
+		m.theme.kv("NAT64", nat64Text),
 		m.theme.kv("kTLS", boolText(m.theme, st.Host.KTLSSupported, "支持", "不支持")),
 		m.theme.kv("防火墙", orDash(st.FirewallBackend)),
 	}, "\n")
@@ -246,4 +260,21 @@ func boolText(t theme, on bool, onText, offText string) string {
 		return t.okText.Render(onText)
 	}
 	return t.muted.Render(offText)
+}
+
+func formatGeoText(country, region, asn, org string) string {
+	var parts []string
+	if c := strings.TrimSpace(country); c != "" {
+		parts = append(parts, c)
+	}
+	if r := strings.TrimSpace(region); r != "" {
+		parts = append(parts, r)
+	}
+	if a := strings.TrimSpace(asn); a != "" {
+		parts = append(parts, a)
+	}
+	if o := strings.TrimSpace(org); o != "" {
+		parts = append(parts, o)
+	}
+	return strings.Join(parts, " / ")
 }

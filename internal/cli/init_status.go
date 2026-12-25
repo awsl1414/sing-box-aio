@@ -20,6 +20,8 @@ func newInitCommand(opts *Options) *cobra.Command {
 		vlessPort       int
 		subPort         int
 		noSubServer     bool
+		nat64DNS        string
+		disableNAT64    bool
 		enableKTLS      bool
 		configPath      string
 		force           bool
@@ -40,6 +42,8 @@ func newInitCommand(opts *Options) *cobra.Command {
 				VLESSPort:        vlessPort,
 				SubPort:          subPort,
 				DisableSubServer: noSubServer,
+				NAT64DNS:         nat64DNS,
+				DisableNAT64:     disableNAT64,
 				ConfigPath:       configPath,
 			}
 			if cmd.Flags().Changed("enable-ktls") {
@@ -59,6 +63,12 @@ func newInitCommand(opts *Options) *cobra.Command {
 				}
 				if len(res.EnabledProtocols) > 0 {
 					_, _ = fmt.Fprintf(w, "  已启用协议: %s\n", strings.Join(res.EnabledProtocols, ", "))
+				}
+				if geo := formatGeoSummary(res.Host.Geo.Country, res.Host.Geo.Region, res.Host.Geo.ASN, res.Host.Geo.Org); geo != "" {
+					_, _ = fmt.Fprintf(w, "  公网归属地: %s\n", geo)
+				}
+				if res.Host.IPv6Only {
+					_, _ = fmt.Fprintf(w, "  网络栈:     纯 IPv6 (NAT64 自动适配)\n")
 				}
 				_, _ = fmt.Fprintf(w, "  服务状态:   sing-box=%v sub-server=%v\n", res.SingBoxStarted, res.SubServerStarted)
 				if len(res.SchedulesConfigured) > 0 {
@@ -81,6 +91,8 @@ func newInitCommand(opts *Options) *cobra.Command {
 	f.IntVar(&vlessPort, "vless-port", 0, "VLESS-Reality 监听端口（默认 443，被占用时自动回退）")
 	f.IntVar(&subPort, "sub-port", 0, "独立订阅服务监听端口")
 	f.BoolVar(&noSubServer, "no-sub-server", false, "初始化时不启用独立订阅服务")
+	f.StringVar(&nat64DNS, "nat64-dns", "", "纯 IPv6 NAT64 DNS64 解析器地址（如 2a00:1098:2b::1）")
+	f.BoolVar(&disableNAT64, "disable-nat64", false, "禁用纯 IPv6 自动 NAT64 适配")
 	f.BoolVar(&enableKTLS, "enable-ktls", false, "启用内核级 TLS 加速（需 Linux 5.1+）")
 	f.StringVar(&configPath, "config", "", "sing-box 服务端配置文件路径（默认 /etc/sing-box/config.json）")
 	f.BoolVar(&force, "force", false, "覆盖已有 state.json 重新初始化")
@@ -113,6 +125,14 @@ func newStatusCommand(opts *Options) *cobra.Command {
 				_, _ = fmt.Fprintf(w, "Control API:   enabled=%v available=%v listen=%s conns=%d\n",
 					report.API.Enabled, report.API.Available, report.API.Listen, report.API.ConnectionCount)
 				_, _ = fmt.Fprintf(w, "防火墙后端:    %s\n", report.FirewallBackend)
+				if geo := formatGeoSummary(report.GeoCountry, report.GeoRegion, report.GeoASN, report.GeoOrg); geo != "" {
+					_, _ = fmt.Fprintf(w, "公网归属地:    %s\n", geo)
+				}
+				if report.NAT64Enabled {
+					_, _ = fmt.Fprintf(w, "NAT64 DNS64:   enabled=true dns=%s\n", report.NAT64DNS)
+				} else {
+					_, _ = fmt.Fprintf(w, "NAT64 DNS64:   enabled=false\n")
+				}
 				_, _ = fmt.Fprintf(w, "订阅服务:      enabled=%v listen=%s tls=%s gitlab=%v telegram=%v\n",
 					report.Subscription.Enabled, report.Subscription.Listen, report.Subscription.TLSMode,
 					report.Subscription.GitLabEnabled, report.Subscription.TelegramEnabled)
@@ -152,4 +172,21 @@ func newStatusCommand(opts *Options) *cobra.Command {
 			})
 		},
 	}
+}
+
+func formatGeoSummary(country, region, asn, org string) string {
+	var parts []string
+	if c := strings.TrimSpace(country); c != "" {
+		parts = append(parts, c)
+	}
+	if r := strings.TrimSpace(region); r != "" {
+		parts = append(parts, r)
+	}
+	if a := strings.TrimSpace(asn); a != "" {
+		parts = append(parts, a)
+	}
+	if o := strings.TrimSpace(org); o != "" {
+		parts = append(parts, o)
+	}
+	return strings.Join(parts, " / ")
 }

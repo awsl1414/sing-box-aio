@@ -109,6 +109,7 @@ func newRouteCommand(opts *Options) *cobra.Command {
 	cmd.AddCommand(newRouteWARPCommand(opts))
 	cmd.AddCommand(newRouteOutboundCommand(opts))
 	cmd.AddCommand(newRouteIPStrategyCommand(opts))
+	cmd.AddCommand(newRouteNAT64Command(opts))
 	return cmd
 }
 
@@ -637,30 +638,63 @@ func newRouteWARPCommand(opts *Options) *cobra.Command {
 func newRouteOutboundCommand(opts *Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "outbound",
-		Short: "管理自定义外部出口（SOCKS5/HTTP 等）",
+		Short: "管理自定义外部出口（SOCKS5 / HTTP / WireGuard Endpoint）",
 	}
 
 	var (
-		tag      string
-		obType   string
-		server   string
-		port     int
-		username string
-		password string
+		tag           string
+		obType        string
+		server        string
+		port          int
+		username      string
+		password      string
+		privateKey    string
+		peerPublicKey string
+		localAddrs    []string
+		presharedKey  string
+		mtu           int
+		reserved      string
 	)
 	addCmd := &cobra.Command{
 		Use:   "add",
 		Short: "添加或更新外部出口",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			res, err := opts.service().RouteOutboundAdd(cmd.Context(), state.ExternalOutbound{
+			ob := state.ExternalOutbound{
 				Tag:        tag,
 				Type:       obType,
 				Server:     server,
 				ServerPort: port,
 				Username:   username,
 				Password:   password,
-			})
+			}
+			if strings.EqualFold(strings.TrimSpace(obType), "wireguard") {
+				wgOpts := map[string]any{}
+				if pk := strings.TrimSpace(privateKey); pk != "" {
+					wgOpts["private_key"] = pk
+				}
+				if pub := strings.TrimSpace(peerPublicKey); pub != "" {
+					wgOpts["peer_public_key"] = pub
+				}
+				if addrs := strSliceTrimmed(localAddrs); len(addrs) > 0 {
+					wgOpts["local_address"] = addrs
+				}
+				if psk := strings.TrimSpace(presharedKey); psk != "" {
+					wgOpts["preshared_key"] = psk
+				}
+				if cmd.Flags().Changed("mtu") {
+					wgOpts["mtu"] = mtu
+				}
+				if cmd.Flags().Changed("reserved") {
+					resv, err := parseReservedTriplet(reserved)
+					if err != nil {
+						return app.UsageError("invalid_reserved", err.Error(), err)
+					}
+					wgOpts["reserved"] = []int{resv[0], resv[1], resv[2]}
+				}
+				ob.Options = wgOpts
+			}
+			res, err := opts.service().RouteOutboundAdd(cmd.Context(), ob)
 			if err != nil {
 				return err
 			}
@@ -668,11 +702,17 @@ func newRouteOutboundCommand(opts *Options) *cobra.Command {
 		},
 	}
 	addCmd.Flags().StringVar(&tag, "tag", "", "出口标签")
-	addCmd.Flags().StringVar(&obType, "type", "", "出口类型（socks / http）")
+	addCmd.Flags().StringVar(&obType, "type", "", "出口类型（socks / http / wireguard）")
 	addCmd.Flags().StringVar(&server, "server", "", "服务器地址")
 	addCmd.Flags().IntVar(&port, "port", 0, "服务器端口")
-	addCmd.Flags().StringVar(&username, "username", "", "可选用户名")
-	addCmd.Flags().StringVar(&password, "password", "", "可选密码")
+	addCmd.Flags().StringVar(&username, "username", "", "可选用户名（socks/http）")
+	addCmd.Flags().StringVar(&password, "password", "", "可选密码（socks/http）")
+	addCmd.Flags().StringVar(&privateKey, "private-key", "", "WireGuard 客户端 Base64 私钥")
+	addCmd.Flags().StringVar(&peerPublicKey, "peer-public-key", "", "WireGuard Peer Base64 公钥")
+	addCmd.Flags().StringSliceVar(&localAddrs, "local-address", nil, "WireGuard 本地 CIDR 地址（逗号分隔或重复传入）")
+	addCmd.Flags().StringVar(&presharedKey, "preshared-key", "", "WireGuard 可选预共享密钥")
+	addCmd.Flags().IntVar(&mtu, "mtu", 1280, "WireGuard MTU")
+	addCmd.Flags().StringVar(&reserved, "reserved", "", "WireGuard reserved 三元组（如 0,0,0）")
 
 	delCmd := &cobra.Command{
 		Use:   "del <tag>",
@@ -728,6 +768,46 @@ func newRouteIPStrategyCommand(opts *Options) *cobra.Command {
 			return writeApplyResult(cmd, opts, fmt.Sprintf("设置 IP 策略为 %s", args[0]), res)
 		},
 	}
+}
+
+func newRouteNAT64Command(opts *Options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "nat64",
+		Short: "管理纯 IPv6 NAT64 DNS64 适配",
+	}
+
+	var (
+		enable  bool
+		disable bool
+		dnsAddr string
+	)
+	setCmd := &cobra.Command{
+		Use:   "set",
+		Short: "启停 NAT64 并可选指定自定义 DNS64 解析器地址",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if enable == disable {
+				return app.UsageError("invalid_flags", "请明确指定 --enable 或 --disable 之一", nil)
+			}
+			res, err := opts.service().SetNAT64(cmd.Context(), enable, dnsAddr)
+			if err != nil {
+				return err
+			}
+			action := "禁用 NAT64"
+			if enable {
+				action = "启用 NAT64"
+				if strings.TrimSpace(dnsAddr) != "" {
+					action += " (dns=" + strings.TrimSpace(dnsAddr) + ")"
+				}
+			}
+			return writeApplyResult(cmd, opts, action, res)
+		},
+	}
+	setCmd.Flags().BoolVar(&enable, "enable", false, "启用 NAT64 DNS64 适配")
+	setCmd.Flags().BoolVar(&disable, "disable", false, "禁用 NAT64 DNS64 适配")
+	setCmd.Flags().StringVar(&dnsAddr, "dns", "", "自定义 DNS64 解析器 IP 或主机名")
+	cmd.AddCommand(setCmd)
+	return cmd
 }
 
 func parseReservedTriplet(raw string) ([3]int, error) {

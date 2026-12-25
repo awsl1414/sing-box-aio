@@ -214,7 +214,11 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 	}
 	proto := strings.TrimSpace(strings.ToLower(name))
 	if opts.Port != nil {
-		if err := validateTCPUDPPort(*opts.Port); err != nil {
+		oldPort, wasEnabled, ok := protocolPortAndEnabled(st, proto)
+		if !ok {
+			return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
+		}
+		if err := s.checkPortConflict(st, proto, *opts.Port, false, wasEnabled && *opts.Port == oldPort); err != nil {
 			return nil, err
 		}
 	}
@@ -377,7 +381,16 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 	default:
 		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
 	}
-	return s.Apply(ctx, st)
+	applyRes, err := s.Apply(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	if curPort, _, ok := protocolPortAndEnabled(st, proto); ok {
+		if warn := cdnPortWarning(st, proto, curPort); warn != "" {
+			applyRes.Warnings = append(applyRes.Warnings, warn)
+		}
+	}
+	return applyRes, nil
 }
 
 // ProtoResetAllResult 返回批量重置凭据后的协议列表与 Apply 结果。

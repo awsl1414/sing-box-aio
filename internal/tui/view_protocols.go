@@ -37,6 +37,20 @@ func (m Model) updateProtocols(key string) (tea.Model, tea.Cmd) {
 		})
 	case "e":
 		return m, m.openProtoEditForm(m.protocols[m.protoCursor])
+	case "R":
+		p := m.protocols[m.protoCursor]
+		preferCDN := m.isCDNProtocol(p.Name)
+		return m, m.runActionMsg("正在为 "+p.Name+" 分配随机空闲端口...", true, func(ctx context.Context) (string, noticeKind, error) {
+			res, err := m.svc.PortSetRandom(ctx, p.Name, preferCDN)
+			if err != nil {
+				return "随机分配端口", noticeErr, err
+			}
+			summary := fmt.Sprintf("已为 %s 分配随机空闲端口 %d", p.DisplayName, res.Port)
+			if len(res.Warnings) > 0 {
+				return summary + " · " + strings.Join(res.Warnings, "; "), noticeWarn, nil
+			}
+			return summary, noticeOK, nil
+		})
 	case "u":
 		p := m.protocols[m.protoCursor]
 		confirm := false
@@ -262,9 +276,16 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 				opts.CDNHost = &cdnHost
 				opts.CDNAddress = &cdnAddr
 			}
-			return m.runAction("正在更新 "+p.Name+"...", "已更新 "+p.DisplayName+" 参数", true, func(ctx context.Context) error {
-				_, err := m.svc.ProtoSetExtended(ctx, p.Name, opts)
-				return err
+			return m.runActionMsg("正在更新 "+p.Name+"...", true, func(ctx context.Context) (string, noticeKind, error) {
+				res, err := m.svc.ProtoSetExtended(ctx, p.Name, opts)
+				if err != nil {
+					return "更新 " + p.DisplayName, noticeErr, err
+				}
+				summary := "已更新 " + p.DisplayName + " 参数"
+				if res != nil && len(res.Warnings) > 0 {
+					return summary + " · " + strings.Join(res.Warnings, "; "), noticeWarn, nil
+				}
+				return summary, noticeOK, nil
 			})
 		},
 		huh.NewGroup(fields...),
@@ -401,4 +422,19 @@ func (m Model) renderProtocols(w int) string {
 	}
 	detailCard := m.theme.renderCard("当前选中详情: "+sel.DisplayName, strings.Join(detailLines, "\n"), w, false)
 	return listCard + "\n" + detailCard
+}
+
+func (m Model) isCDNProtocol(name string) bool {
+	switch name {
+	case "vless_httpupgrade_ech":
+		return true
+	case "vmess_ws":
+		if m.rawState == nil {
+			return false
+		}
+		return strings.TrimSpace(m.rawState.Protocols.VMessWS.CDNHost) != "" ||
+			strings.TrimSpace(m.rawState.Protocols.VMessWS.CDNAddress) != ""
+	default:
+		return false
+	}
 }

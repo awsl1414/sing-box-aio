@@ -63,7 +63,12 @@ func newProtoToggleCommand(opts *Options, enable bool) *cobra.Command {
 		short = "启用指定协议并原子生效"
 		action = "启用协议"
 	}
-	return &cobra.Command{
+	var (
+		randomPort bool
+		preferCDN  bool
+		force      bool
+	)
+	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
 		Args:  exactArgs(1),
@@ -74,7 +79,11 @@ func newProtoToggleCommand(opts *Options, enable bool) *cobra.Command {
 				err error
 			)
 			if enable {
-				res, err = svc.ProtoEnable(cmd.Context(), args[0])
+				res, err = svc.ProtoEnableWithOptions(cmd.Context(), args[0], service.ProtoEnableOptions{
+					Force:      force,
+					RandomPort: randomPort,
+					PreferCDN:  preferCDN,
+				})
 			} else {
 				res, err = svc.ProtoDisable(cmd.Context(), args[0])
 			}
@@ -84,6 +93,12 @@ func newProtoToggleCommand(opts *Options, enable bool) *cobra.Command {
 			return writeApplyResult(cmd, opts, fmt.Sprintf("%s %s", action, args[0]), res)
 		},
 	}
+	if enable {
+		cmd.Flags().BoolVar(&randomPort, "random-port", false, "原端口被占用时自动分配随机空闲端口")
+		cmd.Flags().BoolVar(&preferCDN, "cdn-port", false, "配合 --random-port 优先挑选 Cloudflare CDN 标准端口")
+		cmd.Flags().BoolVar(&force, "force", false, "跳过宿主机实时端口占用检测")
+	}
+	return cmd
 }
 
 func newProtoSetCommand(opts *Options) *cobra.Command {
@@ -258,22 +273,61 @@ func newPortCommand(opts *Options) *cobra.Command {
 }
 
 func newPortSetCommand(opts *Options) *cobra.Command {
-	return &cobra.Command{
-		Use:   "set <proto> <port>",
-		Short: "修改指定协议监听端口并联动防火墙生效",
-		Args:  exactArgs(2),
+	var (
+		randomPort bool
+		preferCDN  bool
+		force      bool
+	)
+	cmd := &cobra.Command{
+		Use:   "set <proto> [port]",
+		Short: "修改指定协议监听端口并联动防火墙生效（支持 --random 与 --cdn-port）",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.RangeArgs(1, 2)(cmd, args); err != nil {
+				return app.UsageError("invalid_args", err.Error(), err)
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			proto := args[0]
+			if randomPort {
+				if len(args) > 1 {
+					return app.UsageError("conflicting_args", "使用 --random 时不能同时指定端口号", nil)
+				}
+				res, err := opts.service().PortSetRandom(cmd.Context(), proto, preferCDN)
+				if err != nil {
+					return err
+				}
+				return writeOutput(cmd, opts, res, func(w io.Writer) error {
+					if res.Apply != nil {
+						_, _ = fmt.Fprintf(w, "设置随机端口 %s -> %d 已生效（config=%s, reload=%s, firewall=%v）\n",
+							res.Protocol, res.Port, res.Apply.ConfigPath, res.Apply.ReloadAction, res.Apply.FirewallSynced)
+					} else {
+						_, _ = fmt.Fprintf(w, "设置随机端口 %s -> %d 完成\n", res.Protocol, res.Port)
+					}
+					for _, warn := range res.Warnings {
+						_, _ = fmt.Fprintf(w, "警告: %s\n", warn)
+					}
+					return nil
+				})
+			}
+			if len(args) < 2 {
+				return app.UsageError("missing_port", "请指定端口号，或使用 --random 自动分配空闲端口", nil)
+			}
 			port, err := strconv.Atoi(args[1])
 			if err != nil {
 				return app.UsageError("invalid_port", fmt.Sprintf("端口号必须是整数: %q", args[1]), err)
 			}
-			res, err := opts.service().PortSet(cmd.Context(), args[0], port)
+			res, err := opts.service().PortSetWithOptions(cmd.Context(), proto, port, service.PortSetOptions{Force: force})
 			if err != nil {
 				return err
 			}
-			return writeApplyResult(cmd, opts, fmt.Sprintf("设置端口 %s -> %d", args[0], port), res)
+			return writeApplyResult(cmd, opts, fmt.Sprintf("设置端口 %s -> %d", proto, port), res)
 		},
 	}
+	cmd.Flags().BoolVar(&randomPort, "random", false, "自动分配未被占用的随机空闲端口")
+	cmd.Flags().BoolVar(&preferCDN, "cdn-port", false, "配合 --random 优先从 Cloudflare CDN 标准端口池挑选")
+	cmd.Flags().BoolVar(&force, "force", false, "跳过宿主机实时端口占用检测")
+	return cmd
 }
 
 func newPortHopCommand(opts *Options) *cobra.Command {

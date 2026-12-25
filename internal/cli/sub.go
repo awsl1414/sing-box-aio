@@ -16,6 +16,7 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/app"
 	"github.com/awsl1414/sing-box-aio/internal/cert"
 	"github.com/awsl1414/sing-box-aio/internal/render"
+	"github.com/awsl1414/sing-box-aio/internal/service"
 	"github.com/awsl1414/sing-box-aio/internal/state"
 	"github.com/awsl1414/sing-box-aio/internal/subserver"
 )
@@ -309,23 +310,46 @@ func newSubGitLabCommand(opts *Options) *cobra.Command {
 	setCmd.Flags().StringVar(&branch, "branch", "main", "目标分支")
 	setCmd.Flags().StringVar(&token, "token", "", "GitLab Project/Personal Access Token")
 
-	var commitMsg string
+	var (
+		commitMsg string
+		withToken bool
+		showQR    bool
+	)
 	pushCmd := &cobra.Command{
 		Use:   "push",
-		Short: "渲染并推送当前订阅产物至 GitLab 仓库",
+		Short: "渲染并推送当前订阅产物至 GitLab 仓库并输出 Raw 订阅直链",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			res, err := opts.service().SubGitLabPush(cmd.Context(), commitMsg)
+			out, err := opts.service().SubGitLabPushWithOptions(cmd.Context(), service.GitLabPushOptions{
+				CommitMessage: commitMsg,
+				WithToken:     withToken,
+				ShowQR:        showQR,
+			})
 			if err != nil {
 				return err
 			}
-			return writeOutput(cmd, opts, res, func(w io.Writer) error {
-				_, err := fmt.Fprintf(w, "已推送订阅至 GitLab（commit=%s, branch=%s）\n", res.CommitID, res.Branch)
-				return err
+			return writeOutput(cmd, opts, out, func(w io.Writer) error {
+				if out.Result != nil {
+					_, _ = fmt.Fprintf(w, "已推送订阅至 GitLab（commit=%s, branch=%s）\n", out.Result.CommitID, out.Result.Branch)
+				} else {
+					_, _ = fmt.Fprintln(w, "已推送订阅至 GitLab")
+				}
+				if withToken {
+					_, _ = fmt.Fprintln(w, "警告: 以下直链包含 GitLab private_token，请妥善保管勿外泄")
+				}
+				for _, link := range out.Links {
+					_, _ = fmt.Fprintf(w, "  %s: %s\n", link.Path, link.URL)
+					if link.QR != "" {
+						_, _ = fmt.Fprintf(w, "%s\n", link.QR)
+					}
+				}
+				return nil
 			})
 		},
 	}
 	pushCmd.Flags().StringVar(&commitMsg, "message", "chore: update subscriptions", "提交说明")
+	pushCmd.Flags().BoolVar(&withToken, "with-token", false, "在 Raw 订阅直链中显式附带 private_token 鉴权参数")
+	pushCmd.Flags().BoolVar(&showQR, "qr", false, "为 Raw 订阅直链输出终端二维码")
 
 	disableCmd := &cobra.Command{
 		Use:   "disable",
