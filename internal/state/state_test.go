@@ -1054,3 +1054,45 @@ func TestRedactedCopyMasksUUIDAndObfsPassword(t *testing.T) {
 		t.Fatalf("original state mutated")
 	}
 }
+
+func TestManagedCertRemoteBackwardCompat(t *testing.T) {
+	// 旧版 state.json 不包含 path_style 与 allow_insecure，反序列化必须默认安全值 false。
+	legacy := `{
+		"endpoint": "https://rustfs.llz.asia",
+		"bucket": "certs",
+		"region": "auto",
+		"cert_key": "fullchain.pem",
+		"key_key": "privkey.pem",
+		"access_key": "ak",
+		"secret_key": "sk"
+	}`
+	var r ManagedCertRemote
+	if err := json.Unmarshal([]byte(legacy), &r); err != nil {
+		t.Fatalf("unmarshal legacy ManagedCertRemote: %v", err)
+	}
+	if r.PathStyle || r.AllowInsecure {
+		t.Fatalf("legacy ManagedCertRemote must default PathStyle/AllowInsecure to false, got %+v", r)
+	}
+	encoded, err := json.Marshal(r)
+	if err != nil {
+		t.Fatalf("marshal default ManagedCertRemote: %v", err)
+	}
+	if strings.Contains(string(encoded), "path_style") || strings.Contains(string(encoded), "allow_insecure") {
+		t.Fatalf("default false fields must be omitted by omitempty, got %s", encoded)
+	}
+
+	// 显式启用后必须完整往返持久化。
+	r.PathStyle = true
+	r.AllowInsecure = true
+	encoded, err = json.Marshal(r)
+	if err != nil {
+		t.Fatalf("marshal enabled ManagedCertRemote: %v", err)
+	}
+	var roundTrip ManagedCertRemote
+	if err := json.Unmarshal(encoded, &roundTrip); err != nil {
+		t.Fatalf("unmarshal roundTrip ManagedCertRemote: %v", err)
+	}
+	if !roundTrip.PathStyle || !roundTrip.AllowInsecure {
+		t.Fatalf("expected round-trip PathStyle=true AllowInsecure=true, got %+v", roundTrip)
+	}
+}

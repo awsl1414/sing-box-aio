@@ -98,13 +98,15 @@ type ManagedCert struct {
 
 // ManagedCertRemote 描述远端证书拉取参数；敏感凭据仅落盘于 0600 的 state.json。
 type ManagedCertRemote struct {
-	Endpoint  string `json:"endpoint"`
-	Bucket    string `json:"bucket"`
-	Region    string `json:"region"`
-	CertKey   string `json:"cert_key"`
-	KeyKey    string `json:"key_key"`
-	AccessKey string `json:"access_key"`
-	SecretKey string `json:"secret_key"`
+	Endpoint      string `json:"endpoint"`
+	Bucket        string `json:"bucket"`
+	Region        string `json:"region"`
+	CertKey       string `json:"cert_key"`
+	KeyKey        string `json:"key_key"`
+	AccessKey     string `json:"access_key"`
+	SecretKey     string `json:"secret_key"`
+	PathStyle     bool   `json:"path_style,omitempty"`
+	AllowInsecure bool   `json:"allow_insecure,omitempty"`
 }
 
 type CertSyncSchedule struct {

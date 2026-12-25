@@ -38,8 +38,9 @@ type S3Config struct {
 }
 
 // BuildS3ObjectURL 根据 endpoint、bucket、key 与寻址风格构建对象 URL。
-// 当 PathStyle 为 true，或 endpoint 主机为 IP / localhost 时采用路径样式（/<bucket>/<key>）；
-// 其余域名默认采用虚拟主机样式（<bucket>.<host>/<key>）。
+// 仅对 AWS S3、阿里云 OSS、腾讯云 COS、华为云 OBS 等标准公有云域名后缀默认使用虚拟主机风格（<bucket>.<host>/<key>）；
+// 对 IP、localhost、Cloudflare R2 以及自建 RustFS / MinIO / SeaweedFS / Garage 等自定义域名默认采用路径风格（/<bucket>/<key>）。
+// 当 PathStyle 为 true 时，始终强制采用路径风格。
 func BuildS3ObjectURL(cfg S3Config, key string) (string, error) {
 	rawEndpoint := strings.TrimSpace(cfg.Endpoint)
 	if rawEndpoint == "" {
@@ -204,12 +205,26 @@ func SignS3Request(req *http.Request, cfg S3Config, now time.Time) error {
 	return nil
 }
 
+// s3VirtualHostSuffixes 列出标准采用虚拟主机风格寻址的公有云对象存储域名后缀。
+var s3VirtualHostSuffixes = []string{
+	".amazonaws.com",
+	".amazonaws.com.cn",
+	".aliyuncs.com",
+	".myqcloud.com",
+	".myhuaweicloud.com",
+}
+
 func shouldUsePathStyle(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "localhost" {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || h == "localhost" || net.ParseIP(h) != nil {
 		return true
 	}
-	return net.ParseIP(h) != nil
+	for _, suffix := range s3VirtualHostSuffixes {
+		if strings.HasSuffix(h, suffix) {
+			return false
+		}
+	}
+	return true
 }
 
 func canonicalizeS3URI(path string) string {

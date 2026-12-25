@@ -261,14 +261,16 @@ func newCertImportCommand(opts *Options) *cobra.Command {
 	for _, srcType := range []string{"http", "webdav", "s3"} {
 		st := srcType
 		var (
-			endpoint  string
-			bucket    string
-			region    string
-			certKey   string
-			keyKey    string
-			accessKey string
-			secretKey string
-			force     bool
+			endpoint      string
+			bucket        string
+			region        string
+			certKey       string
+			keyKey        string
+			accessKey     string
+			secretKey     string
+			pathStyle     bool
+			allowInsecure bool
+			force         bool
 		)
 		rcmd := &cobra.Command{
 			Use:   st + " <tag>",
@@ -279,13 +281,15 @@ func newCertImportCommand(opts *Options) *cobra.Command {
 					Tag:        args[0],
 					SourceType: st,
 					Remote: state.ManagedCertRemote{
-						Endpoint:  endpoint,
-						Bucket:    bucket,
-						Region:    region,
-						CertKey:   certKey,
-						KeyKey:    keyKey,
-						AccessKey: accessKey,
-						SecretKey: secretKey,
+						Endpoint:      endpoint,
+						Bucket:        bucket,
+						Region:        region,
+						CertKey:       certKey,
+						KeyKey:        keyKey,
+						AccessKey:     accessKey,
+						SecretKey:     secretKey,
+						PathStyle:     pathStyle,
+						AllowInsecure: allowInsecure,
 					},
 					Force: force,
 				})
@@ -304,9 +308,11 @@ func newCertImportCommand(opts *Options) *cobra.Command {
 		rcmd.Flags().StringVar(&keyKey, "key-key", "", "远端私钥路径或对象键")
 		rcmd.Flags().StringVar(&accessKey, "access-key", "", "鉴权用户名 / AccessKey / Token 名称")
 		rcmd.Flags().StringVar(&secretKey, "secret-key", "", "鉴权密码 / SecretKey / Bearer Token")
+		rcmd.Flags().BoolVar(&allowInsecure, "allow-insecure", false, "显式允许明文 HTTP 拉取（仅限 Tailscale/WireGuard 等受信任内网）")
 		if st == "s3" {
 			rcmd.Flags().StringVar(&bucket, "bucket", "", "S3 存储桶名称")
 			rcmd.Flags().StringVar(&region, "region", "auto", "S3 区域（如 auto / us-east-1）")
+			rcmd.Flags().BoolVar(&pathStyle, "path-style", false, "强制使用 S3 路径风格 /<bucket>/<key>（自定义域名/MinIO/RustFS/R2 已默认启用）")
 		}
 		rcmd.Flags().BoolVar(&force, "force", false, "跳过降级覆盖保护")
 		cmd.AddCommand(rcmd)

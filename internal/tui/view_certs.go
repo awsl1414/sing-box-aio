@@ -368,6 +368,8 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 	keyKey := ""
 	accessKey := ""
 	secretKey := ""
+	pathStyle := false
+	allowInsecure := false
 	force := false
 
 	af := newActiveFormWithOptions(
@@ -383,13 +385,15 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 						Tag:        strings.TrimSpace(tag),
 						SourceType: sourceType,
 						Remote: state.ManagedCertRemote{
-							Endpoint:  strings.TrimSpace(endpoint),
-							Bucket:    strings.TrimSpace(bucket),
-							Region:    strings.TrimSpace(region),
-							CertKey:   strings.TrimSpace(certKey),
-							KeyKey:    strings.TrimSpace(keyKey),
-							AccessKey: strings.TrimSpace(accessKey),
-							SecretKey: strings.TrimSpace(secretKey),
+							Endpoint:      strings.TrimSpace(endpoint),
+							Bucket:        strings.TrimSpace(bucket),
+							Region:        strings.TrimSpace(region),
+							CertKey:       strings.TrimSpace(certKey),
+							KeyKey:        strings.TrimSpace(keyKey),
+							AccessKey:     strings.TrimSpace(accessKey),
+							SecretKey:     strings.TrimSpace(secretKey),
+							PathStyle:     pathStyle,
+							AllowInsecure: allowInsecure,
 						},
 						Force: force,
 					})
@@ -405,10 +409,12 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 				huh.NewOption("S3 兼容（R2 / MinIO / OSS）", "s3"),
 			).Value(&sourceType),
 			huh.NewInput().Title("服务地址 (Endpoint URL)").Placeholder("https://...").Value(&endpoint).Validate(validateNonEmpty("服务地址")),
+			newConfirmField("允许内网明文 HTTP 传输？（仅限 Tailscale/WireGuard 内网）", "允许", "禁止（强制 HTTPS）", &allowInsecure),
 		).Title("第 1 步 · 远端来源"),
 		newFormGroup(
 			huh.NewInput().Title("存储桶 (Bucket)").Value(&bucket),
 			huh.NewInput().Title("区域 (Region)").Value(&region),
+			newConfirmField("S3 强制路径风格 (Path-Style)", "开启", "自动", &pathStyle),
 		).Title("S3 存储配置").WithHideFunc(func() bool {
 			return sourceType != "s3"
 		}),
