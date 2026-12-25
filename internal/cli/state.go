@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -137,6 +138,7 @@ func newStateOverrideCommand(opts *Options) *cobra.Command {
 	}
 	cmd.AddCommand(newStateOverrideShowCommand(opts))
 	cmd.AddCommand(newStateOverrideSetCommand(opts))
+	cmd.AddCommand(newStateOverrideEditCommand(opts))
 	cmd.AddCommand(newStateOverrideClearCommand(opts))
 	return cmd
 }
@@ -187,6 +189,85 @@ func newStateOverrideSetCommand(opts *Options) *cobra.Command {
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "已更新 custom_override（%d 个顶层键）\n", len(override))
 			return err
+		},
+	}
+}
+
+func newStateOverrideEditCommand(opts *Options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "edit",
+		Short: "在交互式终端中使用 $EDITOR 编辑 custom_override 并校验写回",
+		Args:  exactArgs(0),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !opts.IsTTY() {
+				return app.UsageError(
+					"interactive_required",
+					"state override edit 仅支持交互式终端；非交互环境请使用: sbaio state override set <json-or-file>",
+					nil,
+				)
+			}
+
+			store := opts.store()
+			st, err := store.Load()
+			if err != nil {
+				return err
+			}
+			override := st.CustomOverride
+			if override == nil {
+				override = map[string]any{}
+			}
+			raw, err := json.MarshalIndent(override, "", "  ")
+			if err != nil {
+				return app.SystemError("override_encode_failed", err.Error(), err)
+			}
+			raw = append(raw, '\n')
+
+			tmp, err := os.CreateTemp("", "sbaio-override-*.json")
+			if err != nil {
+				return app.SystemError("override_temp_failed", err.Error(), err)
+			}
+			tmpPath := tmp.Name()
+			defer func() { _ = os.Remove(tmpPath) }()
+			if err := tmp.Chmod(0o600); err != nil {
+				_ = tmp.Close()
+				return app.SystemError("override_temp_chmod_failed", err.Error(), err)
+			}
+			if _, err := tmp.Write(raw); err != nil {
+				_ = tmp.Close()
+				return app.SystemError("override_temp_write_failed", err.Error(), err)
+			}
+			if err := tmp.Close(); err != nil {
+				return app.SystemError("override_temp_close_failed", err.Error(), err)
+			}
+
+			editor := strings.TrimSpace(os.Getenv("EDITOR"))
+			if editor == "" {
+				editor = "vi"
+			}
+			editorCmd := exec.CommandContext(cmd.Context(), editor, tmpPath)
+			editorCmd.Stdin = os.Stdin
+			editorCmd.Stdout = os.Stdout
+			editorCmd.Stderr = os.Stderr
+			if err := editorCmd.Run(); err != nil {
+				return app.SystemError("override_editor_failed", fmt.Sprintf("执行编辑器 %s 失败: %v", editor, err), err)
+			}
+
+			updatedRaw, err := os.ReadFile(tmpPath)
+			if err != nil {
+				return app.SystemError("override_read_failed", err.Error(), err)
+			}
+			updated, err := parseStrictJSONObject(updatedRaw)
+			if err != nil {
+				return err
+			}
+			st.CustomOverride = updated
+			if err := store.Save(st); err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, updated, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "已更新 custom_override（%d 个顶层键）\n", len(updated))
+				return err
+			})
 		},
 	}
 }

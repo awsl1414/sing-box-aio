@@ -1,0 +1,350 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/awsl1414/sing-box-aio/internal/app"
+	"github.com/awsl1414/sing-box-aio/internal/notify"
+	"github.com/awsl1414/sing-box-aio/internal/render"
+	"github.com/awsl1414/sing-box-aio/internal/state"
+	"github.com/awsl1414/sing-box-aio/internal/sys"
+)
+
+// DefaultSubscriptionRenderer 使用 internal/render 渲染全套客户端订阅产物。
+type DefaultSubscriptionRenderer struct{}
+
+// RenderBundle 生成 sing-box JSON、Mihomo YAML、分享链接、Base64 订阅、摘要与 GitLab 文件列表。
+func (DefaultSubscriptionRenderer) RenderBundle(_ context.Context, st *state.State) (*SubscriptionBundle, error) {
+	if st == nil {
+		return nil, app.ValidationError("state_nil", "状态对象不能为空", nil)
+	}
+	publicBase := strings.TrimRight(strings.TrimSpace(st.Subscription.Server.PublicURL), "/")
+	opts := render.ClientRenderOptions{
+		PublicBaseURL: publicBase,
+	}
+
+	links, err := render.RenderShareLinks(st, opts)
+	if err != nil {
+		return nil, fmt.Errorf("render share links: %w", err)
+	}
+	urisText := strings.Join(links, "\n")
+
+	b64, err := render.RenderBase64Subscription(st, opts)
+	if err != nil {
+		return nil, fmt.Errorf("render base64 subscription: %w", err)
+	}
+	sbJSON, err := render.RenderClientSingBox(st, opts)
+	if err != nil {
+		return nil, fmt.Errorf("render sing-box client config: %w", err)
+	}
+	mhYAML, err := render.RenderClientMihomo(st, opts)
+	if err != nil {
+		return nil, fmt.Errorf("render mihomo client config: %w", err)
+	}
+
+	subURL := ""
+	token := strings.TrimSpace(st.Subscription.Server.Token)
+	if token != "" {
+		base := publicBase
+		if base == "" && strings.TrimSpace(st.Subscription.Server.Listen) != "" {
+			base = "http://" + strings.TrimSpace(st.Subscription.Server.Listen)
+		}
+		if base != "" {
+			subURL = base + "/sub/" + token
+		}
+	}
+
+	files := []notify.GitLabFile{
+		{Path: "sing-box.json", Content: string(sbJSON)},
+		{Path: "mihomo.yaml", Content: string(mhYAML)},
+		{Path: "sub.txt", Content: b64},
+	}
+	if urisText != "" {
+		files = append(files, notify.GitLabFile{Path: "links.txt", Content: urisText + "\n"})
+	}
+
+	return &SubscriptionBundle{
+		BaseURL:     subURL,
+		URIsText:    urisText,
+		URIsBase64:  b64,
+		SingBoxJSON: sbJSON,
+		MihomoYAML:  mhYAML,
+		SummaryText: notify.FormatSubscriptionSummary(st.Server.HostnameTag, subURL, enabledProtocolNames(st)),
+		Files:       files,
+	}, nil
+}
+
+type subServerReloadRefresher struct {
+	svcMgr sys.ServiceManager
+}
+
+func (r subServerReloadRefresher) Refresh(ctx context.Context, st *state.State) error {
+	if r.svcMgr == nil || st == nil || !st.Subscription.Server.Enabled {
+		return nil
+	}
+	status, err := r.svcMgr.Status(ctx, sys.SubServerServiceName)
+	if err != nil || !status.Active {
+		return nil
+	}
+	if err := r.svcMgr.Reload(ctx, sys.SubServerServiceName); err != nil {
+		return fmt.Errorf("reload %s: %w", sys.SubServerServiceName, err)
+	}
+	return nil
+}
+
+// NewWiredService 返回装配了默认订阅渲染器与订阅服务重载触发器的生产 Service 实例。
+func NewWiredService(statePath string) *Service {
+	s := NewDefaultService(statePath)
+	s.deps.SubRenderer = DefaultSubscriptionRenderer{}
+	s.deps.SubRefresher = subServerReloadRefresher{svcMgr: s.deps.ServiceManager}
+	return s
+}
+
+// SubServerSetTLSWithCertRef 配置订阅服务 TLS 模式、cert_ref 与可选对外公网 URL。
+func (s *Service) SubServerSetTLSWithCertRef(ctx context.Context, mode, certRef, publicURL string) (*SubServerActionResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	normalized := strings.ToLower(strings.TrimSpace(mode))
+	ref := strings.TrimSpace(certRef)
+
+	switch normalized {
+	case "none", "behind_proxy", "self_signed":
+		st.Subscription.Server.TLSMode = normalized
+		st.Subscription.Server.CertRef = ""
+	case "cert_ref":
+		if ref == "" {
+			return nil, app.ValidationError("cert_ref_required", "tls_mode 为 cert_ref 时必须通过 --cert-ref 指定证书标签", nil)
+		}
+		if s.deps.Cert != nil {
+			if err := s.deps.Cert.Bind(st, "sub-server", ref); err != nil {
+				return nil, err
+			}
+		} else {
+			st.Subscription.Server.TLSMode = "cert_ref"
+			st.Subscription.Server.CertRef = ref
+		}
+	default:
+		return nil, app.ValidationError("invalid_tls_mode", fmt.Sprintf("无效 TLS 模式 %q（可选: none / self_signed / cert_ref / behind_proxy）", mode), nil)
+	}
+
+	if u := strings.TrimSpace(publicURL); u != "" {
+		st.Subscription.Server.PublicURL = u
+	}
+	action := ""
+	if st.Subscription.Server.Enabled {
+		action = "restart_if_active"
+	}
+	return s.applySubServerChange(ctx, st, action)
+}
+
+// ProtoSetExtendedOptions 覆盖全部 8 协议可调参数（含 uuid/password/username/stls-password/ss-password）。
+type ProtoSetExtendedOptions struct {
+	ProtoSetOptions
+	UUID         *string
+	Password     *string
+	Username     *string
+	STLSPassword *string
+	SSPassword   *string
+}
+
+// ProtoSetExtended 修改指定协议任意可调参数（含凭据字段）并原子生效。
+func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoSetExtendedOptions) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	proto := strings.TrimSpace(strings.ToLower(name))
+	if opts.Port != nil {
+		if err := validateTCPUDPPort(*opts.Port); err != nil {
+			return nil, err
+		}
+	}
+
+	switch proto {
+	case "vless_reality":
+		cfg := &st.Protocols.VLESSReality
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.SNI != nil {
+			cfg.SNI = strings.TrimSpace(*opts.SNI)
+		}
+		if opts.UUID != nil {
+			cfg.UUID = strings.TrimSpace(*opts.UUID)
+		}
+	case "hysteria2":
+		cfg := &st.Protocols.Hysteria2
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.Password != nil {
+			cfg.Password = *opts.Password
+		}
+		if opts.CertRef != nil {
+			if s.deps.Cert != nil {
+				if err := s.deps.Cert.Bind(st, proto, strings.TrimSpace(*opts.CertRef)); err != nil {
+					return nil, err
+				}
+			} else {
+				cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+			}
+		}
+		if opts.ObfsType != nil {
+			cfg.Obfs.Type = strings.TrimSpace(*opts.ObfsType)
+		}
+		if opts.ObfsPassword != nil {
+			cfg.Obfs.Password = *opts.ObfsPassword
+		}
+		if opts.ObfsMinPacketSize != nil {
+			cfg.Obfs.MinPacketSize = *opts.ObfsMinPacketSize
+		}
+		if opts.ObfsMaxPacketSize != nil {
+			cfg.Obfs.MaxPacketSize = *opts.ObfsMaxPacketSize
+		}
+		if opts.HopIntervalMax != nil {
+			cfg.HopIntervalMax = strings.TrimSpace(*opts.HopIntervalMax)
+		}
+		if opts.BBRProfile != nil {
+			cfg.BBRProfile = strings.TrimSpace(*opts.BBRProfile)
+		}
+	case "anytls":
+		cfg := &st.Protocols.AnyTLS
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.Password != nil {
+			cfg.Password = *opts.Password
+		}
+		if opts.CertRef != nil {
+			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+		}
+	case "tuic_v5":
+		cfg := &st.Protocols.TUICv5
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.UUID != nil {
+			cfg.UUID = strings.TrimSpace(*opts.UUID)
+		}
+		if opts.Password != nil {
+			cfg.Password = *opts.Password
+		}
+		if opts.CertRef != nil {
+			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+		}
+	case "vmess_ws":
+		cfg := &st.Protocols.VMessWS
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.UUID != nil {
+			cfg.UUID = strings.TrimSpace(*opts.UUID)
+		}
+		if opts.Path != nil {
+			cfg.Path = strings.TrimSpace(*opts.Path)
+		}
+		if opts.TLS != nil {
+			cfg.TLS = *opts.TLS
+		}
+		if opts.CertRef != nil {
+			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+		}
+		if opts.CDNHost != nil {
+			cfg.CDNHost = strings.TrimSpace(*opts.CDNHost)
+		}
+		if opts.CDNAddress != nil {
+			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
+		}
+	case "naive":
+		cfg := &st.Protocols.Naive
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.Username != nil {
+			cfg.Username = strings.TrimSpace(*opts.Username)
+		}
+		if opts.Password != nil {
+			cfg.Password = *opts.Password
+		}
+		if opts.CertRef != nil {
+			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+		}
+		if opts.QUIC != nil {
+			cfg.QUIC = *opts.QUIC
+		}
+	case "shadowtls_ss2022":
+		cfg := &st.Protocols.ShadowTLSSS2022
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.SNI != nil {
+			cfg.SNI = strings.TrimSpace(*opts.SNI)
+		}
+		if opts.STLSPassword != nil {
+			cfg.STLSPassword = *opts.STLSPassword
+		}
+		if opts.SSMethod != nil {
+			cfg.SSMethod = strings.TrimSpace(*opts.SSMethod)
+		}
+		if opts.SSPassword != nil {
+			cfg.SSPassword = *opts.SSPassword
+		}
+	case "vless_httpupgrade_ech":
+		cfg := &st.Protocols.VLESSHTTPUpgradeECH
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.UUID != nil {
+			cfg.UUID = strings.TrimSpace(*opts.UUID)
+		}
+		if opts.Path != nil {
+			cfg.Path = strings.TrimSpace(*opts.Path)
+		}
+		if opts.CertRef != nil {
+			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+		}
+		if opts.ECHEnabled != nil {
+			cfg.ECHEnabled = *opts.ECHEnabled
+		}
+		if opts.CDNHost != nil {
+			cfg.CDNHost = strings.TrimSpace(*opts.CDNHost)
+		}
+		if opts.CDNAddress != nil {
+			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
+		}
+	default:
+		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
+	}
+	return s.Apply(ctx, st)
+}
+
+// ProtoResetAllResult 返回批量重置凭据后的协议列表与 Apply 结果。
+type ProtoResetAllResult struct {
+	Protocols []string     `json:"protocols"`
+	Apply     *ApplyResult `json:"apply"`
+}
+
+// ProtoResetAll 在单次原子 Apply 中重置全部 8 个注册协议的凭据。
+func (s *Service) ProtoResetAll(ctx context.Context) (*ProtoResetAllResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	list := s.registry().List()
+	names := make([]string, 0, len(list))
+	for _, d := range list {
+		if err := d.ResetCredentials(st); err != nil {
+			return nil, app.SystemError("protocol_reset_failed", fmt.Sprintf("重置协议 %s 凭据失败: %v", d.Name, err), err)
+		}
+		names = append(names, d.Name)
+	}
+	applyRes, err := s.Apply(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	return &ProtoResetAllResult{Protocols: names, Apply: applyRes}, nil
+}
