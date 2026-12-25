@@ -1,0 +1,731 @@
+package sys
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/awsl1414/sing-box-aio/internal/state"
+)
+
+// FirewallBackend 表示宿主机防火墙适配器类型。
+type FirewallBackend string
+
+const (
+	FirewallNFTables  FirewallBackend = "nftables"
+	FirewallUFW       FirewallBackend = "ufw"
+	FirewallFirewalld FirewallBackend = "firewalld"
+	FirewallIPTables  FirewallBackend = "iptables"
+	FirewallNone      FirewallBackend = "none"
+
+	// NFTTableName 是 nftables 独占的命名空间表名（绝不操作其他表）。
+	NFTTableName = "sing_box_aio"
+
+	// IPTablesInChain / IPTablesNatChain 是 iptables/ip6tables 独占的自定义链。
+	IPTablesInChain  = "SING_BOX_AIO_IN"
+	IPTablesNatChain = "SING_BOX_AIO_NAT"
+
+	ufwRuleComment       = "sing-box-aio"
+	firewalldServiceName = "sing-box-aio"
+	maxJumpDeleteLoop    = 16
+)
+
+// PortRule 描述需要放行的单端口或连续端口区间。
+type PortRule struct {
+	Proto string `json:"proto"`
+	From  int    `json:"from"`
+	To    int    `json:"to"`
+}
+
+// UDPHopRule 描述 UDP 目的端口（或区间）到主监听端口的 DNAT 跳跃规则。
+type UDPHopRule struct {
+	From       int `json:"from"`
+	To         int `json:"to"`
+	TargetPort int `json:"target_port"`
+}
+
+// FirewallPlan 描述待原子应用的最小权限防火墙规则集。
+type FirewallPlan struct {
+	AllowRules []PortRule   `json:"allow_rules"`
+	UDPHops    []UDPHopRule `json:"udp_hops"`
+}
+
+// FirewallManager 统一抽象各防火墙后端的幂等应用与零残留清理。
+type FirewallManager interface {
+	Backend() FirewallBackend
+	Apply(ctx context.Context, plan FirewallPlan) error
+	Cleanup(ctx context.Context) error
+}
+
+// ParsePortRange 解析单端口（"20000"）或端口区间（"20000:30000" / "20000-30000"）。
+func ParsePortRange(spec string) (from, to int, err error) {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return 0, 0, errors.New("port range must not be empty")
+	}
+
+	var sep string
+	switch {
+	case strings.Contains(s, ":"):
+		sep = ":"
+	case strings.Contains(s, "-"):
+		sep = "-"
+	}
+
+	if sep == "" {
+		p, parseErr := strconv.Atoi(s)
+		if parseErr != nil || !isValidPort(p) {
+			return 0, 0, fmt.Errorf("invalid port %q", spec)
+		}
+		return p, p, nil
+	}
+
+	left, right, _ := strings.Cut(s, sep)
+	if strings.Contains(right, sep) {
+		return 0, 0, fmt.Errorf("invalid port range %q", spec)
+	}
+	from, err = strconv.Atoi(strings.TrimSpace(left))
+	if err != nil || !isValidPort(from) {
+		return 0, 0, fmt.Errorf("invalid start port in %q", spec)
+	}
+	to, err = strconv.Atoi(strings.TrimSpace(right))
+	if err != nil || !isValidPort(to) {
+		return 0, 0, fmt.Errorf("invalid end port in %q", spec)
+	}
+	if from > to {
+		return 0, 0, fmt.Errorf("port range %q start exceeds end", spec)
+	}
+	return from, to, nil
+}
+
+// ValidateFirewallPlan 严格校验端口协议与范围合法性（1..65535）。
+func ValidateFirewallPlan(plan FirewallPlan) error {
+	for i, r := range plan.AllowRules {
+		proto := strings.ToLower(strings.TrimSpace(r.Proto))
+		if proto != "tcp" && proto != "udp" {
+			return fmt.Errorf("allow_rules[%d]: unsupported protocol %q", i, r.Proto)
+		}
+		if !isValidPort(r.From) || !isValidPort(r.To) || r.From > r.To {
+			return fmt.Errorf("allow_rules[%d]: invalid port range %d-%d", i, r.From, r.To)
+		}
+	}
+	for i, h := range plan.UDPHops {
+		if !isValidPort(h.From) || !isValidPort(h.To) || h.From > h.To {
+			return fmt.Errorf("udp_hops[%d]: invalid hop port range %d-%d", i, h.From, h.To)
+		}
+		if !isValidPort(h.TargetPort) {
+			return fmt.Errorf("udp_hops[%d]: invalid target port %d", i, h.TargetPort)
+		}
+	}
+	return nil
+}
+
+// NormalizeFirewallPlan 规范化规则：自动补齐 UDP 跳跃区间放行、去重、排序并合并相邻/重叠端口区间。
+func NormalizeFirewallPlan(plan FirewallPlan) FirewallPlan {
+	hops := make([]UDPHopRule, 0, len(plan.UDPHops))
+	seenHops := make(map[UDPHopRule]struct{}, len(plan.UDPHops))
+	allows := make([]PortRule, 0, len(plan.AllowRules)+len(plan.UDPHops)*2)
+
+	for _, r := range plan.AllowRules {
+		proto := strings.ToLower(strings.TrimSpace(r.Proto))
+		if (proto != "tcp" && proto != "udp") || !isValidPort(r.From) || !isValidPort(r.To) || r.From > r.To {
+			continue
+		}
+		allows = append(allows, PortRule{Proto: proto, From: r.From, To: r.To})
+	}
+	for _, h := range plan.UDPHops {
+		if !isValidPort(h.From) || !isValidPort(h.To) || h.From > h.To || !isValidPort(h.TargetPort) {
+			continue
+		}
+		if _, dup := seenHops[h]; dup {
+			continue
+		}
+		seenHops[h] = struct{}{}
+		hops = append(hops, h)
+		allows = append(allows,
+			PortRule{Proto: "udp", From: h.From, To: h.To},
+			PortRule{Proto: "udp", From: h.TargetPort, To: h.TargetPort},
+		)
+	}
+
+	sort.Slice(hops, func(i, j int) bool {
+		if hops[i].From != hops[j].From {
+			return hops[i].From < hops[j].From
+		}
+		if hops[i].To != hops[j].To {
+			return hops[i].To < hops[j].To
+		}
+		return hops[i].TargetPort < hops[j].TargetPort
+	})
+
+	allows = mergePortRules(allows)
+	return FirewallPlan{
+		AllowRules: allows,
+		UDPHops:    hops,
+	}
+}
+
+// BuildFirewallPlan 从 state.State 汇总所有启用协议、sub-server、Hy2 hop_ports 与 TUIC extra_ports。
+// 回环地址监听（如 core.api 与 127.0.0.1 的 sub-server）不会暴露到宿主机防火墙。
+func BuildFirewallPlan(st *state.State) FirewallPlan {
+	if st == nil {
+		return FirewallPlan{}
+	}
+
+	var plan FirewallPlan
+	addPort := func(proto string, port int) {
+		if isValidPort(port) {
+			plan.AllowRules = append(plan.AllowRules, PortRule{Proto: proto, From: port, To: port})
+		}
+	}
+
+	p := st.Protocols
+	if p.VLESSReality.Enabled {
+		addPort("tcp", p.VLESSReality.Port)
+	}
+	if p.Hysteria2.Enabled && isValidPort(p.Hysteria2.Port) {
+		addPort("udp", p.Hysteria2.Port)
+		for _, spec := range p.Hysteria2.HopPorts {
+			from, to, err := ParsePortRange(spec)
+			if err != nil {
+				continue
+			}
+			plan.UDPHops = append(plan.UDPHops, UDPHopRule{
+				From:       from,
+				To:         to,
+				TargetPort: p.Hysteria2.Port,
+			})
+		}
+	}
+	if p.AnyTLS.Enabled {
+		addPort("tcp", p.AnyTLS.Port)
+	}
+	if p.TUICv5.Enabled {
+		addPort("udp", p.TUICv5.Port)
+		for _, ep := range p.TUICv5.ExtraPorts {
+			addPort("udp", ep)
+		}
+	}
+	if p.VMessWS.Enabled {
+		addPort("tcp", p.VMessWS.Port)
+	}
+	if p.Naive.Enabled {
+		addPort("tcp", p.Naive.Port)
+		if p.Naive.QUIC {
+			addPort("udp", p.Naive.Port)
+		}
+	}
+	if p.ShadowTLSSS2022.Enabled {
+		addPort("tcp", p.ShadowTLSSS2022.Port)
+	}
+	if p.VLESSHTTPUpgradeECH.Enabled {
+		addPort("tcp", p.VLESSHTTPUpgradeECH.Port)
+	}
+
+	if st.Subscription.Server.Enabled {
+		if port, ok := parsePublicListenPort(st.Subscription.Server.Listen); ok {
+			addPort("tcp", port)
+		}
+	}
+
+	return NormalizeFirewallPlan(plan)
+}
+
+// DetectFirewallBackend 按 nftables > ufw / firewalld > iptables 优先级探测防火墙后端。
+func DetectFirewallBackend(runner Runner) FirewallBackend {
+	r := defaultRunner(runner)
+	switch {
+	case hasCmd(r, "nft"):
+		return FirewallNFTables
+	case hasCmd(r, "ufw"):
+		return FirewallUFW
+	case hasCmd(r, "firewall-cmd"):
+		return FirewallFirewalld
+	case hasCmd(r, "iptables"):
+		return FirewallIPTables
+	default:
+		return FirewallNone
+	}
+}
+
+// NewFirewallManager 根据宿主机探测结果创建对应的隔离防火墙管理器。
+func NewFirewallManager(runner Runner) (FirewallManager, error) {
+	r := defaultRunner(runner)
+	switch b := DetectFirewallBackend(r); b {
+	case FirewallNFTables:
+		return NewNFTablesManager(r), nil
+	case FirewallUFW:
+		return NewIPTablesManager(r, WithFirewallFrontEnd(FirewallUFW)), nil
+	case FirewallFirewalld:
+		return NewIPTablesManager(r, WithFirewallFrontEnd(FirewallFirewalld)), nil
+	case FirewallIPTables:
+		return NewIPTablesManager(r), nil
+	default:
+		return nil, errors.New("no supported firewall backend found (tried nft, ufw, firewall-cmd, iptables)")
+	}
+}
+
+// NFTablesManager 仅操作独立表 table inet sing_box_aio，绝不执行 flush ruleset。
+type NFTablesManager struct {
+	runner Runner
+}
+
+// NewNFTablesManager 创建 nftables 后端管理器。
+func NewNFTablesManager(runner Runner) *NFTablesManager {
+	return &NFTablesManager{runner: defaultRunner(runner)}
+}
+
+func (m *NFTablesManager) Backend() FirewallBackend { return FirewallNFTables }
+
+// RenderNFTablesScript 生成幂等且隔离于 table inet sing_box_aio 的原子 nft 脚本。
+func RenderNFTablesScript(plan FirewallPlan) (string, error) {
+	if err := ValidateFirewallPlan(plan); err != nil {
+		return "", err
+	}
+	norm := NormalizeFirewallPlan(plan)
+
+	var b strings.Builder
+	// 先 add 再 delete 保证首次运行表不存在时 delete 不会中断原子事务，且仅重建自有命名空间表。
+	fmt.Fprintf(&b, "add table inet %s\n", NFTTableName)
+	fmt.Fprintf(&b, "delete table inet %s\n", NFTTableName)
+	if len(norm.AllowRules) == 0 && len(norm.UDPHops) == 0 {
+		return b.String(), nil
+	}
+
+	fmt.Fprintf(&b, "table inet %s {\n", NFTTableName)
+	if len(norm.AllowRules) > 0 {
+		b.WriteString("\tchain input {\n")
+		b.WriteString("\t\ttype filter hook input priority 0; policy accept;\n")
+		for _, r := range norm.AllowRules {
+			fmt.Fprintf(&b, "\t\t%s dport %s accept\n", r.Proto, formatNFTPort(r.From, r.To))
+		}
+		b.WriteString("\t}\n")
+	}
+	if len(norm.UDPHops) > 0 {
+		b.WriteString("\tchain prerouting {\n")
+		b.WriteString("\t\ttype nat hook prerouting priority dstnat; policy accept;\n")
+		for _, h := range norm.UDPHops {
+			fmt.Fprintf(&b, "\t\tudp dport %s redirect to :%d\n", formatNFTPort(h.From, h.To), h.TargetPort)
+		}
+		b.WriteString("\t}\n")
+	}
+	b.WriteString("}\n")
+	return b.String(), nil
+}
+
+// Apply 通过 nft -f - 原子提交 table inet sing_box_aio。
+func (m *NFTablesManager) Apply(ctx context.Context, plan FirewallPlan) error {
+	script, err := RenderNFTablesScript(plan)
+	if err != nil {
+		return err
+	}
+	if _, err := m.runner.RunWithStdin(ctx, strings.NewReader(script), "nft", "-f", "-"); err != nil {
+		return fmt.Errorf("apply nftables table %s: %w", NFTTableName, err)
+	}
+	return nil
+}
+
+// Cleanup 幂等删除 table inet sing_box_aio；表不存在时返回 nil。
+func (m *NFTablesManager) Cleanup(ctx context.Context) error {
+	if _, err := m.runner.Run(ctx, "nft", "delete", "table", "inet", NFTTableName); err != nil {
+		if isNFTTableMissingError(err) {
+			return nil
+		}
+		return fmt.Errorf("cleanup nftables table %s: %w", NFTTableName, err)
+	}
+	return nil
+}
+
+// IPTablesOption 配置 iptables 兜底管理器的前端放行适配与测试根目录。
+type IPTablesOption func(*IPTablesManager)
+
+// WithFirewallFrontEnd 指定端口放行前端（ufw 或 firewalld）；UDP DNAT 仍由 iptables/ip6tables 自定义链承担。
+func WithFirewallFrontEnd(frontend FirewallBackend) IPTablesOption {
+	return func(m *IPTablesManager) {
+		m.frontend = frontend
+	}
+}
+
+// WithFirewallRootDir 设置 firewalld 自定义服务 XML 文件的根目录前缀（主要用于离线单测）。
+func WithFirewallRootDir(rootDir string) IPTablesOption {
+	return func(m *IPTablesManager) {
+		m.rootDir = normalizeRootDir(rootDir)
+	}
+}
+
+// IPTablesManager 通过专属自定义链 SING_BOX_AIO_IN 与 SING_BOX_AIO_NAT 实现最小权限隔离。
+type IPTablesManager struct {
+	runner   Runner
+	frontend FirewallBackend
+	rootDir  string
+}
+
+// NewIPTablesManager 创建 iptables/ip6tables（可选叠加 ufw/firewalld 放行）管理器。
+func NewIPTablesManager(runner Runner, opts ...IPTablesOption) *IPTablesManager {
+	m := &IPTablesManager{
+		runner:   defaultRunner(runner),
+		frontend: FirewallIPTables,
+		rootDir:  "/",
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m
+}
+
+func (m *IPTablesManager) Backend() FirewallBackend {
+	if m.frontend == "" {
+		return FirewallIPTables
+	}
+	return m.frontend
+}
+
+func (m *IPTablesManager) ipTools() []string {
+	tools := []string{"iptables"}
+	if hasCmd(m.runner, "ip6tables") {
+		tools = append(tools, "ip6tables")
+	}
+	return tools
+}
+
+// Apply 仅刷新并重建自有链 SING_BOX_AIO_IN / SING_BOX_AIO_NAT，确保主链有且仅有一条跳转规则。
+func (m *IPTablesManager) Apply(ctx context.Context, plan FirewallPlan) error {
+	if err := ValidateFirewallPlan(plan); err != nil {
+		return err
+	}
+	norm := NormalizeFirewallPlan(plan)
+
+	switch m.frontend {
+	case FirewallUFW:
+		if err := m.applyUFWAllows(ctx, norm.AllowRules); err != nil {
+			return err
+		}
+	case FirewallFirewalld:
+		if err := m.applyFirewalldAllows(ctx, norm.AllowRules); err != nil {
+			return err
+		}
+	}
+
+	manageFilterChain := m.frontend == "" || m.frontend == FirewallIPTables
+	for _, tool := range m.ipTools() {
+		if manageFilterChain {
+			if err := m.applyFilterChain(ctx, tool, norm.AllowRules); err != nil {
+				return err
+			}
+		}
+		if err := m.applyNatChain(ctx, tool, norm.UDPHops); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Cleanup 仅移除指向自有链的跳转规则并清空删除自有链，严禁执行全局 flush。
+func (m *IPTablesManager) Cleanup(ctx context.Context) error {
+	var errs []error
+
+	switch m.frontend {
+	case FirewallUFW:
+		if err := m.cleanupUFWAllows(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	case FirewallFirewalld:
+		if err := m.cleanupFirewalldAllows(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	for _, tool := range m.ipTools() {
+		if err := m.cleanupChain(ctx, tool, "", "INPUT", IPTablesInChain); err != nil {
+			errs = append(errs, err)
+		}
+		if err := m.cleanupChain(ctx, tool, "nat", "PREROUTING", IPTablesNatChain); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (m *IPTablesManager) applyFilterChain(ctx context.Context, tool string, rules []PortRule) error {
+	if len(rules) == 0 {
+		return m.cleanupChain(ctx, tool, "", "INPUT", IPTablesInChain)
+	}
+	if err := m.ensureChain(ctx, tool, "", IPTablesInChain); err != nil {
+		return err
+	}
+	if _, err := m.runner.Run(ctx, tool, "-F", IPTablesInChain); err != nil {
+		return fmt.Errorf("%s flush %s: %w", tool, IPTablesInChain, err)
+	}
+	for _, r := range rules {
+		if _, err := m.runner.Run(
+			ctx, tool,
+			"-A", IPTablesInChain,
+			"-p", r.Proto,
+			"--dport", formatIPTablesPort(r.From, r.To),
+			"-j", "ACCEPT",
+		); err != nil {
+			return fmt.Errorf("%s append %s %s/%s: %w", tool, IPTablesInChain, r.Proto, formatIPTablesPort(r.From, r.To), err)
+		}
+	}
+	return m.ensureJump(ctx, tool, "", "INPUT", IPTablesInChain)
+}
+
+func (m *IPTablesManager) applyNatChain(ctx context.Context, tool string, hops []UDPHopRule) error {
+	if len(hops) == 0 {
+		return m.cleanupChain(ctx, tool, "nat", "PREROUTING", IPTablesNatChain)
+	}
+	if err := m.ensureChain(ctx, tool, "nat", IPTablesNatChain); err != nil {
+		return err
+	}
+	if _, err := m.runner.Run(ctx, tool, "-t", "nat", "-F", IPTablesNatChain); err != nil {
+		return fmt.Errorf("%s flush nat %s: %w", tool, IPTablesNatChain, err)
+	}
+	for _, h := range hops {
+		if _, err := m.runner.Run(
+			ctx, tool,
+			"-t", "nat",
+			"-A", IPTablesNatChain,
+			"-p", "udp",
+			"--dport", formatIPTablesPort(h.From, h.To),
+			"-j", "REDIRECT",
+			"--to-ports", strconv.Itoa(h.TargetPort),
+		); err != nil {
+			return fmt.Errorf("%s append nat %s udp/%s->%d: %w", tool, IPTablesNatChain, formatIPTablesPort(h.From, h.To), h.TargetPort, err)
+		}
+	}
+	return m.ensureJump(ctx, tool, "nat", "PREROUTING", IPTablesNatChain)
+}
+
+func (m *IPTablesManager) ensureChain(ctx context.Context, tool, table, chain string) error {
+	if _, err := m.runner.Run(ctx, tool, tableArgs(table, "-n", "-L", chain)...); err == nil {
+		return nil
+	}
+	if _, err := m.runner.Run(ctx, tool, tableArgs(table, "-N", chain)...); err != nil {
+		return fmt.Errorf("%s create chain %s: %w", tool, chain, err)
+	}
+	return nil
+}
+
+func (m *IPTablesManager) ensureJump(ctx context.Context, tool, table, parent, chain string) error {
+	if _, err := m.runner.Run(ctx, tool, tableArgs(table, "-C", parent, "-j", chain)...); err == nil {
+		return nil
+	}
+	if _, err := m.runner.Run(ctx, tool, tableArgs(table, "-I", parent, "1", "-j", chain)...); err != nil {
+		return fmt.Errorf("%s insert jump %s -> %s: %w", tool, parent, chain, err)
+	}
+	return nil
+}
+
+func (m *IPTablesManager) cleanupChain(ctx context.Context, tool, table, parent, chain string) error {
+	for i := 0; i < maxJumpDeleteLoop; i++ {
+		if _, err := m.runner.Run(ctx, tool, tableArgs(table, "-C", parent, "-j", chain)...); err != nil {
+			break
+		}
+		if _, err := m.runner.Run(ctx, tool, tableArgs(table, "-D", parent, "-j", chain)...); err != nil {
+			return fmt.Errorf("%s delete jump %s -> %s: %w", tool, parent, chain, err)
+		}
+	}
+	if _, err := m.runner.Run(ctx, tool, tableArgs(table, "-n", "-L", chain)...); err != nil {
+		return nil
+	}
+	if _, err := m.runner.Run(ctx, tool, tableArgs(table, "-F", chain)...); err != nil {
+		return fmt.Errorf("%s flush chain %s: %w", tool, chain, err)
+	}
+	if _, err := m.runner.Run(ctx, tool, tableArgs(table, "-X", chain)...); err != nil {
+		return fmt.Errorf("%s delete chain %s: %w", tool, chain, err)
+	}
+	return nil
+}
+
+func (m *IPTablesManager) applyUFWAllows(ctx context.Context, rules []PortRule) error {
+	if err := m.cleanupUFWAllows(ctx); err != nil {
+		return err
+	}
+	for _, r := range rules {
+		spec := fmt.Sprintf("%s/%s", formatIPTablesPort(r.From, r.To), r.Proto)
+		if _, err := m.runner.Run(ctx, "ufw", "allow", spec, "comment", ufwRuleComment); err != nil {
+			return fmt.Errorf("ufw allow %s: %w", spec, err)
+		}
+	}
+	return nil
+}
+
+func (m *IPTablesManager) cleanupUFWAllows(ctx context.Context) error {
+	out, err := m.runner.Run(ctx, "ufw", "status", "numbered")
+	if err != nil {
+		return fmt.Errorf("ufw status numbered: %w", err)
+	}
+	nums := parseUFWCommentedRuleNumbers(out, ufwRuleComment)
+	// 逆序删除编号，防止前一条删除导致后续规则编号偏移。
+	for i := len(nums) - 1; i >= 0; i-- {
+		if _, err := m.runner.Run(ctx, "ufw", "--force", "delete", strconv.Itoa(nums[i])); err != nil {
+			return fmt.Errorf("ufw delete rule %d: %w", nums[i], err)
+		}
+	}
+	return nil
+}
+
+func (m *IPTablesManager) firewalldServicePath() string {
+	return filepath.Join(m.rootDir, "etc/firewalld/services", firewalldServiceName+".xml")
+}
+
+func (m *IPTablesManager) applyFirewalldAllows(ctx context.Context, rules []PortRule) error {
+	if len(rules) == 0 {
+		return m.cleanupFirewalldAllows(ctx)
+	}
+	path := m.firewalldServicePath()
+	xml := renderFirewalldServiceXML(rules)
+	if err := atomicWriteFile(path, []byte(xml), 0o644); err != nil {
+		return fmt.Errorf("write firewalld service %s: %w", path, err)
+	}
+	if _, err := m.runner.Run(ctx, "firewall-cmd", "--permanent", "--add-service="+firewalldServiceName); err != nil {
+		return fmt.Errorf("firewalld add service %s: %w", firewalldServiceName, err)
+	}
+	if _, err := m.runner.Run(ctx, "firewall-cmd", "--reload"); err != nil {
+		return fmt.Errorf("firewalld reload: %w", err)
+	}
+	return nil
+}
+
+func (m *IPTablesManager) cleanupFirewalldAllows(ctx context.Context) error {
+	path := m.firewalldServicePath()
+	existed := fileExists(path)
+	if existed {
+		_, _ = m.runner.Run(ctx, "firewall-cmd", "--permanent", "--remove-service="+firewalldServiceName)
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove firewalld service %s: %w", path, err)
+		}
+		if _, err := m.runner.Run(ctx, "firewall-cmd", "--reload"); err != nil {
+			return fmt.Errorf("firewalld reload after cleanup: %w", err)
+		}
+	}
+	return nil
+}
+
+func renderFirewalldServiceXML(rules []PortRule) string {
+	var b strings.Builder
+	b.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+	b.WriteString("<service>\n")
+	b.WriteString("  <short>sing-box-aio</short>\n")
+	b.WriteString("  <description>Managed by sing-box-aio</description>\n")
+	for _, r := range rules {
+		fmt.Fprintf(&b, "  <port protocol=\"%s\" port=\"%s\"/>\n", r.Proto, formatNFTPort(r.From, r.To))
+	}
+	b.WriteString("</service>\n")
+	return b.String()
+}
+
+func parseUFWCommentedRuleNumbers(output, comment string) []int {
+	var nums []int
+	marker := "# " + comment
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "[") || !strings.Contains(trimmed, marker) {
+			continue
+		}
+		end := strings.Index(trimmed, "]")
+		if end <= 1 {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(trimmed[1:end]))
+		if err == nil && n > 0 {
+			nums = append(nums, n)
+		}
+	}
+	sort.Ints(nums)
+	return nums
+}
+
+func tableArgs(table string, args ...string) []string {
+	if table == "" {
+		return args
+	}
+	out := make([]string, 0, len(args)+2)
+	out = append(out, "-t", table)
+	return append(out, args...)
+}
+
+func mergePortRules(rules []PortRule) []PortRule {
+	if len(rules) == 0 {
+		return nil
+	}
+	sort.Slice(rules, func(i, j int) bool {
+		if rules[i].Proto != rules[j].Proto {
+			return rules[i].Proto < rules[j].Proto
+		}
+		if rules[i].From != rules[j].From {
+			return rules[i].From < rules[j].From
+		}
+		return rules[i].To < rules[j].To
+	})
+
+	out := []PortRule{rules[0]}
+	for _, r := range rules[1:] {
+		last := &out[len(out)-1]
+		if last.Proto == r.Proto && r.From <= last.To+1 {
+			if r.To > last.To {
+				last.To = r.To
+			}
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func parsePublicListenPort(listen string) (int, bool) {
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(listen))
+	if err != nil {
+		return 0, false
+	}
+	if host != "" {
+		if addr, parseErr := netip.ParseAddr(host); parseErr == nil && addr.IsLoopback() {
+			return 0, false
+		}
+		if strings.EqualFold(host, "localhost") {
+			return 0, false
+		}
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || !isValidPort(p) {
+		return 0, false
+	}
+	return p, true
+}
+
+func formatNFTPort(from, to int) string {
+	if from == to {
+		return strconv.Itoa(from)
+	}
+	return fmt.Sprintf("%d-%d", from, to)
+}
+
+func formatIPTablesPort(from, to int) string {
+	if from == to {
+		return strconv.Itoa(from)
+	}
+	return fmt.Sprintf("%d:%d", from, to)
+}
+
+func isValidPort(p int) bool {
+	return p >= 1 && p <= 65535
+}
+
+func hasCmd(r Runner, name string) bool {
+	_, err := r.LookPath(name)
+	return err == nil
+}
+
+func isNFTTableMissingError(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such file or directory") || strings.Contains(msg, "does not exist")
+}
