@@ -1,0 +1,2736 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/awsl1414/sing-box-aio/internal/app"
+	"github.com/awsl1414/sing-box-aio/internal/cert"
+	"github.com/awsl1414/sing-box-aio/internal/core"
+	"github.com/awsl1414/sing-box-aio/internal/notify"
+	"github.com/awsl1414/sing-box-aio/internal/protocol"
+	"github.com/awsl1414/sing-box-aio/internal/render"
+	"github.com/awsl1414/sing-box-aio/internal/routing"
+	"github.com/awsl1414/sing-box-aio/internal/state"
+	"github.com/awsl1414/sing-box-aio/internal/sys"
+)
+
+const (
+	defaultSelfBinaryPath = "/usr/local/bin/sing-box-aio"
+	defaultAPILocalListen = "127.0.0.1:9090"
+)
+
+// StateStore 抽象 state.json 的原子读写存储。
+type StateStore interface {
+	Path() string
+	Load() (*state.State, error)
+	Save(st *state.State) error
+}
+
+// CoreManager 抽象 sing-box 内核版本探测、安装升级与静态校验能力。
+type CoreManager interface {
+	Version(ctx context.Context) (core.SemVer, error)
+	Check(ctx context.Context, configPath string) error
+	Install(ctx context.Context, opts core.InstallOptions) (*core.InstallResult, error)
+}
+
+// ControlAPI 抽象 sing-box 原生 Control API 客户端能力。
+type ControlAPI interface {
+	Version(ctx context.Context) (*core.APIVersion, error)
+	Connections(ctx context.Context) (*core.ConnectionsSnapshot, error)
+	ReloadConfigs(ctx context.Context, configPath string) error
+	Proxies(ctx context.Context) (*core.ProxiesSnapshot, error)
+}
+
+// CertManager 抽象统一证书中心的解析、体检、导入、同步、绑定与移除能力。
+type CertManager interface {
+	ResolveCertRef(st *state.State, ref string) (*cert.ResolvedCert, error)
+	InspectTag(st *state.State, tag string) (*cert.CertInfo, error)
+	ListStatus(st *state.State) []cert.CertStatus
+	ImportLocal(st *state.State, opts cert.ImportLocalOptions) (*cert.CertInfo, error)
+	ImportRemote(ctx context.Context, st *state.State, opts cert.ImportRemoteOptions) (*cert.CertInfo, error)
+	SyncOne(ctx context.Context, st *state.State, tag string, opts cert.SyncOptions) (*cert.SyncResult, error)
+	SyncAll(ctx context.Context, st *state.State, opts cert.SyncOptions) []*cert.SyncResult
+	Bind(st *state.State, target, tag string) error
+	Remove(st *state.State, tag string, force bool) error
+}
+
+// GitLabPusher 抽象 GitLab 私有仓库订阅推送客户端。
+type GitLabPusher interface {
+	PushFiles(ctx context.Context, files []notify.GitLabFile, commitMessage string) (*notify.GitLabPushResult, error)
+}
+
+// TelegramSender 抽象 Telegram Bot 消息与附件推送客户端。
+type TelegramSender interface {
+	SendMessage(ctx context.Context, text, parseMode string) error
+	SendDocument(ctx context.Context, filename string, content []byte, caption string) error
+}
+
+// SubscriptionRefresher 是在 Apply 成功后刷新订阅服务内存缓存的解耦钩子。
+type SubscriptionRefresher interface {
+	Refresh(ctx context.Context, st *state.State) error
+}
+
+// SubscriptionBundle 描述一次本地客户端订阅渲染产物（由 Batch 3 的客户端渲染器产出）。
+type SubscriptionBundle struct {
+	BaseURL     string              `json:"base_url,omitempty"`
+	URIsText    string              `json:"uris_text,omitempty"`
+	URIsBase64  string              `json:"uris_base64,omitempty"`
+	SingBoxJSON []byte              `json:"singbox_json,omitempty"`
+	MihomoYAML  []byte              `json:"mihomo_yaml,omitempty"`
+	SummaryText string              `json:"summary_text,omitempty"`
+	Files       []notify.GitLabFile `json:"files,omitempty"`
+}
+
+// SubscriptionRenderer 是生成全套客户端订阅内容的解耦钩子接口。
+type SubscriptionRenderer interface {
+	RenderBundle(ctx context.Context, st *state.State) (*SubscriptionBundle, error)
+}
+
+// Deps 集中声明 Service 所需的全部可注入依赖。
+type Deps struct {
+	Store           StateStore
+	Core            CoreManager
+	Cert            CertManager
+	Registry        *protocol.Registry
+	SysRunner       sys.Runner
+	ServiceManager  sys.ServiceManager
+	ScheduleManager sys.ScheduleManager
+	Firewall        sys.FirewallManager
+	SubRefresher    SubscriptionRefresher
+	SubRenderer     SubscriptionRenderer
+	APIClient       func(st *state.State) ControlAPI
+	GitLabClient    func(cfg state.GitLabConfig) (GitLabPusher, error)
+	TelegramClient  func(cfg state.TelegramConfig) (TelegramSender, error)
+	SelfSign        func(opts cert.SelfSignOptions) (*cert.SelfSignResult, error)
+	RenderServer    func(st *state.State, opts render.ServerRenderOptions) ([]byte, error)
+	SyncRulesets    func(ctx context.Context, st *state.State, opts routing.SyncOptions) (*routing.SyncReport, error)
+	RegisterWARP    func(ctx context.Context, opts routing.WARPRegisterOptions) (state.WARPConfig, error)
+	HostProber      func(ctx context.Context, opts sys.ProbeOptions) (sys.HostInfo, error)
+	HealthProbe     func(ctx context.Context, st *state.State) error
+	Now             func() time.Time
+	ProbeOptions    sys.ProbeOptions
+	SelfBinaryPath  string
+	CertDir         string
+}
+
+// Service 是 CLI 与 TUI 100% 共享的应用编排层。
+type Service struct {
+	deps Deps
+}
+
+// NewService 使用注入的依赖构造 Service 实例。
+func NewService(deps Deps) *Service {
+	if deps.Registry == nil {
+		deps.Registry = protocol.NewRegistry()
+	}
+	if deps.Now == nil {
+		deps.Now = time.Now
+	}
+	if deps.SelfSign == nil {
+		deps.SelfSign = cert.GenerateSelfSigned
+	}
+	if deps.RenderServer == nil {
+		deps.RenderServer = render.RenderServerConfig
+	}
+	if deps.SyncRulesets == nil {
+		deps.SyncRulesets = routing.SyncRulesets
+	}
+	if deps.RegisterWARP == nil {
+		deps.RegisterWARP = routing.RegisterWARP
+	}
+	if deps.HostProber == nil {
+		deps.HostProber = sys.ProbeHost
+	}
+	if deps.APIClient == nil {
+		deps.APIClient = func(st *state.State) ControlAPI {
+			if st == nil || !st.Core.API.Enabled || strings.TrimSpace(st.Core.API.Listen) == "" {
+				return nil
+			}
+			return core.NewAPIClient(st.Core.API.Listen, st.Core.API.Secret, core.DefaultAPITimeout)
+		}
+	}
+	if deps.GitLabClient == nil {
+		deps.GitLabClient = func(cfg state.GitLabConfig) (GitLabPusher, error) {
+			return notify.NewGitLabClient(cfg)
+		}
+	}
+	if deps.TelegramClient == nil {
+		deps.TelegramClient = func(cfg state.TelegramConfig) (TelegramSender, error) {
+			return notify.NewTelegramClient(cfg)
+		}
+	}
+	return &Service{deps: deps}
+}
+
+// NewDefaultService 自动探测宿主机 Init/防火墙并装配生产默认依赖。
+func NewDefaultService(statePath string) *Service {
+	store := state.NewStore(statePath)
+	runner := sys.ExecRunner{}
+	initSys := sys.DetectInitSystem("/", runner)
+
+	var (
+		svcMgr   sys.ServiceManager
+		schedMgr sys.ScheduleManager
+		fwMgr    sys.FirewallManager
+	)
+	if m, err := sys.NewServiceManager(initSys, sys.ManagerOptions{Runner: runner}); err == nil {
+		svcMgr = m
+	}
+	if m, err := sys.NewScheduleManager(initSys, sys.ManagerOptions{Runner: runner}); err == nil {
+		schedMgr = m
+	}
+	if m, err := sys.NewFirewallManager(runner); err == nil {
+		fwMgr = m
+	}
+
+	binaryPath := core.DefaultBinaryPath
+	if st, err := store.Load(); err == nil && strings.TrimSpace(st.Core.BinaryPath) != "" {
+		binaryPath = st.Core.BinaryPath
+	}
+
+	selfBin := defaultSelfBinaryPath
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		selfBin = exe
+	}
+
+	return NewService(Deps{
+		Store:           store,
+		Core:            core.NewManager(binaryPath),
+		Cert:            cert.NewManager(),
+		Registry:        protocol.NewRegistry(),
+		SysRunner:       runner,
+		ServiceManager:  svcMgr,
+		ScheduleManager: schedMgr,
+		Firewall:        fwMgr,
+		ProbeOptions:    sys.ProbeOptions{Runner: runner},
+		SelfBinaryPath:  selfBin,
+		CertDir:         cert.DefaultManagedCertDir,
+	})
+}
+
+func (s *Service) registry() *protocol.Registry {
+	if s.deps.Registry == nil {
+		return protocol.NewRegistry()
+	}
+	return s.deps.Registry
+}
+
+func (s *Service) now() time.Time {
+	if s.deps.Now == nil {
+		return time.Now().UTC()
+	}
+	return s.deps.Now().UTC()
+}
+
+func (s *Service) certDir() string {
+	if p := strings.TrimSpace(s.deps.CertDir); p != "" {
+		return p
+	}
+	return cert.DefaultManagedCertDir
+}
+
+func (s *Service) selfBinaryPath() string {
+	if p := strings.TrimSpace(s.deps.SelfBinaryPath); p != "" {
+		return p
+	}
+	return defaultSelfBinaryPath
+}
+
+func (s *Service) loadState() (*state.State, error) {
+	if s.deps.Store == nil {
+		return nil, app.SystemError("store_missing", "未配置状态存储", nil)
+	}
+	st, err := s.deps.Store.Load()
+	if err != nil {
+		if errors.Is(err, state.ErrNotFound) {
+			return nil, app.NotFoundError("state_not_found", fmt.Sprintf("未找到状态文件 %s，请先执行 init", s.deps.Store.Path()), err)
+		}
+		if errors.Is(err, state.ErrValidation) {
+			return nil, app.ValidationError("state_invalid", fmt.Sprintf("状态文件校验失败: %v", err), err)
+		}
+		return nil, app.SystemError("state_load_failed", fmt.Sprintf("读取状态文件失败: %v", err), err)
+	}
+	return st, nil
+}
+
+func (s *Service) saveState(st *state.State) error {
+	if s.deps.Store == nil {
+		return app.SystemError("store_missing", "未配置状态存储", nil)
+	}
+	if err := s.deps.Store.Save(st); err != nil {
+		if errors.Is(err, state.ErrValidation) {
+			return app.ValidationError("state_invalid", fmt.Sprintf("状态校验失败: %v", err), err)
+		}
+		return app.SystemError("state_save_failed", fmt.Sprintf("保存状态文件失败: %v", err), err)
+	}
+	return nil
+}
+
+func (s *Service) syncCoreBinaryPath(st *state.State) {
+	if mgr, ok := s.deps.Core.(*core.Manager); ok && st != nil && strings.TrimSpace(st.Core.BinaryPath) != "" {
+		mgr.BinaryPath = st.Core.BinaryPath
+	}
+}
+
+// ============================================================
+// 初始化与全景状态
+// ============================================================
+
+// InitOptions 控制一键初始化行为。
+type InitOptions struct {
+	Force            bool
+	ForceInstallCore bool
+	CoreVersion      string
+	CoreBeta         bool
+	HostnameTag      string
+	ConfigPath       string
+	BinaryPath       string
+	SelfSignSNI      string
+	SubPort          int
+	DisableSubServer bool
+	EnableKTLS       *bool
+	SkipCoreInstall  bool
+}
+
+// InitResult 汇总一键初始化执行结果。
+type InitResult struct {
+	Host                sys.HostInfo `json:"host"`
+	StatePath           string       `json:"state_path"`
+	ConfigPath          string       `json:"config_path"`
+	CoreVersion         string       `json:"core_version"`
+	CoreInstalled       bool         `json:"core_installed"`
+	SelfSignedSHA256    string       `json:"self_signed_sha256"`
+	EnabledProtocols    []string     `json:"enabled_protocols"`
+	Apply               *ApplyResult `json:"apply"`
+	SingBoxStarted      bool         `json:"sing_box_started"`
+	SubServerStarted    bool         `json:"sub_server_started"`
+	SchedulesConfigured []string     `json:"schedules_configured,omitempty"`
+	Warnings            []string     `json:"warnings,omitempty"`
+}
+
+// Init 执行全生命周期一键初始化。
+func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var st *state.State
+	if s.deps.Store != nil {
+		existing, err := s.deps.Store.Load()
+		if err == nil && existing != nil && !opts.Force {
+			return nil, app.ValidationError("already_initialized", fmt.Sprintf("检测到已有状态文件 %s，如需重新初始化请指定 Force", s.deps.Store.Path()), nil)
+		}
+	}
+
+	st, err := state.DefaultState()
+	if err != nil {
+		return nil, app.SystemError("init_default_state_failed", fmt.Sprintf("生成默认状态失败: %v", err), err)
+	}
+
+	if p := strings.TrimSpace(opts.ConfigPath); p != "" {
+		st.Core.ConfigPath = p
+	}
+	if p := strings.TrimSpace(opts.BinaryPath); p != "" {
+		st.Core.BinaryPath = p
+	}
+	if opts.SubPort > 0 {
+		if opts.SubPort > 65535 {
+			return nil, app.ValidationError("invalid_port", fmt.Sprintf("订阅服务端口无效: %d", opts.SubPort), nil)
+		}
+		st.Subscription.Server.Listen = fmt.Sprintf("0.0.0.0:%d", opts.SubPort)
+	}
+	if opts.DisableSubServer {
+		st.Subscription.Server.Enabled = false
+	}
+	if sni := strings.TrimSpace(opts.SelfSignSNI); sni != "" {
+		st.Certificates.SelfSigned.SNI = sni
+	}
+
+	// 将内置自签证书路径对齐到可注入的 CertDir（默认 /etc/sing-box-aio/certs）。
+	certDir := s.certDir()
+	st.Certificates.SelfSigned.CertPath = filepath.Join(certDir, "self.pem")
+	st.Certificates.SelfSigned.KeyPath = filepath.Join(certDir, "self.key")
+
+	hostInfo, err := s.deps.HostProber(ctx, s.deps.ProbeOptions)
+	if err != nil {
+		return nil, app.SystemError("init_probe_failed", fmt.Sprintf("探测宿主机环境失败: %v", err), err)
+	}
+	st.Server.IPv4 = hostInfo.PublicIPv4
+	st.Server.IPv6 = hostInfo.PublicIPv6
+	if hostInfo.PreferOutputIP == "v4" || hostInfo.PreferOutputIP == "v6" {
+		st.Server.PreferOutputIP = hostInfo.PreferOutputIP
+	}
+	if tag := strings.TrimSpace(opts.HostnameTag); tag != "" {
+		st.Server.HostnameTag = tag
+	} else if hn, hnErr := os.Hostname(); hnErr == nil && strings.TrimSpace(hn) != "" {
+		st.Server.HostnameTag = strings.TrimSpace(hn)
+	}
+	if opts.EnableKTLS != nil {
+		st.Server.KTLSEnabled = *opts.EnableKTLS && hostInfo.KTLSSupported
+	} else {
+		st.Server.KTLSEnabled = hostInfo.KTLSSupported
+	}
+
+	res := &InitResult{
+		Host:       hostInfo,
+		ConfigPath: configPathOf(st),
+	}
+	if s.deps.Store != nil {
+		res.StatePath = s.deps.Store.Path()
+	}
+
+	s.syncCoreBinaryPath(st)
+	if s.deps.Core != nil {
+		ver, verErr := s.deps.Core.Version(ctx)
+		needInstall := opts.ForceInstallCore || verErr != nil || !ver.AtLeast(core.MinVersion)
+		if needInstall && !opts.SkipCoreInstall {
+			installRes, installErr := s.deps.Core.Install(ctx, core.InstallOptions{
+				Version: opts.CoreVersion,
+				Beta:    opts.CoreBeta,
+				Arch:    hostInfo.Arch,
+			})
+			if installErr != nil {
+				return nil, fmt.Errorf("安装 sing-box 内核失败: %w", installErr)
+			}
+			st.Core.Version = installRes.Version
+			if installRes.BinaryPath != "" {
+				st.Core.BinaryPath = installRes.BinaryPath
+			}
+			res.CoreInstalled = true
+			res.CoreVersion = installRes.Version
+		} else if verErr == nil {
+			st.Core.Version = ver.String()
+			res.CoreVersion = ver.String()
+		} else {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("跳过内核安装，当前探测结果: %v", verErr))
+		}
+	}
+
+	ssRes, err := s.deps.SelfSign(cert.SelfSignOptions{
+		SNI:       st.Certificates.SelfSigned.SNI,
+		ValidDays: cert.DefaultSelfSignedValidDays,
+		CertPath:  st.Certificates.SelfSigned.CertPath,
+		KeyPath:   st.Certificates.SelfSigned.KeyPath,
+		Now:       s.now,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("生成 ECDSA P-256 自签证书失败: %w", err)
+	}
+	st.Certificates.SelfSigned.SHA256 = ssRes.SHA256
+	res.SelfSignedSHA256 = ssRes.SHA256
+
+	applyRes, err := s.ApplyWithOptions(ctx, st, ApplyOptions{SkipReload: true, SkipSubRefresh: true})
+	if err != nil {
+		return nil, err
+	}
+	res.Apply = applyRes
+	res.EnabledProtocols = enabledProtocolNames(st)
+
+	if s.deps.ServiceManager != nil {
+		sbSpec := sys.DefaultSingBoxServiceSpec(st.Core.BinaryPath, configPathOf(st))
+		if err := s.deps.ServiceManager.Install(ctx, sbSpec); err != nil {
+			return nil, app.SystemError("init_install_singbox_failed", fmt.Sprintf("安装 sing-box 服务单元失败: %v", err), err)
+		}
+		if err := s.deps.ServiceManager.Start(ctx, sys.SingBoxServiceName); err != nil {
+			return nil, app.SystemError("init_start_singbox_failed", fmt.Sprintf("启动 sing-box 服务失败: %v", err), err)
+		}
+		if err := s.probeServiceHealth(ctx, st); err != nil {
+			return nil, app.SystemError("init_probe_singbox_failed", fmt.Sprintf("sing-box 启动后探活失败: %v", err), err)
+		}
+		res.SingBoxStarted = true
+
+		if st.Subscription.Server.Enabled {
+			subSpec := sys.DefaultSubServerServiceSpec(s.selfBinaryPath(), res.StatePath)
+			if err := s.deps.ServiceManager.Install(ctx, subSpec); err != nil {
+				return nil, app.SystemError("init_install_sub_failed", fmt.Sprintf("安装订阅服务单元失败: %v", err), err)
+			}
+			if err := s.deps.ServiceManager.Start(ctx, sys.SubServerServiceName); err != nil {
+				return nil, app.SystemError("init_start_sub_failed", fmt.Sprintf("启动订阅服务失败: %v", err), err)
+			}
+			res.SubServerStarted = true
+		}
+	}
+
+	if s.deps.ScheduleManager != nil {
+		if st.Certificates.SyncSchedule.Enabled {
+			if interval, parseErr := parseScheduleInterval(st.Certificates.SyncSchedule.Interval); parseErr == nil {
+				execCmd := buildScheduleExec(s.selfBinaryPath(), res.StatePath, "cert sync")
+				if err := s.deps.ScheduleManager.SetSchedule(ctx, sys.CertSyncScheduleName, interval, execCmd); err != nil {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("配置证书定时同步失败: %v", err))
+				} else {
+					res.SchedulesConfigured = append(res.SchedulesConfigured, sys.CertSyncScheduleName)
+				}
+			}
+		}
+		if st.Routing.Ruleset.Schedule.Enabled {
+			if interval, parseErr := parseScheduleInterval(st.Routing.Ruleset.Schedule.Interval); parseErr == nil {
+				execCmd := buildScheduleExec(s.selfBinaryPath(), res.StatePath, "route ruleset sync")
+				if err := s.deps.ScheduleManager.SetSchedule(ctx, sys.RulesetSyncScheduleName, interval, execCmd); err != nil {
+					res.Warnings = append(res.Warnings, fmt.Sprintf("配置规则集定时同步失败: %v", err))
+				} else {
+					res.SchedulesConfigured = append(res.SchedulesConfigured, sys.RulesetSyncScheduleName)
+				}
+			}
+		}
+	}
+
+	return res, nil
+}
+
+// APIStatusSummary 描述原生 Control API 在全景状态中的聚合信息。
+type APIStatusSummary struct {
+	Enabled         bool   `json:"enabled"`
+	Available       bool   `json:"available"`
+	Listen          string `json:"listen,omitempty"`
+	Version         string `json:"version,omitempty"`
+	ConnectionCount int    `json:"connection_count"`
+	DownloadTotal   int64  `json:"download_total"`
+	UploadTotal     int64  `json:"upload_total"`
+	Error           string `json:"error,omitempty"`
+}
+
+// SubscriptionStatusSummary 描述订阅服务与外部推送配置状态（不含敏感凭据）。
+type SubscriptionStatusSummary struct {
+	Enabled         bool              `json:"enabled"`
+	Listen          string            `json:"listen"`
+	TLSMode         string            `json:"tls_mode"`
+	PublicURL       string            `json:"public_url,omitempty"`
+	Service         sys.ServiceStatus `json:"service"`
+	GitLabEnabled   bool              `json:"gitlab_enabled"`
+	TelegramEnabled bool              `json:"telegram_enabled"`
+}
+
+// StatusReport 聚合系统全维度运行态快照（可直接供 --json 与 TUI 仪表盘消费）。
+type StatusReport struct {
+	Host             sys.HostInfo              `json:"host"`
+	CoreVersion      string                    `json:"core_version,omitempty"`
+	CoreError        string                    `json:"core_error,omitempty"`
+	SingBoxService   sys.ServiceStatus         `json:"sing_box_service"`
+	API              APIStatusSummary          `json:"api"`
+	Protocols        []ProtocolSummary         `json:"protocols"`
+	Certificates     []cert.CertStatus         `json:"certificates"`
+	ExpiringCerts    []cert.CertStatus         `json:"expiring_certs,omitempty"`
+	WarnBeforeDays   int                       `json:"warn_before_days"`
+	FirewallBackend  string                    `json:"firewall_backend"`
+	Subscription     SubscriptionStatusSummary `json:"subscription"`
+	CloudflaredOn    bool                      `json:"cloudflared_enabled"`
+	WARPEnabled      bool                      `json:"warp_enabled"`
+	ExternalOutbound int                       `json:"external_outbound_count"`
+	Warnings         []string                  `json:"warnings,omitempty"`
+}
+
+// Status 聚合宿主机、内核、服务、API 连接数、协议端口、证书预警、防火墙与订阅全景状态。
+func (s *Service) Status(ctx context.Context) (*StatusReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+
+	report := &StatusReport{
+		WarnBeforeDays:   cert.WarnBeforeDays(st),
+		FirewallBackend:  string(sys.FirewallNone),
+		CloudflaredOn:    st.Tunnel.Cloudflared.Enabled,
+		WARPEnabled:      st.Routing.WARP.Enabled,
+		ExternalOutbound: len(st.Routing.ExternalOutbounds),
+		Subscription: SubscriptionStatusSummary{
+			Enabled:         st.Subscription.Server.Enabled,
+			Listen:          st.Subscription.Server.Listen,
+			TLSMode:         st.Subscription.Server.TLSMode,
+			PublicURL:       st.Subscription.Server.PublicURL,
+			GitLabEnabled:   st.Subscription.GitLab.Enabled,
+			TelegramEnabled: st.Subscription.Telegram.Enabled,
+		},
+		API: APIStatusSummary{
+			Enabled: st.Core.API.Enabled,
+			Listen:  st.Core.API.Listen,
+		},
+	}
+
+	probeOpts := s.deps.ProbeOptions
+	probeOpts.SkipPublicIP = true
+	if hostInfo, hErr := s.deps.HostProber(ctx, probeOpts); hErr == nil {
+		hostInfo.PublicIPv4 = st.Server.IPv4
+		hostInfo.PublicIPv6 = st.Server.IPv6
+		hostInfo.PreferOutputIP = st.Server.PreferOutputIP
+		report.Host = hostInfo
+	} else {
+		report.Warnings = append(report.Warnings, fmt.Sprintf("探测宿主机信息失败: %v", hErr))
+	}
+
+	s.syncCoreBinaryPath(st)
+	if s.deps.Core != nil {
+		if ver, vErr := s.deps.Core.Version(ctx); vErr == nil {
+			report.CoreVersion = ver.String()
+		} else {
+			report.CoreVersion = st.Core.Version
+			report.CoreError = vErr.Error()
+		}
+	} else {
+		report.CoreVersion = st.Core.Version
+	}
+
+	if s.deps.ServiceManager != nil {
+		if svc, sErr := s.deps.ServiceManager.Status(ctx, sys.SingBoxServiceName); sErr == nil {
+			report.SingBoxService = svc
+		} else {
+			report.SingBoxService = sys.ServiceStatus{Name: sys.SingBoxServiceName, State: "unknown"}
+			report.Warnings = append(report.Warnings, fmt.Sprintf("查询 sing-box 服务状态失败: %v", sErr))
+		}
+		if subSvc, sErr := s.deps.ServiceManager.Status(ctx, sys.SubServerServiceName); sErr == nil {
+			report.Subscription.Service = subSvc
+		} else {
+			report.Subscription.Service = sys.ServiceStatus{Name: sys.SubServerServiceName, State: "unknown"}
+		}
+	}
+
+	if st.Core.API.Enabled && s.deps.APIClient != nil {
+		if api := s.deps.APIClient(st); api != nil {
+			var apiErrs []string
+			if ver, vErr := api.Version(ctx); vErr == nil && ver != nil {
+				report.API.Version = ver.Version
+				report.API.Available = true
+			} else if vErr != nil {
+				apiErrs = append(apiErrs, vErr.Error())
+			}
+			if conns, cErr := api.Connections(ctx); cErr == nil && conns != nil {
+				report.API.ConnectionCount = len(conns.Connections)
+				report.API.DownloadTotal = conns.DownloadTotal
+				report.API.UploadTotal = conns.UploadTotal
+				report.API.Available = true
+			} else if cErr != nil {
+				apiErrs = append(apiErrs, cErr.Error())
+			}
+			if len(apiErrs) > 0 && !report.API.Available {
+				report.API.Error = strings.Join(apiErrs, "; ")
+			}
+		}
+	}
+
+	report.Protocols = s.buildProtocolSummaries(st)
+
+	if s.deps.Cert != nil {
+		report.Certificates = s.deps.Cert.ListStatus(st)
+		for _, cs := range report.Certificates {
+			if cs.Expired || cs.ExpiringSoon {
+				report.ExpiringCerts = append(report.ExpiringCerts, cs)
+			}
+		}
+	}
+
+	if s.deps.Firewall != nil {
+		report.FirewallBackend = string(s.deps.Firewall.Backend())
+	}
+
+	return report, nil
+}
+
+// ============================================================
+// 协议与端口管理
+// ============================================================
+
+// ProtocolSummary 描述单个协议的开关、端口与证书摘要。
+type ProtocolSummary struct {
+	Name        string                 `json:"name"`
+	DisplayName string                 `json:"display_name"`
+	Group       string                 `json:"group"`
+	Transport   string                 `json:"transport"`
+	Enabled     bool                   `json:"enabled"`
+	Port        int                    `json:"port"`
+	Ports       []protocol.PortBinding `json:"ports,omitempty"`
+	CertRef     string                 `json:"cert_ref,omitempty"`
+	HopPorts    []string               `json:"hop_ports,omitempty"`
+	ExtraPorts  []int                  `json:"extra_ports,omitempty"`
+}
+
+// ProtoSetOptions 描述可按协议修改的参数集合（指针字段为 nil 表示保持原值）。
+type ProtoSetOptions struct {
+	Port              *int
+	SNI               *string
+	Path              *string
+	CDNHost           *string
+	CDNAddress        *string
+	TLS               *bool
+	CertRef           *string
+	QUIC              *bool
+	ECHEnabled        *bool
+	ObfsType          *string
+	ObfsPassword      *string
+	ObfsMinPacketSize *int
+	ObfsMaxPacketSize *int
+	HopIntervalMax    *string
+	BBRProfile        *string
+	SSMethod          *string
+}
+
+// ProtoResetResult 返回凭据重置后的协议名与 Apply 结果。
+type ProtoResetResult struct {
+	Protocol string       `json:"protocol"`
+	Apply    *ApplyResult `json:"apply"`
+}
+
+// PortHopListResult 描述协议的 UDP 端口跳跃/复用清单。
+type PortHopListResult struct {
+	Protocol   string   `json:"protocol"`
+	TargetPort int      `json:"target_port"`
+	HopPorts   []string `json:"hop_ports,omitempty"`
+	ExtraPorts []int    `json:"extra_ports,omitempty"`
+}
+
+// ProtoList 返回全部 8 个注册协议的状态摘要。
+func (s *Service) ProtoList(_ context.Context) ([]ProtocolSummary, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	return s.buildProtocolSummaries(st), nil
+}
+
+func (s *Service) buildProtocolSummaries(st *state.State) []ProtocolSummary {
+	reg := s.registry()
+	list := reg.List()
+	out := make([]ProtocolSummary, 0, len(list))
+	for _, d := range list {
+		item := ProtocolSummary{
+			Name:        d.Name,
+			DisplayName: d.DisplayName,
+			Group:       d.DefaultGroup,
+			Transport:   d.Transport,
+			Ports:       d.RequiredPorts(st),
+		}
+		switch d.Name {
+		case "vless_reality":
+			item.Enabled = st.Protocols.VLESSReality.Enabled
+			item.Port = st.Protocols.VLESSReality.Port
+		case "hysteria2":
+			item.Enabled = st.Protocols.Hysteria2.Enabled
+			item.Port = st.Protocols.Hysteria2.Port
+			item.CertRef = st.Protocols.Hysteria2.CertRef
+			item.HopPorts = slices.Clone(st.Protocols.Hysteria2.HopPorts)
+		case "anytls":
+			item.Enabled = st.Protocols.AnyTLS.Enabled
+			item.Port = st.Protocols.AnyTLS.Port
+			item.CertRef = st.Protocols.AnyTLS.CertRef
+		case "tuic_v5":
+			item.Enabled = st.Protocols.TUICv5.Enabled
+			item.Port = st.Protocols.TUICv5.Port
+			item.CertRef = st.Protocols.TUICv5.CertRef
+			item.ExtraPorts = slices.Clone(st.Protocols.TUICv5.ExtraPorts)
+		case "vmess_ws":
+			item.Enabled = st.Protocols.VMessWS.Enabled
+			item.Port = st.Protocols.VMessWS.Port
+			item.CertRef = st.Protocols.VMessWS.CertRef
+		case "naive":
+			item.Enabled = st.Protocols.Naive.Enabled
+			item.Port = st.Protocols.Naive.Port
+			item.CertRef = st.Protocols.Naive.CertRef
+		case "shadowtls_ss2022":
+			item.Enabled = st.Protocols.ShadowTLSSS2022.Enabled
+			item.Port = st.Protocols.ShadowTLSSS2022.Port
+		case "vless_httpupgrade_ech":
+			item.Enabled = st.Protocols.VLESSHTTPUpgradeECH.Enabled
+			item.Port = st.Protocols.VLESSHTTPUpgradeECH.Port
+			item.CertRef = st.Protocols.VLESSHTTPUpgradeECH.CertRef
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// ProtoEnable 启用指定协议并原子生效。
+func (s *Service) ProtoEnable(ctx context.Context, name string) (*ApplyResult, error) {
+	return s.setProtocolEnabled(ctx, name, true)
+}
+
+// ProtoDisable 禁用指定协议并原子生效。
+func (s *Service) ProtoDisable(ctx context.Context, name string) (*ApplyResult, error) {
+	return s.setProtocolEnabled(ctx, name, false)
+}
+
+func (s *Service) setProtocolEnabled(ctx context.Context, name string, enabled bool) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	proto := strings.TrimSpace(strings.ToLower(name))
+	switch proto {
+	case "vless_reality":
+		st.Protocols.VLESSReality.Enabled = enabled
+	case "hysteria2":
+		st.Protocols.Hysteria2.Enabled = enabled
+	case "anytls":
+		st.Protocols.AnyTLS.Enabled = enabled
+	case "tuic_v5":
+		st.Protocols.TUICv5.Enabled = enabled
+	case "vmess_ws":
+		st.Protocols.VMessWS.Enabled = enabled
+	case "naive":
+		st.Protocols.Naive.Enabled = enabled
+	case "shadowtls_ss2022":
+		st.Protocols.ShadowTLSSS2022.Enabled = enabled
+	case "vless_httpupgrade_ech":
+		st.Protocols.VLESSHTTPUpgradeECH.Enabled = enabled
+	default:
+		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
+	}
+	return s.Apply(ctx, st)
+}
+
+// ProtoSet 修改指定协议参数并原子生效。
+func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOptions) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	proto := strings.TrimSpace(strings.ToLower(name))
+	if opts.Port != nil {
+		if err := validateTCPUDPPort(*opts.Port); err != nil {
+			return nil, err
+		}
+	}
+
+	switch proto {
+	case "vless_reality":
+		cfg := &st.Protocols.VLESSReality
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.SNI != nil {
+			cfg.SNI = strings.TrimSpace(*opts.SNI)
+		}
+	case "hysteria2":
+		cfg := &st.Protocols.Hysteria2
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.CertRef != nil {
+			if s.deps.Cert != nil {
+				if err := s.deps.Cert.Bind(st, proto, strings.TrimSpace(*opts.CertRef)); err != nil {
+					return nil, err
+				}
+			} else {
+				cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+			}
+		}
+		if opts.ObfsType != nil {
+			cfg.Obfs.Type = strings.TrimSpace(*opts.ObfsType)
+		}
+		if opts.ObfsPassword != nil {
+			cfg.Obfs.Password = *opts.ObfsPassword
+		}
+		if opts.ObfsMinPacketSize != nil {
+			cfg.Obfs.MinPacketSize = *opts.ObfsMinPacketSize
+		}
+		if opts.ObfsMaxPacketSize != nil {
+			cfg.Obfs.MaxPacketSize = *opts.ObfsMaxPacketSize
+		}
+		if opts.HopIntervalMax != nil {
+			cfg.HopIntervalMax = strings.TrimSpace(*opts.HopIntervalMax)
+		}
+		if opts.BBRProfile != nil {
+			cfg.BBRProfile = strings.TrimSpace(*opts.BBRProfile)
+		}
+	case "anytls":
+		cfg := &st.Protocols.AnyTLS
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.CertRef != nil {
+			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+		}
+	case "tuic_v5":
+		cfg := &st.Protocols.TUICv5
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.CertRef != nil {
+			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+		}
+	case "vmess_ws":
+		cfg := &st.Protocols.VMessWS
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.Path != nil {
+			cfg.Path = strings.TrimSpace(*opts.Path)
+		}
+		if opts.TLS != nil {
+			cfg.TLS = *opts.TLS
+		}
+		if opts.CertRef != nil {
+			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+		}
+		if opts.CDNHost != nil {
+			cfg.CDNHost = strings.TrimSpace(*opts.CDNHost)
+		}
+		if opts.CDNAddress != nil {
+			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
+		}
+	case "naive":
+		cfg := &st.Protocols.Naive
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.CertRef != nil {
+			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+		}
+		if opts.QUIC != nil {
+			cfg.QUIC = *opts.QUIC
+		}
+	case "shadowtls_ss2022":
+		cfg := &st.Protocols.ShadowTLSSS2022
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.SNI != nil {
+			cfg.SNI = strings.TrimSpace(*opts.SNI)
+		}
+		if opts.SSMethod != nil {
+			cfg.SSMethod = strings.TrimSpace(*opts.SSMethod)
+		}
+	case "vless_httpupgrade_ech":
+		cfg := &st.Protocols.VLESSHTTPUpgradeECH
+		if opts.Port != nil {
+			cfg.Port = *opts.Port
+		}
+		if opts.Path != nil {
+			cfg.Path = strings.TrimSpace(*opts.Path)
+		}
+		if opts.CertRef != nil {
+			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+		}
+		if opts.ECHEnabled != nil {
+			cfg.ECHEnabled = *opts.ECHEnabled
+		}
+		if opts.CDNHost != nil {
+			cfg.CDNHost = strings.TrimSpace(*opts.CDNHost)
+		}
+		if opts.CDNAddress != nil {
+			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
+		}
+	default:
+		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
+	}
+	return s.Apply(ctx, st)
+}
+
+// ProtoResetUUID 重置指定协议的 UUID/密钥/密码凭据并原子生效。
+func (s *Service) ProtoResetUUID(ctx context.Context, name string) (*ProtoResetResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	proto := strings.TrimSpace(strings.ToLower(name))
+	d, ok := s.registry().Get(proto)
+	if !ok {
+		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
+	}
+	if err := d.ResetCredentials(st); err != nil {
+		return nil, app.SystemError("protocol_reset_failed", fmt.Sprintf("重置协议 %s 凭据失败: %v", proto, err), err)
+	}
+	applyRes, err := s.Apply(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	return &ProtoResetResult{Protocol: proto, Apply: applyRes}, nil
+}
+
+// PortSet 修改指定协议的监听端口并原子生效（联动防火墙放行）。
+func (s *Service) PortSet(ctx context.Context, proto string, port int) (*ApplyResult, error) {
+	return s.ProtoSet(ctx, proto, ProtoSetOptions{Port: &port})
+}
+
+// PortHopAdd 为 hysteria2 添加 UDP 跳跃端口/区间，或为 tuic_v5 添加额外复用端口，并联动防火墙生效。
+func (s *Service) PortHopAdd(ctx context.Context, proto, spec string) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	trimmedSpec := strings.TrimSpace(spec)
+	from, to, err := sys.ParsePortRange(trimmedSpec)
+	if err != nil {
+		return nil, app.ValidationError("port_hop_invalid", fmt.Sprintf("无效端口范围 %q: %v", spec, err), err)
+	}
+
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "hysteria2":
+		canonical := formatPortRangeSpec(from, to)
+		if !slices.Contains(st.Protocols.Hysteria2.HopPorts, canonical) {
+			st.Protocols.Hysteria2.HopPorts = append(st.Protocols.Hysteria2.HopPorts, canonical)
+		}
+	case "tuic_v5":
+		if from != to {
+			return nil, app.ValidationError("port_hop_invalid", "tuic_v5 extra_ports 仅支持单端口", nil)
+		}
+		if !slices.Contains(st.Protocols.TUICv5.ExtraPorts, from) {
+			st.Protocols.TUICv5.ExtraPorts = append(st.Protocols.TUICv5.ExtraPorts, from)
+		}
+	default:
+		return nil, app.ValidationError("port_hop_unsupported", fmt.Sprintf("协议 %q 不支持 UDP 端口跳跃或复用（仅支持 hysteria2 / tuic_v5）", proto), nil)
+	}
+	return s.Apply(ctx, st)
+}
+
+// PortHopDel 移除 hysteria2 跳跃端口/区间或 tuic_v5 额外复用端口，并联动防火墙生效。
+func (s *Service) PortHopDel(ctx context.Context, proto, spec string) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	from, to, err := sys.ParsePortRange(strings.TrimSpace(spec))
+	if err != nil {
+		return nil, app.ValidationError("port_hop_invalid", fmt.Sprintf("无效端口范围 %q: %v", spec, err), err)
+	}
+
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "hysteria2":
+		canonical := formatPortRangeSpec(from, to)
+		st.Protocols.Hysteria2.HopPorts = slices.DeleteFunc(st.Protocols.Hysteria2.HopPorts, func(item string) bool {
+			if strings.TrimSpace(item) == canonical || strings.TrimSpace(item) == strings.TrimSpace(spec) {
+				return true
+			}
+			f2, t2, pErr := sys.ParsePortRange(item)
+			return pErr == nil && f2 == from && t2 == to
+		})
+	case "tuic_v5":
+		if from != to {
+			return nil, app.ValidationError("port_hop_invalid", "tuic_v5 extra_ports 仅支持单端口", nil)
+		}
+		st.Protocols.TUICv5.ExtraPorts = slices.DeleteFunc(st.Protocols.TUICv5.ExtraPorts, func(p int) bool {
+			return p == from
+		})
+	default:
+		return nil, app.ValidationError("port_hop_unsupported", fmt.Sprintf("协议 %q 不支持 UDP 端口跳跃或复用", proto), nil)
+	}
+	return s.Apply(ctx, st)
+}
+
+// PortHopList 查询 hysteria2 或 tuic_v5 的端口跳跃/复用列表。
+func (s *Service) PortHopList(_ context.Context, proto string) (*PortHopListResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "hysteria2":
+		return &PortHopListResult{
+			Protocol:   "hysteria2",
+			TargetPort: st.Protocols.Hysteria2.Port,
+			HopPorts:   slices.Clone(st.Protocols.Hysteria2.HopPorts),
+		}, nil
+	case "tuic_v5":
+		return &PortHopListResult{
+			Protocol:   "tuic_v5",
+			TargetPort: st.Protocols.TUICv5.Port,
+			ExtraPorts: slices.Clone(st.Protocols.TUICv5.ExtraPorts),
+		}, nil
+	default:
+		return nil, app.ValidationError("port_hop_unsupported", fmt.Sprintf("协议 %q 不支持 UDP 端口跳跃或复用", proto), nil)
+	}
+}
+
+// ============================================================
+// 统一证书管理中心
+// ============================================================
+
+// CertSelfSignOptions 描述自签证书生成参数。
+type CertSelfSignOptions struct {
+	SNI       string
+	ValidDays int
+}
+
+// CertSelfSignResult 描述自签证书生成与原子生效结果。
+type CertSelfSignResult struct {
+	Cert  *cert.SelfSignResult `json:"cert"`
+	Apply *ApplyResult         `json:"apply"`
+}
+
+// CertImportResult 描述本地或远端证书导入结果。
+type CertImportResult struct {
+	Info  *cert.CertInfo `json:"info"`
+	Apply *ApplyResult   `json:"apply,omitempty"`
+}
+
+// CertReloadResult 描述校验并重载受影响服务的结果。
+type CertReloadResult struct {
+	ConfigChecked   bool     `json:"config_checked"`
+	ReloadedTargets []string `json:"reloaded_targets,omitempty"`
+}
+
+// CertSyncReport 汇总证书增量同步、重载与 Telegram 告警结果。
+type CertSyncReport struct {
+	Results       []*cert.SyncResult `json:"results"`
+	Reloaded      bool               `json:"reloaded"`
+	ReloadTargets []string           `json:"reload_targets,omitempty"`
+	AlertsSent    int                `json:"alerts_sent"`
+	AlertErrors   []string           `json:"alert_errors,omitempty"`
+}
+
+// ScheduleResult 描述定时任务配置结果。
+type ScheduleResult struct {
+	Name     string `json:"name"`
+	Enabled  bool   `json:"enabled"`
+	Interval string `json:"interval,omitempty"`
+	Backend  string `json:"backend,omitempty"`
+}
+
+// CertList 返回全部证书看板状态。
+func (s *Service) CertList(_ context.Context) ([]cert.CertStatus, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if s.deps.Cert == nil {
+		return nil, app.SystemError("cert_manager_missing", "未配置证书管理器", nil)
+	}
+	return s.deps.Cert.ListStatus(st), nil
+}
+
+// CertInspect 体检指定证书的本地文件与合规信息。
+func (s *Service) CertInspect(_ context.Context, tag string) (*cert.CertInfo, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if s.deps.Cert == nil {
+		return nil, app.SystemError("cert_manager_missing", "未配置证书管理器", nil)
+	}
+	return s.deps.Cert.InspectTag(st, tag)
+}
+
+// CertSelfSign 重新生成内置 ECDSA P-256 自签证书并原子生效。
+func (s *Service) CertSelfSign(ctx context.Context, opts CertSelfSignOptions) (*CertSelfSignResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	sni := strings.TrimSpace(opts.SNI)
+	if sni == "" {
+		sni = st.Certificates.SelfSigned.SNI
+	}
+	if sni == "" {
+		sni = cert.DefaultSelfSignedSNI
+	}
+	certPath := st.Certificates.SelfSigned.CertPath
+	keyPath := st.Certificates.SelfSigned.KeyPath
+	if certPath == "" || keyPath == "" {
+		certPath = filepath.Join(s.certDir(), "self.pem")
+		keyPath = filepath.Join(s.certDir(), "self.key")
+	}
+
+	ssRes, err := s.deps.SelfSign(cert.SelfSignOptions{
+		SNI:       sni,
+		ValidDays: opts.ValidDays,
+		CertPath:  certPath,
+		KeyPath:   keyPath,
+		Now:       s.now,
+	})
+	if err != nil {
+		return nil, err
+	}
+	st.Certificates.SelfSigned.CertPath = ssRes.CertPath
+	st.Certificates.SelfSigned.KeyPath = ssRes.KeyPath
+	st.Certificates.SelfSigned.SHA256 = ssRes.SHA256
+	st.Certificates.SelfSigned.SNI = ssRes.SNI
+
+	applyRes, err := s.Apply(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	return &CertSelfSignResult{Cert: ssRes, Apply: applyRes}, nil
+}
+
+// CertProviderAdd 添加或更新 sing-box 1.14+ 原生 certificate_provider 并原子生效。
+func (s *Service) CertProviderAdd(ctx context.Context, p state.CertProvider) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	p.Tag = strings.TrimSpace(p.Tag)
+	p.Type = strings.TrimSpace(p.Type)
+	p.KeyType = strings.TrimSpace(p.KeyType)
+	p.Challenge = strings.TrimSpace(p.Challenge)
+	if p.Tag == "" {
+		return nil, app.ValidationError("cert_provider_invalid", "certificate provider tag 不能为空", nil)
+	}
+	if strings.Contains(strings.ToLower(p.KeyType), "ed25519") {
+		return nil, app.ValidationError("cert_ed25519_forbidden", "certificate provider 禁止使用 Ed25519", nil)
+	}
+
+	updated := false
+	for i := range st.Certificates.Providers {
+		if st.Certificates.Providers[i].Tag == p.Tag {
+			st.Certificates.Providers[i] = p
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		st.Certificates.Providers = append(st.Certificates.Providers, p)
+	}
+	return s.Apply(ctx, st)
+}
+
+// CertProviderDel 移除原生 certificate_provider（被启用协议绑定且未指定 force 时拦截）。
+func (s *Service) CertProviderDel(ctx context.Context, tag string, force bool) (*ApplyResult, error) {
+	return s.CertRemove(ctx, tag, force)
+}
+
+// CertProviderList 返回已配置的原生 certificate_provider 列表。
+func (s *Service) CertProviderList(_ context.Context) ([]state.CertProvider, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]state.CertProvider, len(st.Certificates.Providers))
+	copy(out, st.Certificates.Providers)
+	return out, nil
+}
+
+// CertImportLocal 导入本地证书；若已被启用协议引用则自动原子生效。
+func (s *Service) CertImportLocal(ctx context.Context, opts cert.ImportLocalOptions) (*CertImportResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if s.deps.Cert == nil {
+		return nil, app.SystemError("cert_manager_missing", "未配置证书管理器", nil)
+	}
+	info, err := s.deps.Cert.ImportLocal(st, opts)
+	if err != nil {
+		return nil, err
+	}
+	var applyRes *ApplyResult
+	if hasActiveCertBinding(st, opts.Tag) {
+		applyRes, err = s.Apply(ctx, st)
+		if err != nil {
+			return nil, err
+		}
+	} else if err := s.saveState(st); err != nil {
+		return nil, err
+	}
+	return &CertImportResult{Info: info, Apply: applyRes}, nil
+}
+
+// CertImportRemote 从 HTTP/WebDAV/S3 导入托管证书；若已被启用协议引用则自动原子生效。
+func (s *Service) CertImportRemote(ctx context.Context, opts cert.ImportRemoteOptions) (*CertImportResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if s.deps.Cert == nil {
+		return nil, app.SystemError("cert_manager_missing", "未配置证书管理器", nil)
+	}
+	info, err := s.deps.Cert.ImportRemote(ctx, st, opts)
+	if err != nil {
+		return nil, err
+	}
+	var applyRes *ApplyResult
+	if hasActiveCertBinding(st, opts.Tag) {
+		applyRes, err = s.Apply(ctx, st)
+		if err != nil {
+			return nil, err
+		}
+	} else if err := s.saveState(st); err != nil {
+		return nil, err
+	}
+	return &CertImportResult{Info: info, Apply: applyRes}, nil
+}
+
+// CertSync 增量同步单张或全部托管证书；更新后校验并重载受影响服务，按配置发送 Telegram 告警。
+func (s *Service) CertSync(ctx context.Context, tag string, opts cert.SyncOptions) (*CertSyncReport, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if s.deps.Cert == nil {
+		return nil, app.SystemError("cert_manager_missing", "未配置证书管理器", nil)
+	}
+
+	report := &CertSyncReport{}
+	if strings.TrimSpace(tag) != "" {
+		res, syncErr := s.deps.Cert.SyncOne(ctx, st, strings.TrimSpace(tag), opts)
+		if res != nil {
+			report.Results = append(report.Results, res)
+		} else if syncErr != nil {
+			// 目标 tag 不存在等前置错误直接返回，无需写入 state。
+			return nil, syncErr
+		}
+	} else {
+		report.Results = s.deps.Cert.SyncAll(ctx, st, opts)
+	}
+
+	// 即使部分同步失败也必须落盘 last_sync_at 与 last_error。
+	if err := s.saveState(st); err != nil {
+		return report, err
+	}
+
+	needReload := false
+	for _, r := range report.Results {
+		if r != nil && r.Changed && r.NeedsReload {
+			needReload = true
+			break
+		}
+	}
+	if needReload {
+		reloadRes, reloadErr := s.reloadServicesWithCheck(ctx, st)
+		if reloadErr != nil {
+			return report, reloadErr
+		}
+		report.Reloaded = true
+		report.ReloadTargets = reloadRes.ReloadedTargets
+	}
+
+	s.dispatchCertAlerts(ctx, st, report)
+	return report, nil
+}
+
+func (s *Service) dispatchCertAlerts(ctx context.Context, st *state.State, report *CertSyncReport) {
+	if !st.Subscription.Telegram.Enabled || s.deps.TelegramClient == nil {
+		return
+	}
+	tg, err := s.deps.TelegramClient(st.Subscription.Telegram)
+	if err != nil {
+		report.AlertErrors = append(report.AlertErrors, fmt.Sprintf("初始化 Telegram 客户端失败: %v", err))
+		return
+	}
+
+	hostTag := st.Server.HostnameTag
+	for _, r := range report.Results {
+		if r == nil {
+			continue
+		}
+		if r.Err == nil && !r.Changed {
+			continue
+		}
+		msg := notify.FormatCertSyncAlert(hostTag, r.Tag, r.Changed, r.ErrorMessage)
+		if msg == "" {
+			continue
+		}
+		if err := tg.SendMessage(ctx, msg, ""); err != nil {
+			report.AlertErrors = append(report.AlertErrors, fmt.Sprintf("发送证书 %s 同步通知失败: %v", r.Tag, err))
+		} else {
+			report.AlertsSent++
+		}
+	}
+
+	statuses := s.deps.Cert.ListStatus(st)
+	var expiring []notify.CertAlertItem
+	for _, cs := range statuses {
+		if !cs.Expired && !cs.ExpiringSoon {
+			continue
+		}
+		notAfter := ""
+		if !cs.NotAfter.IsZero() {
+			notAfter = cs.NotAfter.UTC().Format(time.RFC3339)
+		}
+		expiring = append(expiring, notify.CertAlertItem{
+			Tag:           cs.Tag,
+			Domains:       cs.DNSNames,
+			DaysRemaining: cs.DaysRemaining,
+			NotAfter:      notAfter,
+		})
+	}
+	if len(expiring) > 0 {
+		msg := notify.FormatCertExpiringAlert(hostTag, expiring)
+		if msg != "" {
+			if err := tg.SendMessage(ctx, msg, ""); err != nil {
+				report.AlertErrors = append(report.AlertErrors, fmt.Sprintf("发送证书到期预警失败: %v", err))
+			} else {
+				report.AlertsSent++
+			}
+		}
+	}
+}
+
+// CertReload 对当前状态执行渲染与 sing-box check 预检，校验通过后重载受影响服务（供外部续期钩子回调）。
+func (s *Service) CertReload(ctx context.Context) (*CertReloadResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	return s.reloadServicesWithCheck(ctx, st)
+}
+
+func (s *Service) reloadServicesWithCheck(ctx context.Context, st *state.State) (*CertReloadResult, error) {
+	res := &CertReloadResult{}
+	rendered, err := s.renderServerConfig(st)
+	if err != nil {
+		return res, err
+	}
+	configPath := configPathOf(st)
+	if err := os.MkdirAll(filepath.Dir(configPath), configDirMode); err != nil {
+		return res, app.SystemError("cert_reload_mkdir_failed", "创建配置目录失败", err)
+	}
+	tmpPath := configPath + ".cert-check.tmp"
+	if err := writeFileSync(tmpPath, rendered, configFileMode); err != nil {
+		return res, app.SystemError("cert_reload_write_tmp_failed", "写入预检临时配置失败", err)
+	}
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	if s.deps.Core != nil {
+		if err := s.deps.Core.Check(ctx, tmpPath); err != nil {
+			return res, err
+		}
+		res.ConfigChecked = true
+	}
+
+	if s.deps.ServiceManager != nil {
+		if err := s.deps.ServiceManager.Reload(ctx, sys.SingBoxServiceName); err != nil {
+			if restartErr := s.deps.ServiceManager.Restart(ctx, sys.SingBoxServiceName); restartErr != nil {
+				return res, app.SystemError("cert_reload_service_failed", fmt.Sprintf("重载 sing-box 失败: %v (restart: %v)", err, restartErr), err)
+			}
+		}
+		res.ReloadedTargets = append(res.ReloadedTargets, sys.SingBoxServiceName)
+
+		if st.Subscription.Server.Enabled && st.Subscription.Server.TLSMode == "self_signed" {
+			if err := s.deps.ServiceManager.Restart(ctx, sys.SubServerServiceName); err == nil {
+				res.ReloadedTargets = append(res.ReloadedTargets, sys.SubServerServiceName)
+			}
+		}
+	}
+	return res, nil
+}
+
+// CertScheduleSet 配置证书定时同步周期并同步到 systemd timer / cron。
+func (s *Service) CertScheduleSet(ctx context.Context, interval string, warnBeforeDays int) (*ScheduleResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	dur, err := parseScheduleInterval(interval)
+	if err != nil {
+		return nil, app.ValidationError("schedule_invalid_interval", fmt.Sprintf("无效定时周期 %q: %v", interval, err), err)
+	}
+	if warnBeforeDays > 0 {
+		st.Certificates.SyncSchedule.WarnBeforeDays = warnBeforeDays
+	} else if st.Certificates.SyncSchedule.WarnBeforeDays <= 0 {
+		st.Certificates.SyncSchedule.WarnBeforeDays = cert.DefaultWarnBeforeDays
+	}
+	st.Certificates.SyncSchedule.Enabled = true
+	st.Certificates.SyncSchedule.Interval = strings.TrimSpace(interval)
+
+	if s.deps.ScheduleManager == nil {
+		return nil, app.SystemError("schedule_manager_missing", "未配置定时任务管理器", nil)
+	}
+	statePath := ""
+	if s.deps.Store != nil {
+		statePath = s.deps.Store.Path()
+	}
+	execCmd := buildScheduleExec(s.selfBinaryPath(), statePath, "cert sync")
+	if err := s.deps.ScheduleManager.SetSchedule(ctx, sys.CertSyncScheduleName, dur, execCmd); err != nil {
+		return nil, app.SystemError("schedule_set_failed", fmt.Sprintf("写入证书同步定时任务失败: %v", err), err)
+	}
+	if err := s.saveState(st); err != nil {
+		return nil, err
+	}
+	return &ScheduleResult{
+		Name:     sys.CertSyncScheduleName,
+		Enabled:  true,
+		Interval: st.Certificates.SyncSchedule.Interval,
+		Backend:  string(s.deps.ScheduleManager.Backend()),
+	}, nil
+}
+
+// CertScheduleDisable 禁用证书定时同步任务。
+func (s *Service) CertScheduleDisable(ctx context.Context) (*ScheduleResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if s.deps.ScheduleManager == nil {
+		return nil, app.SystemError("schedule_manager_missing", "未配置定时任务管理器", nil)
+	}
+	if err := s.deps.ScheduleManager.DisableSchedule(ctx, sys.CertSyncScheduleName); err != nil {
+		return nil, app.SystemError("schedule_disable_failed", fmt.Sprintf("禁用证书同步定时任务失败: %v", err), err)
+	}
+	st.Certificates.SyncSchedule.Enabled = false
+	if err := s.saveState(st); err != nil {
+		return nil, err
+	}
+	return &ScheduleResult{
+		Name:    sys.CertSyncScheduleName,
+		Enabled: false,
+		Backend: string(s.deps.ScheduleManager.Backend()),
+	}, nil
+}
+
+// CertBind 将指定 TLS 协议或 sub-server 绑定到证书引用并原子生效（拦截 Hy2 绑定 Ed25519）。
+func (s *Service) CertBind(ctx context.Context, target, tag string) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if s.deps.Cert == nil {
+		return nil, app.SystemError("cert_manager_missing", "未配置证书管理器", nil)
+	}
+	if err := s.deps.Cert.Bind(st, target, tag); err != nil {
+		return nil, err
+	}
+	return s.Apply(ctx, st)
+}
+
+// CertRemove 安全移除托管证书或原生 provider 并原子生效。
+func (s *Service) CertRemove(ctx context.Context, tag string, force bool) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if s.deps.Cert == nil {
+		return nil, app.SystemError("cert_manager_missing", "未配置证书管理器", nil)
+	}
+	if err := s.deps.Cert.Remove(st, tag, force); err != nil {
+		return nil, err
+	}
+	return s.Apply(ctx, st)
+}
+
+// ============================================================
+// 原生 Cloudflared 隧道
+// ============================================================
+
+// CloudflaredSetOptions 描述 cloudflared 固定隧道配置项。
+type CloudflaredSetOptions struct {
+	Token       *string
+	Domain      *string
+	Protocol    *string
+	PostQuantum *bool
+	CDNAddress  *string
+	Enabled     *bool
+}
+
+// TunnelCloudflaredSet 更新 cloudflared 原生隧道配置并原子生效。
+func (s *Service) TunnelCloudflaredSet(ctx context.Context, opts CloudflaredSetOptions) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	cf := &st.Tunnel.Cloudflared
+	if opts.Token != nil {
+		cf.Token = strings.TrimSpace(*opts.Token)
+	}
+	if opts.Domain != nil {
+		cf.Domain = strings.TrimSpace(*opts.Domain)
+	}
+	if opts.Protocol != nil {
+		cf.Protocol = strings.TrimSpace(*opts.Protocol)
+	}
+	if opts.PostQuantum != nil {
+		cf.PostQuantum = *opts.PostQuantum
+	}
+	if opts.CDNAddress != nil {
+		cf.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
+	}
+	if opts.Enabled != nil {
+		cf.Enabled = *opts.Enabled
+	}
+	return s.Apply(ctx, st)
+}
+
+// TunnelCloudflaredEnable 启用原生 cloudflared 隧道并原子生效。
+func (s *Service) TunnelCloudflaredEnable(ctx context.Context) (*ApplyResult, error) {
+	on := true
+	return s.TunnelCloudflaredSet(ctx, CloudflaredSetOptions{Enabled: &on})
+}
+
+// TunnelCloudflaredDisable 禁用原生 cloudflared 隧道并原子生效。
+func (s *Service) TunnelCloudflaredDisable(ctx context.Context) (*ApplyResult, error) {
+	off := false
+	return s.TunnelCloudflaredSet(ctx, CloudflaredSetOptions{Enabled: &off})
+}
+
+// ============================================================
+// 双端分流、规则集、WARP 与外部出口
+// ============================================================
+
+// RoutePresetInfo 描述客户端内置分流预设信息。
+type RoutePresetInfo struct {
+	Name        string                `json:"name"`
+	Description string                `json:"description"`
+	Groups      []routing.PresetGroup `json:"groups"`
+}
+
+// RoutePresetSetOptions 控制客户端分流预设更新。
+type RoutePresetSetOptions struct {
+	Preset      string
+	BlockAds    *bool
+	FinalPolicy *string
+}
+
+// RouteClientOptOptions 控制客户端分流独立开关。
+type RouteClientOptOptions struct {
+	BlockAds    *bool
+	FinalPolicy *string
+}
+
+// RouteProfileResult 返回更新后的客户端分流档案。
+type RouteProfileResult struct {
+	Profile      state.ClientProfile `json:"profile"`
+	SubRefreshed bool                `json:"sub_refreshed"`
+	Warnings     []string            `json:"warnings,omitempty"`
+}
+
+// RulesetProviderOptions 描述规则集源与镜像切换参数。
+type RulesetProviderOptions struct {
+	Provider           *string
+	Mirror             *string
+	CustomMirrorPrefix *string
+	SRSTemplate        *string
+	MRSTemplate        *string
+	CacheDir           *string
+}
+
+// RulesetStatusItem 描述单条规则集的解析地址与本地缓存状态。
+type RulesetStatusItem struct {
+	Name             string `json:"name"`
+	Kind             string `json:"kind"`
+	Provider         string `json:"provider"`
+	Mirror           string `json:"mirror"`
+	FallbackProvider string `json:"fallback_provider,omitempty"`
+	SRSURL           string `json:"srs_url"`
+	MRSURL           string `json:"mrs_url"`
+	SRSCached        bool   `json:"srs_cached"`
+	MRSCached        bool   `json:"mrs_cached"`
+}
+
+// RulesetListResult 汇总规则集配置与每项缓存状态。
+type RulesetListResult struct {
+	Config state.RulesetConfig `json:"config"`
+	Items  []RulesetStatusItem `json:"items"`
+}
+
+// RouteRulesetSyncResult 汇总规则集缓存同步结果及是否触发服务端 Apply。
+type RouteRulesetSyncResult struct {
+	Report  *routing.SyncReport `json:"report"`
+	Applied bool                `json:"applied"`
+	Apply   *ApplyResult        `json:"apply,omitempty"`
+}
+
+// WARPImportOptions 描述手动导入 WARP/WireGuard 凭据参数。
+type WARPImportOptions struct {
+	PrivateKey string
+	LocalV4    string
+	LocalV6    string
+	Endpoint   string
+	Reserved   [3]int
+}
+
+// WARPResult 描述 WARP 注册或导入后的结果（不包含私钥明文）。
+type WARPResult struct {
+	Enabled  bool         `json:"enabled"`
+	LocalV4  string       `json:"local_v4"`
+	LocalV6  string       `json:"local_v6"`
+	Endpoint string       `json:"endpoint"`
+	Reserved [3]int       `json:"reserved"`
+	Apply    *ApplyResult `json:"apply"`
+}
+
+// RoutePresetList 列出全部客户端内置分流预设。
+func (s *Service) RoutePresetList() []RoutePresetInfo {
+	return []RoutePresetInfo{
+		{
+			Name:        routing.PresetMinimal,
+			Description: "极简分组：基础保护、国内直连与默认代理",
+			Groups:      routing.PresetRules(routing.PresetMinimal, false),
+		},
+		{
+			Name:        routing.PresetBalanced,
+			Description: "标准默认：包含独立 AI、流媒体与 Telegram 分组",
+			Groups:      routing.PresetRules(routing.PresetBalanced, false),
+		},
+		{
+			Name:        routing.PresetFull,
+			Description: "精细全分组：拆分 Netflix、Disney+、YouTube、游戏等单服务组",
+			Groups:      routing.PresetRules(routing.PresetFull, false),
+		},
+	}
+}
+
+// RoutePresetSet 切换客户端分流预设并刷新订阅缓存。
+func (s *Service) RoutePresetSet(ctx context.Context, opts RoutePresetSetOptions) (*RouteProfileResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if p := strings.ToLower(strings.TrimSpace(opts.Preset)); p != "" {
+		if routing.PresetRules(p, false) == nil {
+			return nil, app.ValidationError("route_invalid_preset", fmt.Sprintf("无效分流预设 %q（可选: minimal / balanced / full）", opts.Preset), nil)
+		}
+		st.Routing.ClientProfile.Preset = p
+	}
+	if opts.BlockAds != nil {
+		st.Routing.ClientProfile.BlockAds = *opts.BlockAds
+	}
+	if opts.FinalPolicy != nil {
+		fp := strings.ToLower(strings.TrimSpace(*opts.FinalPolicy))
+		if fp != "proxy" && fp != "direct" {
+			return nil, app.ValidationError("route_invalid_final", fmt.Sprintf("无效兜底策略 %q（可选: proxy / direct）", *opts.FinalPolicy), nil)
+		}
+		st.Routing.ClientProfile.FinalPolicy = fp
+	}
+	return s.saveClientProfileAndRefresh(ctx, st)
+}
+
+// RouteClientOptSet 设置客户端分流独立开关（去广告 / 兜底策略）并刷新订阅缓存。
+func (s *Service) RouteClientOptSet(ctx context.Context, opts RouteClientOptOptions) (*RouteProfileResult, error) {
+	return s.RoutePresetSet(ctx, RoutePresetSetOptions{
+		BlockAds:    opts.BlockAds,
+		FinalPolicy: opts.FinalPolicy,
+	})
+}
+
+func (s *Service) saveClientProfileAndRefresh(ctx context.Context, st *state.State) (*RouteProfileResult, error) {
+	if err := s.saveState(st); err != nil {
+		return nil, err
+	}
+	res := &RouteProfileResult{Profile: st.Routing.ClientProfile}
+	if s.deps.SubRefresher != nil {
+		if err := s.deps.SubRefresher.Refresh(ctx, st); err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("订阅缓存刷新失败: %v", err))
+		} else {
+			res.SubRefreshed = true
+		}
+	}
+	return res, nil
+}
+
+// RouteRulesetSetProvider 更新规则集源/镜像/自定义模板并原子生效。
+func (s *Service) RouteRulesetSetProvider(ctx context.Context, opts RulesetProviderOptions) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	rs := &st.Routing.Ruleset
+	if opts.Provider != nil {
+		rs.Provider = strings.ToLower(strings.TrimSpace(*opts.Provider))
+	}
+	if opts.Mirror != nil {
+		rs.Mirror = strings.ToLower(strings.TrimSpace(*opts.Mirror))
+	}
+	if opts.CustomMirrorPrefix != nil {
+		rs.CustomMirrorPrefix = strings.TrimSpace(*opts.CustomMirrorPrefix)
+	}
+	if opts.SRSTemplate != nil {
+		rs.CustomTemplates.SRS = strings.TrimSpace(*opts.SRSTemplate)
+	}
+	if opts.MRSTemplate != nil {
+		rs.CustomTemplates.MRS = strings.TrimSpace(*opts.MRSTemplate)
+	}
+	if opts.CacheDir != nil {
+		rs.CacheDir = strings.TrimSpace(*opts.CacheDir)
+	}
+	return s.Apply(ctx, st)
+}
+
+// RouteRulesetList 返回当前规则集配置及每项规则集的解析地址与本地缓存状态。
+func (s *Service) RouteRulesetList(_ context.Context) (*RulesetListResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	cfg := st.Routing.Ruleset
+	cacheDir := strings.TrimSpace(cfg.CacheDir)
+	if cacheDir == "" {
+		cacheDir = routing.DefaultCacheDir
+	}
+	baseURL := strings.TrimSpace(st.Subscription.Server.PublicURL)
+	if baseURL == "" && strings.TrimSpace(st.Subscription.Server.Listen) != "" {
+		baseURL = "http://" + st.Subscription.Server.Listen
+	}
+	token := st.Subscription.Server.Token
+
+	tags := routing.RequiredLogicalSets(st)
+	items := make([]RulesetStatusItem, 0, len(tags))
+	for _, tag := range tags {
+		resolved, rErr := routing.ResolveRuleset(tag, cfg, baseURL, token)
+		item := RulesetStatusItem{
+			Name:      tag,
+			Provider:  cfg.Provider,
+			Mirror:    cfg.Mirror,
+			SRSCached: routing.HasLocalCache(cacheDir, tag, routing.FormatSRS),
+			MRSCached: routing.HasLocalCache(cacheDir, tag, routing.FormatMRS),
+		}
+		if rErr == nil {
+			item.Kind = resolved.Kind
+			item.Provider = resolved.Provider
+			item.Mirror = resolved.Mirror
+			item.FallbackProvider = resolved.FallbackProvider
+			item.SRSURL = resolved.SRSURL
+			item.MRSURL = resolved.MRSURL
+		}
+		items = append(items, item)
+	}
+	return &RulesetListResult{Config: cfg, Items: items}, nil
+}
+
+// RouteRulesetSync 同步本地规则集缓存；当服务端规则引用了规则集且有文件更新时自动触发 Apply。
+func (s *Service) RouteRulesetSync(ctx context.Context, opts routing.SyncOptions) (*RouteRulesetSyncResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	report, syncErr := s.deps.SyncRulesets(ctx, st, opts)
+	res := &RouteRulesetSyncResult{Report: report}
+	if syncErr != nil {
+		return res, app.SystemError("ruleset_sync_failed", fmt.Sprintf("同步规则集失败: %v", syncErr), syncErr)
+	}
+	if report != nil && report.Updated > 0 && serverUsesRuleSets(st) {
+		applyRes, err := s.Apply(ctx, st)
+		if err != nil {
+			return res, err
+		}
+		res.Applied = true
+		res.Apply = applyRes
+	}
+	return res, nil
+}
+
+// RouteRulesetScheduleSet 配置规则集定时自动刷新任务。
+func (s *Service) RouteRulesetScheduleSet(ctx context.Context, interval string) (*ScheduleResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	dur, err := parseScheduleInterval(interval)
+	if err != nil {
+		return nil, app.ValidationError("schedule_invalid_interval", fmt.Sprintf("无效定时周期 %q: %v", interval, err), err)
+	}
+	if s.deps.ScheduleManager == nil {
+		return nil, app.SystemError("schedule_manager_missing", "未配置定时任务管理器", nil)
+	}
+	statePath := ""
+	if s.deps.Store != nil {
+		statePath = s.deps.Store.Path()
+	}
+	execCmd := buildScheduleExec(s.selfBinaryPath(), statePath, "route ruleset sync")
+	if err := s.deps.ScheduleManager.SetSchedule(ctx, sys.RulesetSyncScheduleName, dur, execCmd); err != nil {
+		return nil, app.SystemError("schedule_set_failed", fmt.Sprintf("写入规则集同步定时任务失败: %v", err), err)
+	}
+	st.Routing.Ruleset.Schedule.Enabled = true
+	st.Routing.Ruleset.Schedule.Interval = strings.TrimSpace(interval)
+	if err := s.saveState(st); err != nil {
+		return nil, err
+	}
+	return &ScheduleResult{
+		Name:     sys.RulesetSyncScheduleName,
+		Enabled:  true,
+		Interval: st.Routing.Ruleset.Schedule.Interval,
+		Backend:  string(s.deps.ScheduleManager.Backend()),
+	}, nil
+}
+
+// RouteRulesetScheduleDisable 禁用规则集定时刷新任务。
+func (s *Service) RouteRulesetScheduleDisable(ctx context.Context) (*ScheduleResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if s.deps.ScheduleManager == nil {
+		return nil, app.SystemError("schedule_manager_missing", "未配置定时任务管理器", nil)
+	}
+	if err := s.deps.ScheduleManager.DisableSchedule(ctx, sys.RulesetSyncScheduleName); err != nil {
+		return nil, app.SystemError("schedule_disable_failed", fmt.Sprintf("禁用规则集同步定时任务失败: %v", err), err)
+	}
+	st.Routing.Ruleset.Schedule.Enabled = false
+	if err := s.saveState(st); err != nil {
+		return nil, err
+	}
+	return &ScheduleResult{
+		Name:    sys.RulesetSyncScheduleName,
+		Enabled: false,
+		Backend: string(s.deps.ScheduleManager.Backend()),
+	}, nil
+}
+
+// RouteServerRuleAdd 添加或更新服务端出站分流规则并原子生效。
+func (s *Service) RouteServerRuleAdd(ctx context.Context, rule state.ServerRule) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if err := routing.AddServerRule(st, rule); err != nil {
+		return nil, mapRoutingError(err)
+	}
+	return s.Apply(ctx, st)
+}
+
+// RouteServerRuleDel 删除服务端出站分流规则并原子生效。
+func (s *Service) RouteServerRuleDel(ctx context.Context, id string) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if err := routing.DeleteServerRule(st, id); err != nil {
+		return nil, mapRoutingError(err)
+	}
+	return s.Apply(ctx, st)
+}
+
+// RouteServerRuleList 列出服务端出站分流规则。
+func (s *Service) RouteServerRuleList(_ context.Context) ([]state.ServerRule, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	return routing.ListServerRules(st), nil
+}
+
+// RouteServerRuleMove 调整服务端分流规则优先级并原子生效。
+func (s *Service) RouteServerRuleMove(ctx context.Context, id string, index int) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if err := routing.MoveServerRule(st, id, index); err != nil {
+		return nil, mapRoutingError(err)
+	}
+	return s.Apply(ctx, st)
+}
+
+// RouteCustomRuleAdd 添加或更新用户高优先级自定义规则并原子生效。
+func (s *Service) RouteCustomRuleAdd(ctx context.Context, rule state.CustomRule) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if err := routing.AddCustomRule(st, rule); err != nil {
+		return nil, mapRoutingError(err)
+	}
+	return s.Apply(ctx, st)
+}
+
+// RouteCustomRuleDel 删除用户自定义规则并原子生效。
+func (s *Service) RouteCustomRuleDel(ctx context.Context, id string) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if err := routing.DeleteCustomRule(st, id); err != nil {
+		return nil, mapRoutingError(err)
+	}
+	return s.Apply(ctx, st)
+}
+
+// RouteCustomRuleList 列出用户自定义规则。
+func (s *Service) RouteCustomRuleList(_ context.Context) ([]state.CustomRule, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	return routing.ListCustomRules(st), nil
+}
+
+// RouteCustomRuleMove 调整用户自定义规则优先级并原子生效。
+func (s *Service) RouteCustomRuleMove(ctx context.Context, id string, index int) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if err := routing.MoveCustomRule(st, id, index); err != nil {
+		return nil, mapRoutingError(err)
+	}
+	return s.Apply(ctx, st)
+}
+
+// RouteWARPRegister 向 Cloudflare WARP 注册新设备凭据并原子生效（失败不回退硬编码账户）。
+func (s *Service) RouteWARPRegister(ctx context.Context, opts routing.WARPRegisterOptions) (*WARPResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	warpCfg, err := s.deps.RegisterWARP(ctx, opts)
+	if err != nil {
+		return nil, app.SystemError("warp_register_failed", fmt.Sprintf("WARP 注册失败: %v", err), err)
+	}
+	st.Routing.WARP = warpCfg
+	applyRes, err := s.Apply(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	return &WARPResult{
+		Enabled:  warpCfg.Enabled,
+		LocalV4:  warpCfg.LocalV4,
+		LocalV6:  warpCfg.LocalV6,
+		Endpoint: warpCfg.Endpoint,
+		Reserved: warpCfg.Reserved,
+		Apply:    applyRes,
+	}, nil
+}
+
+// RouteWARPImport 校验并导入自有/WARP+ WireGuard 凭据并原子生效。
+func (s *Service) RouteWARPImport(ctx context.Context, opts WARPImportOptions) (*WARPResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	warpCfg, err := routing.ImportWARP(opts.PrivateKey, opts.LocalV4, opts.LocalV6, opts.Endpoint, opts.Reserved)
+	if err != nil {
+		return nil, app.ValidationError("warp_import_invalid", fmt.Sprintf("WARP 凭据校验失败: %v", err), err)
+	}
+	st.Routing.WARP = warpCfg
+	applyRes, err := s.Apply(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	return &WARPResult{
+		Enabled:  warpCfg.Enabled,
+		LocalV4:  warpCfg.LocalV4,
+		LocalV6:  warpCfg.LocalV6,
+		Endpoint: warpCfg.Endpoint,
+		Reserved: warpCfg.Reserved,
+		Apply:    applyRes,
+	}, nil
+}
+
+// RouteWARPEnable 启用已配置的 WARP 出口并原子生效。
+func (s *Service) RouteWARPEnable(ctx context.Context) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	st.Routing.WARP.Enabled = true
+	return s.Apply(ctx, st)
+}
+
+// RouteWARPDisable 禁用 WARP 出口并原子生效。
+func (s *Service) RouteWARPDisable(ctx context.Context) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	st.Routing.WARP.Enabled = false
+	return s.Apply(ctx, st)
+}
+
+// RouteOutboundAdd 添加或更新自定义外部出口并原子生效。
+func (s *Service) RouteOutboundAdd(ctx context.Context, ob state.ExternalOutbound) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if err := routing.AddExternalOutbound(st, ob); err != nil {
+		return nil, mapRoutingError(err)
+	}
+	return s.Apply(ctx, st)
+}
+
+// RouteOutboundDel 删除自定义外部出口（若被规则引用则拒绝）并原子生效。
+func (s *Service) RouteOutboundDel(ctx context.Context, tag string) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if err := routing.DeleteExternalOutbound(st, tag); err != nil {
+		return nil, mapRoutingError(err)
+	}
+	return s.Apply(ctx, st)
+}
+
+// RouteOutboundList 列出自定义外部出口。
+func (s *Service) RouteOutboundList(_ context.Context) ([]state.ExternalOutbound, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	return routing.ListExternalOutbounds(st), nil
+}
+
+// RouteIPStrategySet 更新服务端出站 IP 策略（prefer_ipv4 / prefer_ipv6 / ipv4_only / ipv6_only）并原子生效。
+func (s *Service) RouteIPStrategySet(ctx context.Context, strategy string) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	st.Routing.IPStrategy = strings.ToLower(strings.TrimSpace(strategy))
+	return s.Apply(ctx, st)
+}
+
+// ============================================================
+// 内核与控制 API
+// ============================================================
+
+// CoreInstallResult 汇总内核安装或升级结果。
+type CoreInstallResult struct {
+	Install   *core.InstallResult `json:"install"`
+	Restarted bool                `json:"restarted"`
+}
+
+// CoreReloadResult 描述内核重载动作。
+type CoreReloadResult struct {
+	Action string `json:"action"`
+}
+
+// CoreAPIEnableOptions 描述 Control API 与 Dashboard 配置项。
+type CoreAPIEnableOptions struct {
+	Listen           string
+	Secret           string
+	DashboardEnabled *bool
+}
+
+// DashboardInfo 返回 Control API 与 Web Dashboard 接入信息（不泄露 secret 可选脱敏）。
+type DashboardInfo struct {
+	Enabled          bool   `json:"enabled"`
+	Listen           string `json:"listen"`
+	Secret           string `json:"secret,omitempty"`
+	DashboardEnabled bool   `json:"dashboard_enabled"`
+	BaseURL          string `json:"base_url,omitempty"`
+	UIURL            string `json:"ui_url,omitempty"`
+}
+
+// CoreInstall 安装或切换指定版本 sing-box 内核并更新 state.json。
+func (s *Service) CoreInstall(ctx context.Context, opts core.InstallOptions) (*CoreInstallResult, error) {
+	return s.installCore(ctx, opts, false)
+}
+
+// CoreUpgrade 升级 sing-box 内核并在服务运行中自动重启探活。
+func (s *Service) CoreUpgrade(ctx context.Context, opts core.InstallOptions) (*CoreInstallResult, error) {
+	return s.installCore(ctx, opts, true)
+}
+
+func (s *Service) installCore(ctx context.Context, opts core.InstallOptions, restartIfActive bool) (*CoreInstallResult, error) {
+	if s.deps.Core == nil {
+		return nil, app.SystemError("core_manager_missing", "未配置内核管理器", nil)
+	}
+	st, err := s.loadState()
+	if err == nil {
+		s.syncCoreBinaryPath(st)
+	}
+	res, err := s.deps.Core.Install(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	out := &CoreInstallResult{Install: res}
+	if st != nil {
+		st.Core.Version = res.Version
+		if res.BinaryPath != "" {
+			st.Core.BinaryPath = res.BinaryPath
+		}
+		if err := s.saveState(st); err != nil {
+			return out, err
+		}
+	}
+	if restartIfActive && s.deps.ServiceManager != nil {
+		if status, sErr := s.deps.ServiceManager.Status(ctx, sys.SingBoxServiceName); sErr == nil && status.Active {
+			if err := s.deps.ServiceManager.Restart(ctx, sys.SingBoxServiceName); err != nil {
+				return out, app.SystemError("core_restart_after_upgrade_failed", fmt.Sprintf("内核升级后重启服务失败: %v", err), err)
+			}
+			if st != nil {
+				if err := s.probeServiceHealth(ctx, st); err != nil {
+					return out, app.SystemError("core_probe_after_upgrade_failed", fmt.Sprintf("内核升级后探活失败: %v", err), err)
+				}
+			}
+			out.Restarted = true
+		}
+	}
+	return out, nil
+}
+
+// CoreStart 启动 sing-box 服务并返回最新状态。
+func (s *Service) CoreStart(ctx context.Context) (*sys.ServiceStatus, error) {
+	return s.controlCoreService(ctx, "start")
+}
+
+// CoreStop 停止 sing-box 服务并返回最新状态。
+func (s *Service) CoreStop(ctx context.Context) (*sys.ServiceStatus, error) {
+	return s.controlCoreService(ctx, "stop")
+}
+
+// CoreRestart 重启 sing-box 服务并返回最新状态。
+func (s *Service) CoreRestart(ctx context.Context) (*sys.ServiceStatus, error) {
+	return s.controlCoreService(ctx, "restart")
+}
+
+func (s *Service) controlCoreService(ctx context.Context, action string) (*sys.ServiceStatus, error) {
+	if s.deps.ServiceManager == nil {
+		return nil, app.SystemError("service_manager_missing", "未配置服务管理器", nil)
+	}
+	var err error
+	switch action {
+	case "start":
+		err = s.deps.ServiceManager.Start(ctx, sys.SingBoxServiceName)
+	case "stop":
+		err = s.deps.ServiceManager.Stop(ctx, sys.SingBoxServiceName)
+	case "restart":
+		err = s.deps.ServiceManager.Restart(ctx, sys.SingBoxServiceName)
+	default:
+		return nil, app.UsageError("invalid_service_action", fmt.Sprintf("不支持的服务动作 %q", action), nil)
+	}
+	if err != nil {
+		return nil, app.SystemError("core_service_"+action+"_failed", fmt.Sprintf("sing-box %s 失败: %v", action, err), err)
+	}
+	st, sErr := s.deps.ServiceManager.Status(ctx, sys.SingBoxServiceName)
+	if sErr != nil {
+		return nil, app.SystemError("core_service_status_failed", fmt.Sprintf("查询 sing-box 状态失败: %v", sErr), sErr)
+	}
+	return &st, nil
+}
+
+// CoreReload 先尝试 Control API 热重载，不可用时回退至服务 reload。
+func (s *Service) CoreReload(ctx context.Context) (*CoreReloadResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if st.Core.API.Enabled && s.deps.APIClient != nil {
+		if api := s.deps.APIClient(st); api != nil {
+			if apiErr := api.ReloadConfigs(ctx, configPathOf(st)); apiErr == nil {
+				return &CoreReloadResult{Action: "api_reload"}, nil
+			}
+		}
+	}
+	if s.deps.ServiceManager == nil {
+		return nil, app.SystemError("service_manager_missing", "未配置服务管理器且 Control API 不可用", nil)
+	}
+	if err := s.deps.ServiceManager.Reload(ctx, sys.SingBoxServiceName); err != nil {
+		return nil, app.SystemError("core_reload_failed", fmt.Sprintf("重载 sing-box 服务失败: %v", err), err)
+	}
+	return &CoreReloadResult{Action: "service_reload"}, nil
+}
+
+// CoreCheck 执行 sing-box 零弃用静态配置校验。
+func (s *Service) CoreCheck(ctx context.Context, configPath string) error {
+	if s.deps.Core == nil {
+		return app.SystemError("core_manager_missing", "未配置内核管理器", nil)
+	}
+	target := strings.TrimSpace(configPath)
+	if target == "" {
+		if st, err := s.loadState(); err == nil {
+			target = configPathOf(st)
+		} else {
+			target = DefaultConfigPath
+		}
+	}
+	return s.deps.Core.Check(ctx, target)
+}
+
+// CoreLogs 查询 sing-box 服务运行日志。
+func (s *Service) CoreLogs(ctx context.Context, lines int, follow bool) (string, error) {
+	if s.deps.ServiceManager == nil {
+		return "", app.SystemError("service_manager_missing", "未配置服务管理器", nil)
+	}
+	out, err := s.deps.ServiceManager.Logs(ctx, sys.SingBoxServiceName, lines, follow)
+	if err != nil {
+		return out, app.SystemError("core_logs_failed", fmt.Sprintf("读取 sing-box 日志失败: %v", err), err)
+	}
+	return out, nil
+}
+
+// CoreAPIEnable 开启原生 Control API（可选 Dashboard）并原子生效。
+func (s *Service) CoreAPIEnable(ctx context.Context, opts CoreAPIEnableOptions) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	st.Core.API.Enabled = true
+	if listen := strings.TrimSpace(opts.Listen); listen != "" {
+		st.Core.API.Listen = listen
+	} else if strings.TrimSpace(st.Core.API.Listen) == "" {
+		st.Core.API.Listen = defaultAPILocalListen
+	}
+	if secret := strings.TrimSpace(opts.Secret); secret != "" {
+		st.Core.API.Secret = secret
+	} else if strings.TrimSpace(st.Core.API.Secret) == "" {
+		generated, genErr := state.RandomHex(16)
+		if genErr != nil {
+			return nil, app.SystemError("api_secret_gen_failed", "生成 Control API 密钥失败", genErr)
+		}
+		st.Core.API.Secret = generated
+	}
+	if opts.DashboardEnabled != nil {
+		st.Core.API.DashboardEnabled = *opts.DashboardEnabled
+	}
+	return s.Apply(ctx, st)
+}
+
+// CoreAPIDisable 关闭原生 Control API 并原子生效。
+func (s *Service) CoreAPIDisable(ctx context.Context) (*ApplyResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	st.Core.API.Enabled = false
+	return s.Apply(ctx, st)
+}
+
+// CoreDashboardInfo 返回 Control API 与 Dashboard 访问信息。
+func (s *Service) CoreDashboardInfo(_ context.Context) (*DashboardInfo, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	api := st.Core.API
+	info := &DashboardInfo{
+		Enabled:          api.Enabled,
+		Listen:           api.Listen,
+		Secret:           api.Secret,
+		DashboardEnabled: api.DashboardEnabled,
+	}
+	if api.Enabled && strings.TrimSpace(api.Listen) != "" {
+		info.BaseURL = "http://" + strings.TrimSpace(api.Listen)
+		if api.DashboardEnabled {
+			info.UIURL = info.BaseURL + "/ui/"
+		}
+	}
+	return info, nil
+}
+
+// ============================================================
+// 订阅管理与外部推送
+// ============================================================
+
+// SubServerActionResult 描述订阅服务配置变更与运行态动作结果。
+type SubServerActionResult struct {
+	Config         state.SubServerConfig `json:"config"`
+	FirewallSynced bool                  `json:"firewall_synced"`
+	ServiceAction  string                `json:"service_action"`
+	SubRefreshed   bool                  `json:"sub_refreshed"`
+	Warnings       []string              `json:"warnings,omitempty"`
+}
+
+// TelegramPushResult 描述 Telegram 订阅推送结果。
+type TelegramPushResult struct {
+	SentMessage   bool `json:"sent_message"`
+	DocumentsSent int  `json:"documents_sent"`
+}
+
+// SubServerEnable 启用独立订阅服务，同步防火墙并启动守护进程。
+func (s *Service) SubServerEnable(ctx context.Context) (*SubServerActionResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	st.Subscription.Server.Enabled = true
+	if strings.TrimSpace(st.Subscription.Server.Token) == "" {
+		tok, genErr := state.RandomHex(32)
+		if genErr != nil {
+			return nil, app.SystemError("sub_token_gen_failed", "生成订阅令牌失败", genErr)
+		}
+		st.Subscription.Server.Token = tok
+	}
+	return s.applySubServerChange(ctx, st, "start")
+}
+
+// SubServerDisable 禁用独立订阅服务，同步防火墙并停止守护进程。
+func (s *Service) SubServerDisable(ctx context.Context) (*SubServerActionResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	st.Subscription.Server.Enabled = false
+	return s.applySubServerChange(ctx, st, "stop")
+}
+
+// SubServerRotateToken 轮换 32 字节随机订阅令牌并刷新订阅服务缓存。
+func (s *Service) SubServerRotateToken(ctx context.Context) (*SubServerActionResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	tok, err := state.RandomHex(32)
+	if err != nil {
+		return nil, app.SystemError("sub_token_gen_failed", "生成新订阅令牌失败", err)
+	}
+	st.Subscription.Server.Token = tok
+	action := ""
+	if st.Subscription.Server.Enabled {
+		action = "restart_if_active"
+	}
+	return s.applySubServerChange(ctx, st, action)
+}
+
+// SubServerSetPort 修改订阅服务监听端口，联动防火墙与服务重启。
+func (s *Service) SubServerSetPort(ctx context.Context, port int) (*SubServerActionResult, error) {
+	if err := validateTCPUDPPort(port); err != nil {
+		return nil, err
+	}
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	host := "0.0.0.0"
+	if h, _, splitErr := net.SplitHostPort(strings.TrimSpace(st.Subscription.Server.Listen)); splitErr == nil && h != "" {
+		host = h
+	}
+	st.Subscription.Server.Listen = net.JoinHostPort(host, strconv.Itoa(port))
+	action := ""
+	if st.Subscription.Server.Enabled {
+		action = "restart_if_active"
+	}
+	return s.applySubServerChange(ctx, st, action)
+}
+
+// SubServerSetTLS 设置订阅服务 TLS 模式与可选对外公网 URL。
+func (s *Service) SubServerSetTLS(ctx context.Context, mode, publicURL string) (*SubServerActionResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	st.Subscription.Server.TLSMode = strings.ToLower(strings.TrimSpace(mode))
+	if strings.TrimSpace(publicURL) != "" {
+		st.Subscription.Server.PublicURL = strings.TrimSpace(publicURL)
+	}
+	action := ""
+	if st.Subscription.Server.Enabled {
+		action = "restart_if_active"
+	}
+	return s.applySubServerChange(ctx, st, action)
+}
+
+func (s *Service) applySubServerChange(ctx context.Context, st *state.State, svcAction string) (*SubServerActionResult, error) {
+	if err := s.saveState(st); err != nil {
+		return nil, err
+	}
+	res := &SubServerActionResult{
+		Config:        st.Subscription.Server,
+		ServiceAction: "skipped",
+	}
+
+	if s.deps.Firewall != nil {
+		if err := s.deps.Firewall.Apply(ctx, sys.BuildFirewallPlan(st)); err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("同步订阅端口防火墙失败: %v", err))
+		} else {
+			res.FirewallSynced = true
+		}
+	}
+
+	if s.deps.ServiceManager != nil && svcAction != "" {
+		switch svcAction {
+		case "start":
+			statePath := ""
+			if s.deps.Store != nil {
+				statePath = s.deps.Store.Path()
+			}
+			spec := sys.DefaultSubServerServiceSpec(s.selfBinaryPath(), statePath)
+			if err := s.deps.ServiceManager.Install(ctx, spec); err != nil {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("安装订阅服务单元失败: %v", err))
+			}
+			if err := s.deps.ServiceManager.Start(ctx, sys.SubServerServiceName); err != nil {
+				return res, app.SystemError("sub_server_start_failed", fmt.Sprintf("启动订阅服务失败: %v", err), err)
+			}
+			res.ServiceAction = "started"
+		case "stop":
+			if err := s.deps.ServiceManager.Stop(ctx, sys.SubServerServiceName); err != nil {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("停止订阅服务失败: %v", err))
+			} else {
+				res.ServiceAction = "stopped"
+			}
+		case "restart_if_active":
+			if status, sErr := s.deps.ServiceManager.Status(ctx, sys.SubServerServiceName); sErr == nil && status.Active {
+				if err := s.deps.ServiceManager.Restart(ctx, sys.SubServerServiceName); err != nil {
+					return res, app.SystemError("sub_server_restart_failed", fmt.Sprintf("重启订阅服务失败: %v", err), err)
+				}
+				res.ServiceAction = "restarted"
+			}
+		}
+	}
+
+	if s.deps.SubRefresher != nil {
+		if err := s.deps.SubRefresher.Refresh(ctx, st); err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("订阅缓存刷新失败: %v", err))
+		} else {
+			res.SubRefreshed = true
+		}
+	}
+	return res, nil
+}
+
+// SubGitLabSet 保存并启用 GitLab 订阅推送配置，返回脱敏后的配置副本。
+func (s *Service) SubGitLabSet(_ context.Context, cfg state.GitLabConfig) (*state.GitLabConfig, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = notify.DefaultGitLabBaseURL
+	}
+	cfg.ProjectID = strings.TrimSpace(cfg.ProjectID)
+	cfg.Branch = strings.TrimSpace(cfg.Branch)
+	if cfg.Branch == "" {
+		cfg.Branch = "main"
+	}
+	cfg.Token = strings.TrimSpace(cfg.Token)
+	cfg.Enabled = true
+
+	// 提前校验配置合法性，避免落盘无效 token 或非法 URL。
+	if _, err := s.deps.GitLabClient(cfg); err != nil {
+		return nil, err
+	}
+
+	st.Subscription.GitLab = cfg
+	if err := s.saveState(st); err != nil {
+		return nil, err
+	}
+	redacted := cfg
+	redacted.Token = state.RedactedValue
+	return &redacted, nil
+}
+
+// SubGitLabDisable 禁用 GitLab 订阅推送。
+func (s *Service) SubGitLabDisable(_ context.Context) error {
+	st, err := s.loadState()
+	if err != nil {
+		return err
+	}
+	st.Subscription.GitLab.Enabled = false
+	return s.saveState(st)
+}
+
+// SubGitLabPush 通过注入的 SubRenderer 渲染订阅产物并推送至 GitLab 仓库。
+func (s *Service) SubGitLabPush(ctx context.Context, commitMessage string) (*notify.GitLabPushResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Subscription.GitLab.Enabled {
+		return nil, app.ValidationError("gitlab_disabled", "GitLab 推送尚未启用", nil)
+	}
+	if s.deps.SubRenderer == nil {
+		return nil, app.SystemError("sub_renderer_missing", "未配置订阅渲染器钩子 (SubRenderer)", nil)
+	}
+	bundle, err := s.deps.SubRenderer.RenderBundle(ctx, st)
+	if err != nil {
+		return nil, fmt.Errorf("渲染订阅产物失败: %w", err)
+	}
+	files := bundle.Files
+	if len(files) == 0 {
+		if len(bundle.SingBoxJSON) > 0 {
+			files = append(files, notify.GitLabFile{Path: "sing-box.json", Content: string(bundle.SingBoxJSON)})
+		}
+		if len(bundle.MihomoYAML) > 0 {
+			files = append(files, notify.GitLabFile{Path: "mihomo.yaml", Content: string(bundle.MihomoYAML)})
+		}
+		if bundle.URIsBase64 != "" {
+			files = append(files, notify.GitLabFile{Path: "sub.txt", Content: bundle.URIsBase64})
+		} else if bundle.URIsText != "" {
+			files = append(files, notify.GitLabFile{Path: "uris.txt", Content: bundle.URIsText})
+		}
+	}
+	client, err := s.deps.GitLabClient(st.Subscription.GitLab)
+	if err != nil {
+		return nil, err
+	}
+	return client.PushFiles(ctx, files, commitMessage)
+}
+
+// SubTelegramSet 保存并启用 Telegram 推送配置，返回脱敏后的配置副本。
+func (s *Service) SubTelegramSet(_ context.Context, cfg state.TelegramConfig) (*state.TelegramConfig, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	cfg.BotToken = strings.TrimSpace(cfg.BotToken)
+	cfg.ChatID = strings.TrimSpace(cfg.ChatID)
+	cfg.Enabled = true
+
+	if _, err := s.deps.TelegramClient(cfg); err != nil {
+		return nil, err
+	}
+
+	st.Subscription.Telegram = cfg
+	if err := s.saveState(st); err != nil {
+		return nil, err
+	}
+	redacted := cfg
+	redacted.BotToken = state.RedactedValue
+	return &redacted, nil
+}
+
+// SubTelegramDisable 禁用 Telegram 推送。
+func (s *Service) SubTelegramDisable(_ context.Context) error {
+	st, err := s.loadState()
+	if err != nil {
+		return err
+	}
+	st.Subscription.Telegram.Enabled = false
+	return s.saveState(st)
+}
+
+// SubTelegramPush 通过注入的 SubRenderer 渲染订阅产物并推送至 Telegram。
+func (s *Service) SubTelegramPush(ctx context.Context, message string) (*TelegramPushResult, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Subscription.Telegram.Enabled {
+		return nil, app.ValidationError("telegram_disabled", "Telegram 推送尚未启用", nil)
+	}
+	tg, err := s.deps.TelegramClient(st.Subscription.Telegram)
+	if err != nil {
+		return nil, err
+	}
+
+	out := &TelegramPushResult{}
+	if strings.TrimSpace(message) != "" {
+		if err := tg.SendMessage(ctx, message, ""); err != nil {
+			return out, err
+		}
+		out.SentMessage = true
+		return out, nil
+	}
+
+	if s.deps.SubRenderer == nil {
+		return nil, app.SystemError("sub_renderer_missing", "未配置订阅渲染器钩子 (SubRenderer)", nil)
+	}
+	bundle, err := s.deps.SubRenderer.RenderBundle(ctx, st)
+	if err != nil {
+		return nil, fmt.Errorf("渲染订阅产物失败: %w", err)
+	}
+	summary := strings.TrimSpace(bundle.SummaryText)
+	if summary == "" {
+		summary = notify.FormatSubscriptionSummary(st.Server.HostnameTag, bundle.BaseURL, enabledProtocolNames(st))
+	}
+	if bundle.URIsText != "" {
+		summary += "\n\n" + bundle.URIsText
+	}
+	if err := tg.SendMessage(ctx, summary, ""); err != nil {
+		return out, err
+	}
+	out.SentMessage = true
+
+	if len(bundle.SingBoxJSON) > 0 {
+		if err := tg.SendDocument(ctx, "sing-box.json", bundle.SingBoxJSON, "sing-box 1.14+ 客户端配置"); err != nil {
+			return out, err
+		}
+		out.DocumentsSent++
+	}
+	if len(bundle.MihomoYAML) > 0 {
+		if err := tg.SendDocument(ctx, "mihomo.yaml", bundle.MihomoYAML, "Mihomo 客户端配置"); err != nil {
+			return out, err
+		}
+		out.DocumentsSent++
+	}
+	return out, nil
+}
+
+// ============================================================
+// 内部辅助函数
+// ============================================================
+
+func enabledProtocolNames(st *state.State) []string {
+	if st == nil {
+		return nil
+	}
+	var out []string
+	p := st.Protocols
+	if p.VLESSReality.Enabled {
+		out = append(out, "vless_reality")
+	}
+	if p.Hysteria2.Enabled {
+		out = append(out, "hysteria2")
+	}
+	if p.AnyTLS.Enabled {
+		out = append(out, "anytls")
+	}
+	if p.TUICv5.Enabled {
+		out = append(out, "tuic_v5")
+	}
+	if p.VMessWS.Enabled {
+		out = append(out, "vmess_ws")
+	}
+	if p.Naive.Enabled {
+		out = append(out, "naive")
+	}
+	if p.ShadowTLSSS2022.Enabled {
+		out = append(out, "shadowtls_ss2022")
+	}
+	if p.VLESSHTTPUpgradeECH.Enabled {
+		out = append(out, "vless_httpupgrade_ech")
+	}
+	return out
+}
+
+func hasActiveCertBinding(st *state.State, tag string) bool {
+	if st == nil || strings.TrimSpace(tag) == "" {
+		return false
+	}
+	p := st.Protocols
+	return (p.Hysteria2.Enabled && p.Hysteria2.CertRef == tag) ||
+		(p.AnyTLS.Enabled && p.AnyTLS.CertRef == tag) ||
+		(p.TUICv5.Enabled && p.TUICv5.CertRef == tag) ||
+		(p.VMessWS.Enabled && p.VMessWS.TLS && p.VMessWS.CertRef == tag) ||
+		(p.Naive.Enabled && p.Naive.CertRef == tag) ||
+		(p.VLESSHTTPUpgradeECH.Enabled && p.VLESSHTTPUpgradeECH.CertRef == tag)
+}
+
+func serverUsesRuleSets(st *state.State) bool {
+	if st == nil {
+		return false
+	}
+	for _, r := range st.Routing.ServerRules {
+		if r.Enabled && len(r.RuleSets) > 0 {
+			return true
+		}
+	}
+	for _, r := range st.Routing.CustomRules {
+		if r.Enabled && (r.Scope == routing.ScopeServer || r.Scope == routing.ScopeBoth) && len(r.RuleSets) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func validateTCPUDPPort(port int) error {
+	if port < 1 || port > 65535 {
+		return app.ValidationError("invalid_port", fmt.Sprintf("端口号必须在 1..65535 之间，当前为 %d", port), nil)
+	}
+	return nil
+}
+
+func formatPortRangeSpec(from, to int) string {
+	if from == to {
+		return strconv.Itoa(from)
+	}
+	return fmt.Sprintf("%d:%d", from, to)
+}
+
+func parseScheduleInterval(raw string) (time.Duration, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return 0, errors.New("interval must not be empty")
+	}
+	if strings.HasSuffix(s, "d") {
+		numStr := strings.TrimSuffix(s, "d")
+		days, err := strconv.Atoi(numStr)
+		if err != nil || days <= 0 {
+			return 0, fmt.Errorf("invalid day interval %q", raw)
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, err
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("interval must be positive, got %s", raw)
+	}
+	return d, nil
+}
+
+func buildScheduleExec(binaryPath, statePath, subcommand string) string {
+	if strings.TrimSpace(statePath) != "" {
+		return fmt.Sprintf("%s --state %s %s", binaryPath, statePath, subcommand)
+	}
+	return fmt.Sprintf("%s %s", binaryPath, subcommand)
+}
+
+func mapRoutingError(err error) error {
+	if errors.Is(err, routing.ErrRuleNotFound) {
+		return app.NotFoundError("routing_not_found", err.Error(), err)
+	}
+	if errors.Is(err, routing.ErrInvalidRule) {
+		return app.ValidationError("routing_invalid", err.Error(), err)
+	}
+	return err
+}
