@@ -113,6 +113,19 @@ func TestLiveSingBoxCheck(t *testing.T) {
 		st.Certificates.SelfSigned.SHA256 = ss.SHA256
 		st.Certificates.SelfSigned.PubKeySHA256 = ss.PubKeySHA256
 		st.Certificates.SelfSigned.SNI = "www.bing.com"
+		st.Certificates.Managed = []state.ManagedCert{
+			{
+				Tag:          "live-domain",
+				SourceType:   "local",
+				Mode:         "copy",
+				CertPath:     ss.CertPath,
+				KeyPath:      ss.KeyPath,
+				Domain:       "ech.example.com",
+				CAIssued:     true,
+				SHA256:       ss.SHA256,
+				PubKeySHA256: ss.PubKeySHA256,
+			},
+		}
 
 		st.Server.NAT64Enabled = true
 		st.Server.NAT64DNS = "2001:67c:2b0::4"
@@ -127,15 +140,18 @@ func TestLiveSingBoxCheck(t *testing.T) {
 
 		st.Protocols.VMessWS.Enabled = true
 		st.Protocols.VMessWS.TLS = true
+		st.Protocols.VMessWS.CertRef = "live-domain"
 
 		st.Protocols.Naive.Enabled = true
 		st.Protocols.Naive.QUIC = true
+		st.Protocols.Naive.CertRef = "live-domain"
 
 		st.Protocols.ShadowTLSSS2022.Enabled = true
 
 		st.Protocols.VLESSHTTPUpgradeECH.Enabled = true
 		st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled = true
 		st.Protocols.VLESSHTTPUpgradeECH.CDNHost = "ech.example.com"
+		st.Protocols.VLESSHTTPUpgradeECH.CertRef = "live-domain"
 
 		echKeyPEM, _, err := core.NewManager(bin).GenerateECHKeypair(context.Background(), "ech.example.com")
 		if err != nil {
