@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 )
 
 const triggerBurstWindow = 200 * time.Millisecond
@@ -68,8 +69,12 @@ func newActiveForm(title, hint string, width int, onSubmit func() tea.Cmd, group
 	}, groups...)
 }
 
+func formWidthForWindow(width int) int {
+	return min(max(width-12, 46), 90)
+}
+
 func newActiveFormWithOptions(opts activeFormOptions, groups ...*huh.Group) *activeForm {
-	fw := min(max(opts.width-12, 48), 90)
+	fw := formWidthForWindow(opts.width)
 	themeDark := new(bool)
 	*themeDark = opts.isDark
 
@@ -102,6 +107,13 @@ func newActiveFormWithOptions(opts activeFormOptions, groups ...*huh.Group) *act
 		onSubmit:  opts.onSubmit,
 		themeDark: themeDark,
 	}
+}
+
+func (a *activeForm) setWidth(width int) {
+	if a == nil || a.form == nil {
+		return
+	}
+	a.form.WithWidth(formWidthForWindow(width))
 }
 
 func (a *activeForm) setDarkBg(isDark bool) {
@@ -137,6 +149,7 @@ func (m *Model) openFormFromKey(af *activeForm, triggerKey string) tea.Cmd {
 		return nil
 	}
 	af.setDarkBg(m.hasDarkBg)
+	af.setWidth(m.width)
 	af.triggerKey = triggerKey
 	af.openedAt = time.Now()
 	af.sawNonTrigger = false
@@ -187,23 +200,29 @@ func (m *Model) openActionMenu(title, desc, helpID string, items []actionItem, o
 	return m.openForm(af)
 }
 
+// newConfirmField 统一构造左对齐确认字段，规避 huh.NewConfirm 默认按单字段标题宽度居中导致的阶梯错位。
+func newConfirmField(title, affirmative, negative string, value *bool) *huh.Confirm {
+	if strings.TrimSpace(affirmative) == "" {
+		affirmative = "确认"
+	}
+	if strings.TrimSpace(negative) == "" {
+		negative = "取消"
+	}
+	return huh.NewConfirm().
+		Title(title).
+		Affirmative(affirmative).
+		Negative(negative).
+		Value(value).
+		WithButtonAlignment(lipgloss.Left)
+}
+
 // openConfirmDialog 打开统一中文安全确认框，危险操作请传 defaultYes=false。
 func (m *Model) openConfirmDialog(title, desc, affirmativeLabel, negativeLabel, helpID string, defaultYes bool, onConfirm func() tea.Cmd) tea.Cmd {
-	if strings.TrimSpace(affirmativeLabel) == "" {
-		affirmativeLabel = "确认"
-	}
-	if strings.TrimSpace(negativeLabel) == "" {
-		negativeLabel = "取消"
-	}
 	if helpID == "" {
 		helpID = helpConfirmDialog
 	}
 	confirmed := defaultYes
-	field := huh.NewConfirm().
-		Title(title).
-		Affirmative(affirmativeLabel).
-		Negative(negativeLabel).
-		Value(&confirmed)
+	field := newConfirmField(title, affirmativeLabel, negativeLabel, &confirmed)
 	if strings.TrimSpace(desc) != "" {
 		field.Description(desc)
 	}

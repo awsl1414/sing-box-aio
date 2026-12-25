@@ -227,21 +227,9 @@ func (m *Model) openInitForm() tea.Cmd {
 				Title("给这台服务器起个名字（可选）").
 				Placeholder("留空自动使用系统主机名").
 				Value(&hostname),
-			huh.NewConfirm().
-				Title("自动下载并安装 sing-box 程序").
-				Affirmative("安装").
-				Negative("跳过").
-				Value(&autoInstallCore),
-			huh.NewConfirm().
-				Title("开启手机/电脑订阅链接服务").
-				Affirmative("开启").
-				Negative("不开启").
-				Value(&enableSubServer),
-			huh.NewConfirm().
-				Title("是否调整高级选项？（伪装域名 / 订阅端口 / IPv6 兼容）").
-				Affirmative("展开高级").
-				Negative("直接开始").
-				Value(&showAdvanced),
+			newConfirmField("自动下载并安装 sing-box 程序", "安装", "跳过", &autoInstallCore),
+			newConfirmField("开启手机/电脑订阅链接服务", "开启", "不开启", &enableSubServer),
+			newConfirmField("是否调整高级选项？（伪装域名 / 订阅端口 / IPv6 兼容）", "展开高级", "直接开始", &showAdvanced),
 		).Title("第 1 步 · 基础设置"),
 		huh.NewGroup(
 			huh.NewInput().
@@ -253,11 +241,7 @@ func (m *Model) openInitForm() tea.Cmd {
 				Placeholder("39481").
 				Value(&subPort).
 				Validate(validateOptionalPort),
-			huh.NewConfirm().
-				Title("纯 IPv6 服务器自动开启兼容模式 (NAT64)").
-				Affirmative("开启").
-				Negative("关闭").
-				Value(&enableNAT64),
+			newConfirmField("纯 IPv6 服务器自动开启兼容模式 (NAT64)", "开启", "关闭", &enableNAT64),
 		).Title("第 2 步 · 高级选项").WithHideFunc(func() bool {
 			return !showAdvanced
 		}),
@@ -274,11 +258,7 @@ func (m *Model) openInitForm() tea.Cmd {
 	// 仅在已初始化态展示覆盖选项，未初始化态彻底隐藏。
 	if !m.uninitialized {
 		groups = append(groups, huh.NewGroup(
-			huh.NewConfirm().
-				Title("覆盖现有配置重新部署").
-				Affirmative("覆盖部署").
-				Negative("保留取消").
-				Value(&forceOverwrite),
+			newConfirmField("覆盖现有配置重新部署", "覆盖部署", "保留取消", &forceOverwrite),
 		).Title("重新部署确认"))
 	}
 
@@ -518,7 +498,7 @@ func (m Model) renderWelcomeOnboarding(w int) string {
 		}
 	}
 
-	optionLines := make([]string, 0, 2)
+	optionLines := make([]string, 0, 4)
 	choices := []struct {
 		label string
 		desc  string
@@ -533,17 +513,18 @@ func (m Model) renderWelcomeOnboarding(w int) string {
 		},
 	}
 	for i, c := range choices {
+		prefix := "  "
+		style := m.theme.rowIdle
 		if i == m.welcomeCursor {
-			optionLines = append(optionLines,
-				m.theme.rowActive.Render("▸ "+c.label),
-				m.theme.muted.Render("    "+truncateVisual(c.desc, max(innerWidth-4, 20))),
-			)
-		} else {
-			optionLines = append(optionLines,
-				m.theme.rowIdle.Render("  "+c.label),
-				m.theme.muted.Render("    "+truncateVisual(c.desc, max(innerWidth-4, 20))),
-			)
+			prefix = "▸ "
+			style = m.theme.rowActive
 		}
+		labelLine := padVisualRight(truncateVisual(prefix+c.label, innerWidth), innerWidth)
+		descLine := padVisualRight("    "+truncateVisual(c.desc, max(innerWidth-4, 20)), innerWidth)
+		optionLines = append(optionLines,
+			style.Render(labelLine),
+			m.theme.muted.Render(descLine),
+		)
 	}
 
 	lines := []string{
@@ -646,7 +627,7 @@ func (m Model) renderDashboardInitSuccess(w int) string {
 		m.theme.rowIdle.Render("  3. 更新订阅并选择延迟最低的节点即可连接"),
 		"",
 		m.theme.renderDivider(innerWidth),
-		m.theme.hint("Enter", "进入主管理面板")+"  ·  "+m.theme.hint("s", "查看全部订阅格式"),
+		m.theme.hint("Enter", "进入主管理面板")+" · "+m.theme.hint("s", "查看全部订阅格式"),
 	)
 
 	box := m.theme.modal.Width(boxWidth).Render(strings.Join(lines, "\n"))

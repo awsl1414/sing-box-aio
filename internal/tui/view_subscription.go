@@ -351,7 +351,7 @@ func (m *Model) openGitLabForm() tea.Cmd {
 			},
 		},
 		huh.NewGroup(
-			huh.NewConfirm().Title("启用 GitLab 自动推送").Affirmative("启用").Negative("不启用").Value(&enabled),
+			newConfirmField("启用 GitLab 自动推送", "启用", "不启用", &enabled),
 		),
 		huh.NewGroup(
 			huh.NewInput().Title("GitLab 服务地址").Value(&baseURL),
@@ -403,7 +403,7 @@ func (m *Model) openTelegramForm() tea.Cmd {
 			},
 		},
 		huh.NewGroup(
-			huh.NewConfirm().Title("启用 Telegram 推送").Affirmative("启用").Negative("不启用").Value(&enabled),
+			newConfirmField("启用 Telegram 推送", "启用", "不启用", &enabled),
 		),
 		huh.NewGroup(
 			huh.NewInput().Title(tokenTitle).EchoMode(huh.EchoModePassword).Value(&botToken),
@@ -551,6 +551,6 @@ func (m Model) renderSubscription(w int) string {
 	if m.gitlabShowQR && len(m.gitlabLinks) > 0 {
 		previewTitle = fmt.Sprintf("GitLab Raw 直链二维码（%d%%）", int(m.subViewport.ScrollPercent()*100))
 	}
-	parts = append(parts, m.theme.renderCard(previewTitle, strings.Join(fmtTabs, " ")+"\n\n"+m.subViewport.View(), w, true))
+	parts = append(parts, m.theme.renderCard(previewTitle, truncateVisual(strings.Join(fmtTabs, " "), max(w-4, 20))+"\n\n"+m.subViewport.View(), w, true))
 	return strings.Join(parts, "\n")
 }

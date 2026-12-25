@@ -202,7 +202,7 @@ func (m *Model) openCoreInstallForm() tea.Cmd {
 				huh.NewOption("安装 / 切换指定版本", "install"),
 			).Value(&action),
 			huh.NewInput().Title("指定版本号（如 1.14.11，可留空）").Value(&version),
-			huh.NewConfirm().Title("是否使用测试版（Beta）？").Affirmative("使用测试版").Negative("使用稳定版").Value(&beta),
+			newConfirmField("是否使用测试版（Beta）？", "使用测试版", "使用稳定版", &beta),
 		),
 	)
 	return m.openForm(af)
@@ -245,12 +245,12 @@ func (m *Model) openCoreAPIForm() tea.Cmd {
 			},
 		},
 		huh.NewGroup(
-			huh.NewConfirm().Title("启用管理接口 (Control API)").Affirmative("启用").Negative("关闭").Value(&enabled),
+			newConfirmField("启用管理接口 (Control API)", "启用", "关闭", &enabled),
 		),
 		huh.NewGroup(
 			huh.NewInput().Title("监听地址").Value(&listen),
 			huh.NewInput().Title("访问密钥（留空保留或自动生成）").EchoMode(huh.EchoModePassword).Value(&secret),
-			huh.NewConfirm().Title("启用 Web 面板 (/ui/)").Affirmative("启用").Negative("关闭").Value(&dashOn),
+			newConfirmField("启用 Web 面板 (/ui/)", "启用", "关闭", &dashOn),
 		).WithHideFunc(func() bool {
 			return !enabled
 		}),
@@ -292,7 +292,7 @@ func (m *Model) openStateExportForm() tea.Cmd {
 		},
 		huh.NewGroup(
 			huh.NewInput().Title("导出文件路径").Value(&target).Validate(validateNonEmpty("导出路径")),
-			huh.NewConfirm().Title("是否对敏感凭据脱敏？").Affirmative("脱敏导出").Negative("完整明文").Value(&redact),
+			newConfirmField("是否对敏感凭据脱敏？", "脱敏导出", "完整明文", &redact),
 		),
 	)
 	return m.openForm(af)
@@ -530,5 +530,5 @@ func (m Model) renderCore(w int) string {
 			m.theme.renderCard("高级自定义 JSON 覆写预览", m.coreOverride.View(), w, true)
 	}
 
-	return strings.Join(tabs, " ") + "\n" + body
+	return truncateVisual(strings.Join(tabs, " "), w) + "\n" + body
 }

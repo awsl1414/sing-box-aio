@@ -838,7 +838,7 @@ func (m Model) renderFormOverlay(w int) string {
 		sub = "\n" + m.theme.muted.Render(m.form.hint)
 	}
 	content := header + sub + "\n\n" + m.form.form.View()
-	box := m.theme.modal.Width(min(max(w-6, 52), 96)).Render(content)
+	box := m.theme.modal.Width(formWidthForWindow(w) + 6).Render(content)
 	return lipgloss.Place(w, max(m.height-8, 12), lipgloss.Center, lipgloss.Center, box)
 }
 
@@ -872,6 +872,9 @@ func (m *Model) syncViewports() {
 	m.logViewport.SetHeight(vpH)
 	m.coreOverride.SetWidth(vpW)
 	m.coreOverride.SetHeight(max(m.height-15, 6))
+	if m.form != nil {
+		m.form.setWidth(m.width)
+	}
 }
 
 func (m *Model) setNotice(kind noticeKind, text string) {

@@ -256,7 +256,7 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 		basicFields = append(basicFields,
 			huh.NewInput().Title("用户 ID (UUID)").Value(&uuid),
 			huh.NewInput().Title("WebSocket 路径").Value(&path),
-			huh.NewConfirm().Title("启用 TLS 加密").Affirmative("开启").Negative("关闭").Value(&tlsOn),
+			newConfirmField("启用 TLS 加密", "开启", "关闭", &tlsOn),
 			huh.NewInput().Title("证书引用").Value(&certRef),
 		)
 		advancedFields = append(advancedFields,
@@ -271,7 +271,7 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 			huh.NewInput().Title("证书引用").Value(&certRef),
 		)
 		advancedFields = append(advancedFields,
-			huh.NewConfirm().Title("启用 QUIC (HTTP/3)").Affirmative("开启").Negative("关闭").Value(&quicOn),
+			newConfirmField("启用 QUIC (HTTP/3)", "开启", "关闭", &quicOn),
 		)
 	case "shadowtls_ss2022":
 		basicFields = append(basicFields,
@@ -288,7 +288,7 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 			huh.NewInput().Title("证书引用").Value(&certRef),
 		)
 		advancedFields = append(advancedFields,
-			huh.NewConfirm().Title("启用 ECH 加密客户端问候").Affirmative("开启").Negative("关闭").Value(&echOn),
+			newConfirmField("启用 ECH 加密客户端问候", "开启", "关闭", &echOn),
 			huh.NewInput().Title("CDN 伪装域名 (Host)").Value(&cdnHost),
 			huh.NewInput().Title("CDN 优选地址（单地址）").Value(&cdnAddr),
 			huh.NewInput().Title("CDN 多优选地址（逗号分隔，留空清空）").Value(&cdnAddrs),
@@ -297,11 +297,7 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 
 	if len(advancedFields) > 0 {
 		basicFields = append(basicFields,
-			huh.NewConfirm().
-				Title("是否展开进阶调优参数？").
-				Affirmative("展开进阶").
-				Negative("保持默认").
-				Value(&showAdvanced),
+			newConfirmField("是否展开进阶调优参数？", "展开进阶", "保持默认", &showAdvanced),
 		)
 	}
 
