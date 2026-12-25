@@ -137,7 +137,7 @@ Released under the [GNU General Public License v3.0 (GPL-3.0)](LICENSE). You may
 
 ## Support & Sponsor
 
-If `sing-box-aio` saves you time configuring and troubleshooting your VPS, consider giving the repo a **Star** or buying the maintainer a coffee via WeChat Sponsor:
+If you enjoy using `sing-box-aio`, a **Star** is always appreciated. If you'd like to buy the author a coffee, you can also support ongoing maintenance via WeChat Sponsor:
 
 <div align="center">
   <img src="docs/assets/sponsor-wechat.jpg" alt="WeChat Sponsor QR Code — Support sing-box-aio development" width="260" />

@@ -137,7 +137,7 @@ go test -race ./...     # 运行带竞态检测的 Go 单元测试
 
 ## 支持与赞赏
 
-如果 `sing-box-aio` 帮你省下了大量配置与排障时间，欢迎点亮右上角 **Star**，也可以通过微信赞赏支持项目持续迭代与维护：
+如果你喜欢这个项目，欢迎点个 **Star** 鼓励一下；若愿意请作者喝杯咖啡，也可以通过下方微信赞赏支持项目持续维护：
 
 <div align="center">
   <img src="docs/assets/sponsor-wechat.jpg" alt="微信赞赏码 — 支持 sing-box-aio 开源项目持续维护" width="260" />
