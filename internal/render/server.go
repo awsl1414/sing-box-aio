@@ -13,6 +13,7 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/protocol"
 	"github.com/awsl1414/sing-box-aio/internal/routing"
 	"github.com/awsl1414/sing-box-aio/internal/state"
+	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
 
 const (
@@ -128,7 +129,32 @@ func RenderServerConfig(st *state.State, opts ServerRenderOptions) ([]byte, erro
 		return nil, err
 	}
 
-	route, err := buildRoute(st, opts)
+	dnsServers := []map[string]any{
+		{
+			"type": "local",
+			"tag":  "dns-local",
+		},
+		{
+			"type":   "https",
+			"tag":    "dns-remote",
+			"server": "1.1.1.1",
+		},
+	}
+	dnsFinal := "dns-local"
+	if st.Server.NAT64Enabled || sys.IsIPv6Only(st.Server.IPv4, st.Server.IPv6) {
+		nat64DNS := strings.TrimSpace(st.Server.NAT64DNS)
+		if nat64DNS == "" {
+			nat64DNS = sys.DefaultNAT64DNS
+		}
+		dnsServers = append(dnsServers, map[string]any{
+			"type":   "udp",
+			"tag":    "dns-nat64",
+			"server": nat64DNS,
+		})
+		dnsFinal = "dns-nat64"
+	}
+
+	route, err := buildRoute(st, opts, dnsFinal)
 	if err != nil {
 		return nil, err
 	}
@@ -141,18 +167,8 @@ func RenderServerConfig(st *state.State, opts ServerRenderOptions) ([]byte, erro
 			"timestamp": true,
 		},
 		"dns": map[string]any{
-			"servers": []map[string]any{
-				{
-					"type": "local",
-					"tag":  "dns-local",
-				},
-				{
-					"type":   "https",
-					"tag":    "dns-remote",
-					"server": "1.1.1.1",
-				},
-			},
-			"final":      "dns-local",
+			"servers":    dnsServers,
+			"final":      dnsFinal,
 			"optimistic": true,
 		},
 		"http_clients": []map[string]any{
@@ -333,53 +349,181 @@ func buildServerInbounds(st *state.State, reg *protocol.Registry, resolver proto
 }
 
 func buildEndpoints(st *state.State, opts ServerRenderOptions) ([]map[string]any, error) {
+	var endpoints []map[string]any
+	seenTags := make(map[string]struct{})
+
 	warp := st.Routing.WARP
-	if !warp.Enabled {
-		return nil, nil
-	}
-	if strings.TrimSpace(warp.PrivateKey) == "" {
-		return nil, app.ValidationError("warp_missing_private_key", "routing.warp.private_key must not be empty when WARP is enabled (hardcoded fallback accounts are forbidden)", nil)
-	}
-	var addrs []string
-	if strings.TrimSpace(warp.LocalV4) != "" {
-		addrs = append(addrs, normalizePrefix(warp.LocalV4, "/32"))
-	}
-	if strings.TrimSpace(warp.LocalV6) != "" {
-		addrs = append(addrs, normalizePrefix(warp.LocalV6, "/128"))
-	}
-	if len(addrs) == 0 {
-		return nil, app.ValidationError("warp_missing_address", "routing.warp requires at least one of local_v4 or local_v6 when enabled", nil)
-	}
+	if warp.Enabled {
+		if strings.TrimSpace(warp.PrivateKey) == "" {
+			return nil, app.ValidationError("warp_missing_private_key", "routing.warp.private_key must not be empty when WARP is enabled (hardcoded fallback accounts are forbidden)", nil)
+		}
+		var addrs []string
+		if strings.TrimSpace(warp.LocalV4) != "" {
+			addrs = append(addrs, normalizePrefix(warp.LocalV4, "/32"))
+		}
+		if strings.TrimSpace(warp.LocalV6) != "" {
+			addrs = append(addrs, normalizePrefix(warp.LocalV6, "/128"))
+		}
+		if len(addrs) == 0 {
+			return nil, app.ValidationError("warp_missing_address", "routing.warp requires at least one of local_v4 or local_v6 when enabled", nil)
+		}
 
-	host, port, err := splitHostPortDefault(warp.Endpoint, "162.159.192.1", 2408)
-	if err != nil {
-		return nil, app.ValidationError("warp_invalid_endpoint", fmt.Sprintf("invalid routing.warp.endpoint %q: %v", warp.Endpoint, err), err)
-	}
-	peerPub := strings.TrimSpace(opts.WARPPeerPublicKey)
-	if peerPub == "" {
-		peerPub = DefaultWARPPeerPublicKey
-	}
+		host, port, err := splitHostPortDefault(warp.Endpoint, "162.159.192.1", 2408)
+		if err != nil {
+			return nil, app.ValidationError("warp_invalid_endpoint", fmt.Sprintf("invalid routing.warp.endpoint %q: %v", warp.Endpoint, err), err)
+		}
+		peerPub := strings.TrimSpace(opts.WARPPeerPublicKey)
+		if peerPub == "" {
+			peerPub = DefaultWARPPeerPublicKey
+		}
 
-	peer := map[string]any{
-		"tag":        "warp-peer",
-		"address":    host,
-		"port":       port,
-		"public_key": peerPub,
-	}
-	if warp.Reserved != [3]int{0, 0, 0} {
-		peer["reserved"] = []int{warp.Reserved[0], warp.Reserved[1], warp.Reserved[2]}
-	}
+		peer := map[string]any{
+			"tag":        "warp-peer",
+			"address":    host,
+			"port":       port,
+			"public_key": peerPub,
+		}
+		if warp.Reserved != [3]int{0, 0, 0} {
+			peer["reserved"] = []int{warp.Reserved[0], warp.Reserved[1], warp.Reserved[2]}
+		}
 
-	return []map[string]any{
-		{
+		endpoints = append(endpoints, map[string]any{
 			"type":        "wireguard",
 			"tag":         DefaultWARPEndpointTag,
 			"address":     addrs,
 			"private_key": warp.PrivateKey,
 			"mtu":         1280,
 			"peers":       []map[string]any{peer},
-		},
-	}, nil
+		})
+		seenTags[DefaultWARPEndpointTag] = struct{}{}
+	}
+
+	for i, ext := range st.Routing.ExternalOutbounds {
+		if strings.ToLower(strings.TrimSpace(ext.Type)) != "wireguard" {
+			continue
+		}
+		if strings.TrimSpace(ext.Tag) == "" {
+			return nil, app.ValidationError("external_outbound_invalid", fmt.Sprintf("routing.external_outbounds[%d] requires non-empty tag", i), nil)
+		}
+		if err := state.ValidateExternalOutboundWireGuard(ext); err != nil {
+			return nil, app.ValidationError("external_wireguard_invalid", fmt.Sprintf("routing.external_outbounds[%d]: %v", i, err), err)
+		}
+		tag := strings.TrimSpace(ext.Tag)
+		if _, dup := seenTags[tag]; dup {
+			return nil, app.ValidationError("endpoint_duplicate_tag", fmt.Sprintf("duplicate wireguard endpoint tag %q", tag), nil)
+		}
+		localAddrs, err := state.ParseWireGuardLocalAddresses(ext.Options["local_address"])
+		if err != nil {
+			return nil, app.ValidationError("external_wireguard_invalid", fmt.Sprintf("routing.external_outbounds[%d] local_address: %v", i, err), err)
+		}
+		privKey := strings.TrimSpace(ext.Options["private_key"].(string))
+		peerPubKey := strings.TrimSpace(ext.Options["peer_public_key"].(string))
+
+		mtu := 1280
+		if rawMTU, ok := ext.Options["mtu"]; ok && rawMTU != nil {
+			parsedMTU, ok := parseOptionInt(rawMTU)
+			if !ok || parsedMTU <= 0 {
+				return nil, app.ValidationError("external_wireguard_invalid", fmt.Sprintf("routing.external_outbounds[%d] invalid mtu %v", i, rawMTU), nil)
+			}
+			mtu = parsedMTU
+		}
+
+		peer := map[string]any{
+			"tag":        tag + "-peer",
+			"address":    strings.TrimSpace(ext.Server),
+			"port":       ext.ServerPort,
+			"public_key": peerPubKey,
+		}
+		if psk := readOptionalPresharedKey(ext.Options); psk != "" {
+			peer["pre_shared_key"] = psk
+		}
+		if reserved, hasReserved, err := parseOptionReserved(ext.Options["reserved"]); err != nil {
+			return nil, app.ValidationError("external_wireguard_invalid", fmt.Sprintf("routing.external_outbounds[%d] reserved: %v", i, err), err)
+		} else if hasReserved {
+			peer["reserved"] = reserved
+		}
+
+		endpoints = append(endpoints, map[string]any{
+			"type":        "wireguard",
+			"tag":         tag,
+			"address":     localAddrs,
+			"private_key": privKey,
+			"mtu":         mtu,
+			"peers":       []map[string]any{peer},
+		})
+		seenTags[tag] = struct{}{}
+	}
+
+	return endpoints, nil
+}
+
+func readOptionalPresharedKey(opts map[string]any) string {
+	for _, key := range []string{"pre_shared_key", "preshared_key"} {
+		if raw, ok := opts[key]; ok {
+			if s, ok := raw.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func parseOptionInt(raw any) (int, bool) {
+	switch v := raw.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		if v != float64(int(v)) {
+			return 0, false
+		}
+		return int(v), true
+	default:
+		return 0, false
+	}
+}
+
+func parseOptionReserved(raw any) ([]int, bool, error) {
+	if raw == nil {
+		return nil, false, nil
+	}
+	var vals []int
+	switch v := raw.(type) {
+	case [3]int:
+		vals = []int{v[0], v[1], v[2]}
+	case []int:
+		vals = v
+	case []any:
+		vals = make([]int, len(v))
+		for i, item := range v {
+			n, ok := parseOptionInt(item)
+			if !ok {
+				return nil, false, fmt.Errorf("entry[%d] must be an integer", i)
+			}
+			vals[i] = n
+		}
+	default:
+		return nil, false, fmt.Errorf("must be a 3-element integer array")
+	}
+	if len(vals) != 3 {
+		return nil, false, fmt.Errorf("must contain exactly 3 integers, got %d", len(vals))
+	}
+	allZero := true
+	for i, n := range vals {
+		if n < 0 || n > 255 {
+			return nil, false, fmt.Errorf("entry[%d] %d out of range [0, 255]", i, n)
+		}
+		if n != 0 {
+			allZero = false
+		}
+	}
+	if allZero {
+		return nil, false, nil
+	}
+	return vals, true, nil
 }
 
 func normalizePrefix(addr, defaultMask string) string {
@@ -422,10 +566,11 @@ func buildOutbounds(st *state.State) ([]map[string]any, error) {
 			return nil, app.ValidationError("external_outbound_forbidden", fmt.Sprintf("routing.external_outbounds[%d] cannot use removed legacy type \"dns\"", i), nil)
 		}
 		if obType == "wireguard" {
-			return nil, app.ValidationError("external_outbound_forbidden", fmt.Sprintf("routing.external_outbounds[%d] cannot use deprecated outbound type \"wireguard\" (WARP/WireGuard must use top-level endpoints)", i), nil)
+			// sing-box 1.14+ 要求 WireGuard 必须放在顶层 endpoints，绝不写入 outbounds。
+			continue
 		}
 		if obType != "socks" && obType != "http" {
-			return nil, app.ValidationError("external_outbound_invalid", fmt.Sprintf("routing.external_outbounds[%d] unsupported type %q (allowed: socks, http)", i, ext.Type), nil)
+			return nil, app.ValidationError("external_outbound_invalid", fmt.Sprintf("routing.external_outbounds[%d] unsupported type %q (allowed: socks, http, wireguard)", i, ext.Type), nil)
 		}
 		ob := map[string]any{
 			"type": obType,
@@ -454,7 +599,7 @@ func buildOutbounds(st *state.State) ([]map[string]any, error) {
 	return outbounds, nil
 }
 
-func buildRoute(st *state.State, opts ServerRenderOptions) (map[string]any, error) {
+func buildRoute(st *state.State, opts ServerRenderOptions, defaultResolver string) (map[string]any, error) {
 	rules := []map[string]any{
 		{"action": "sniff"},
 	}
@@ -505,9 +650,12 @@ func buildRoute(st *state.State, opts ServerRenderOptions) (map[string]any, erro
 		}
 	}
 
+	if strings.TrimSpace(defaultResolver) == "" {
+		defaultResolver = "dns-local"
+	}
 	route := map[string]any{
 		"default_domain_resolver": map[string]any{
-			"server": "dns-local",
+			"server": defaultResolver,
 		},
 		"default_http_client": DefaultHTTPClientTag,
 		"rules":               rules,

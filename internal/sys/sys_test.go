@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -908,4 +909,128 @@ func writeTestFile(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestIsIPv6OnlyAndDefaultNAT64DNS(t *testing.T) {
+	if DefaultNAT64DNS != "2a00:1098:2b::1" {
+		t.Fatalf("DefaultNAT64DNS = %q, want 2a00:1098:2b::1", DefaultNAT64DNS)
+	}
+	tests := []struct {
+		v4   string
+		v6   string
+		want bool
+	}{
+		{"", "2001:db8::1", true},
+		{"  ", " 2001:db8::1 ", true},
+		{"203.0.113.1", "2001:db8::1", false},
+		{"203.0.113.1", "", false},
+		{"", "", false},
+	}
+	for _, tc := range tests {
+		if got := IsIPv6Only(tc.v4, tc.v6); got != tc.want {
+			t.Errorf("IsIPv6Only(%q, %q) = %v, want %v", tc.v4, tc.v6, got, tc.want)
+		}
+	}
+}
+
+func TestDetectPublicGeo(t *testing.T) {
+	var ipinfoHits, ipapiHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ipinfo-ok":
+			ipinfoHits++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ip":"198.51.100.7","city":"San Jose","region":"California","country":"US","org":"AS13335 Cloudflare, Inc."}`))
+		case "/ipapi-ok":
+			ipapiHits++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ip":"2001:db8::7","city":"Tokyo","region":"Tokyo","country_name":"Japan","country_code":"JP","asn":"AS24940","org":"Hetzner Online GmbH"}`))
+		case "/fail-500":
+			http.Error(w, "boom", http.StatusInternalServerError)
+		case "/bad-json":
+			_, _ = w.Write([]byte(`{not-json`))
+		case "/empty-json":
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. ipinfo.io 格式解析（含 ASN/Org 拆分）。
+	geo, err := DetectPublicGeo(context.Background(), ProbeOptions{
+		HTTPClient:   srv.Client(),
+		GeoEndpoints: []string{srv.URL + "/ipinfo-ok"},
+	})
+	if err != nil {
+		t.Fatalf("DetectPublicGeo(ipinfo) failed: %v", err)
+	}
+	if geo.IP != "198.51.100.7" || geo.CountryCode != "US" || geo.Country != "US" ||
+		geo.Region != "California" || geo.City != "San Jose" ||
+		geo.ASN != "AS13335" || geo.Org != "Cloudflare, Inc." {
+		t.Fatalf("unexpected ipinfo geo: %+v", geo)
+	}
+
+	// 2. 多源回退：前序源返回 500、非法 JSON、空对象时自动回退至 ipapi.co。
+	geo, err = DetectPublicGeo(context.Background(), ProbeOptions{
+		HTTPClient: srv.Client(),
+		GeoEndpoints: []string{
+			srv.URL + "/fail-500",
+			srv.URL + "/bad-json",
+			srv.URL + "/empty-json",
+			srv.URL + "/ipapi-ok",
+		},
+	})
+	if err != nil {
+		t.Fatalf("DetectPublicGeo(fallback) failed: %v", err)
+	}
+	if geo.IP != "2001:db8::7" || geo.Country != "Japan" || geo.CountryCode != "JP" ||
+		geo.Region != "Tokyo" || geo.ASN != "AS24940" || geo.Org != "Hetzner Online GmbH" {
+		t.Fatalf("unexpected ipapi fallback geo: %+v", geo)
+	}
+
+	// 3. 全部源失败时返回错误且不 panic。
+	if _, err := DetectPublicGeo(context.Background(), ProbeOptions{
+		HTTPClient:   srv.Client(),
+		GeoEndpoints: []string{srv.URL + "/fail-500", srv.URL + "/bad-json"},
+	}); err == nil {
+		t.Fatalf("expected error when all geo endpoints fail")
+	}
+
+	// 4. ProbeHost 默认不发起 geo 请求；开启 DetectGeo 且失败时不阻断初始化。
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "etc/os-release"), "ID=debian\nVERSION_ID=12\n")
+	writeTestFile(t, filepath.Join(root, "proc/sys/kernel/osrelease"), "6.1.0\n")
+	writeTestFile(t, filepath.Join(root, "proc/sys/net/ipv4/tcp_congestion_control"), "bbr\n")
+
+	beforeHits := ipinfoHits
+	if _, err := ProbeHost(context.Background(), ProbeOptions{
+		Runner:       newFakeRunner(),
+		RootDir:      root,
+		HTTPClient:   srv.Client(),
+		GeoEndpoints: []string{srv.URL + "/ipinfo-ok"},
+		SkipPublicIP: true,
+	}); err != nil {
+		t.Fatalf("ProbeHost(default) failed: %v", err)
+	}
+	if ipinfoHits != beforeHits {
+		t.Fatalf("ProbeHost must not query geo when DetectGeo is false")
+	}
+
+	info, err := ProbeHost(context.Background(), ProbeOptions{
+		Runner:        newFakeRunner(),
+		RootDir:       root,
+		HTTPClient:    srv.Client(),
+		IPv4Endpoints: []string{srv.URL + "/fail-500"},
+		IPv6Endpoints: []string{srv.URL + "/v6-missing"},
+		GeoEndpoints:  []string{srv.URL + "/fail-500"},
+		DetectGeo:     true,
+	})
+	if err != nil {
+		t.Fatalf("ProbeHost(DetectGeo failure) must succeed gracefully, got: %v", err)
+	}
+	if info.Geo != (GeoInfo{}) {
+		t.Fatalf("expected empty geo on failure, got %+v", info.Geo)
+	}
+	_ = ipapiHits
 }

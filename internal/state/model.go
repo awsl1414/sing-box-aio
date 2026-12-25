@@ -31,6 +31,12 @@ type ServerConfig struct {
 	PreferOutputIP string `json:"prefer_output_ip"`
 	HostnameTag    string `json:"hostname_tag"`
 	KTLSEnabled    bool   `json:"ktls_enabled"`
+	GeoCountry     string `json:"geo_country,omitempty"`
+	GeoRegion      string `json:"geo_region,omitempty"`
+	GeoASN         string `json:"geo_asn,omitempty"`
+	GeoOrg         string `json:"geo_org,omitempty"`
+	NAT64Enabled   bool   `json:"nat64_enabled,omitempty"`
+	NAT64DNS       string `json:"nat64_dns,omitempty"`
 }
 
 // CoreConfig 描述 sing-box 内核与原生控制 API 配置。
@@ -286,7 +292,7 @@ type WARPConfig struct {
 	Endpoint   string `json:"endpoint"`
 }
 
-// ExternalOutbound 描述用户接入的自定义外部出口（SOCKS5/HTTP；WARP/WireGuard 必须走顶层 endpoints）。
+// ExternalOutbound 描述用户接入的自定义外部出口（SOCKS5/HTTP，或渲染至顶层 endpoints 的 WireGuard）。
 type ExternalOutbound struct {
 	Tag        string         `json:"tag"`
 	Type       string         `json:"type"`

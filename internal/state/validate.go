@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 )
 
@@ -65,6 +66,9 @@ func (s *State) Validate() error {
 
 	if s.Server.PreferOutputIP != "v4" && s.Server.PreferOutputIP != "v6" {
 		return fmt.Errorf("%w: server.prefer_output_ip must be \"v4\" or \"v6\", got %q", ErrValidation, s.Server.PreferOutputIP)
+	}
+	if nat64DNS := strings.TrimSpace(s.Server.NAT64DNS); nat64DNS != "" && !isValidIPOrHost(nat64DNS) {
+		return fmt.Errorf("%w: server.nat64_dns %q must be a valid IP address or hostname", ErrValidation, s.Server.NAT64DNS)
 	}
 
 	if err := s.validateCertificates(); err != nil {
@@ -232,12 +236,14 @@ func (s *State) validateRouting() error {
 		switch obType {
 		case "":
 		case "wireguard":
-			return fmt.Errorf("%w: routing.external_outbounds[%d].type \"wireguard\" is forbidden (WARP/WireGuard must use top-level endpoints)", ErrValidation, i)
+			if err := ValidateExternalOutboundWireGuard(ob); err != nil {
+				return fmt.Errorf("%w: routing.external_outbounds[%d]: %v", ErrValidation, i, err)
+			}
 		case "dns":
 			return fmt.Errorf("%w: routing.external_outbounds[%d].type \"dns\" is forbidden (removed legacy outbound)", ErrValidation, i)
 		case "socks", "http":
 		default:
-			return fmt.Errorf("%w: routing.external_outbounds[%d].type %q is unsupported (allowed: socks, http)", ErrValidation, i, ob.Type)
+			return fmt.Errorf("%w: routing.external_outbounds[%d].type %q is unsupported (allowed: socks, http, wireguard)", ErrValidation, i, ob.Type)
 		}
 	}
 	for i, cr := range r.CustomRules {
@@ -271,4 +277,116 @@ func validatePort(field string, enabled bool, port int) error {
 		return fmt.Errorf("%w: %s must be between 0 and 65535, got %d", ErrValidation, field, port)
 	}
 	return nil
+}
+
+// ValidateExternalOutboundWireGuard 校验自定义外部 WireGuard 出口的必填参数与 CIDR 地址。
+func ValidateExternalOutboundWireGuard(ob ExternalOutbound) error {
+	server := strings.TrimSpace(ob.Server)
+	if server == "" || !isValidIPOrHost(server) {
+		return fmt.Errorf("%w: wireguard outbound %q requires valid server", ErrValidation, ob.Tag)
+	}
+	if ob.ServerPort < 1 || ob.ServerPort > 65535 {
+		return fmt.Errorf("%w: wireguard outbound %q requires server_port between 1 and 65535, got %d", ErrValidation, ob.Tag, ob.ServerPort)
+	}
+	if len(ob.Options) == 0 {
+		return fmt.Errorf("%w: wireguard outbound %q requires options with private_key, peer_public_key, and local_address", ErrValidation, ob.Tag)
+	}
+	if _, ok := nonEmptyOptionString(ob.Options, "private_key"); !ok {
+		return fmt.Errorf("%w: wireguard outbound %q requires non-empty options.private_key", ErrValidation, ob.Tag)
+	}
+	if _, ok := nonEmptyOptionString(ob.Options, "peer_public_key"); !ok {
+		return fmt.Errorf("%w: wireguard outbound %q requires non-empty options.peer_public_key", ErrValidation, ob.Tag)
+	}
+	rawAddrs, ok := ob.Options["local_address"]
+	if !ok {
+		return fmt.Errorf("%w: wireguard outbound %q requires options.local_address", ErrValidation, ob.Tag)
+	}
+	if _, err := ParseWireGuardLocalAddresses(rawAddrs); err != nil {
+		return fmt.Errorf("%w: wireguard outbound %q has invalid options.local_address: %v", ErrValidation, ob.Tag, err)
+	}
+	return nil
+}
+
+// ParseWireGuardLocalAddresses 解析并校验 WireGuard local_address（支持 string、[]string 与 []any）。
+func ParseWireGuardLocalAddresses(raw any) ([]string, error) {
+	var candidates []string
+	switch v := raw.(type) {
+	case string:
+		if s := strings.TrimSpace(v); s != "" {
+			candidates = append(candidates, s)
+		}
+	case []string:
+		for _, item := range v {
+			candidates = append(candidates, strings.TrimSpace(item))
+		}
+	case []any:
+		for i, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("entry[%d] must be a string CIDR", i)
+			}
+			candidates = append(candidates, strings.TrimSpace(s))
+		}
+	default:
+		return nil, fmt.Errorf("must be a CIDR string or list of CIDR strings")
+	}
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("must contain at least one valid CIDR")
+	}
+	out := make([]string, 0, len(candidates))
+	for i, c := range candidates {
+		prefix, err := netip.ParsePrefix(c)
+		if err != nil {
+			return nil, fmt.Errorf("entry[%d] %q is not a valid CIDR", i, c)
+		}
+		out = append(out, prefix.String())
+	}
+	return out, nil
+}
+
+func nonEmptyOptionString(opts map[string]any, key string) (string, bool) {
+	raw, ok := opts[key]
+	if !ok {
+		return "", false
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(s)
+	return trimmed, trimmed != ""
+}
+
+func isValidIPOrHost(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if _, err := netip.ParseAddr(s); err == nil {
+		return true
+	}
+	if len(s) > 253 || strings.ContainsAny(s, ":/\\ \t\r\n?#") {
+		return false
+	}
+	labels := strings.Split(s, ".")
+	allDigits := true
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, ch := range label {
+			switch {
+			case ch >= '0' && ch <= '9':
+			case (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '-':
+				allDigits = false
+			default:
+				return false
+			}
+		}
+	}
+	// 全数字且未通过 netip.ParseAddr 校验的字符串属于非法 IPv4（如 999.999.999.999）。
+	return !allDigits
 }
