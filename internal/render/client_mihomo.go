@@ -437,7 +437,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 }
 
 func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta) []mihomoProxyGroup {
-	names, v4Names, v6Names, cdnNames, _ := classifyClientNodes(nodes)
+	names, v4Names, v6Names, cdnNames, hasDualStack := classifyClientNodes(nodes)
 	// Fallback 严格按稳定顺序排列：IPv4 直连在前，其次 CDN 优选，IPv6 在后。
 	fallbackNames := make([]string, 0, len(names))
 	fallbackNames = append(fallbackNames, v4Names...)
@@ -449,51 +449,98 @@ func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta) []mihomoPro
 		}
 	}
 
-	proxyCandidates := make([]string, 0, len(names)+3)
+	var autoGroupNames []string
+	var autoGroups []mihomoProxyGroup
 	if len(names) > 0 {
-		proxyCandidates = append(proxyCandidates, "Auto", "Fallback")
+		if hasDualStack {
+			autoGroupNames = append(autoGroupNames, ClientGroupAutoV4, ClientGroupAutoV6)
+			autoGroups = append(autoGroups,
+				mihomoProxyGroup{
+					Name:      ClientGroupAutoV4,
+					Type:      "url-test",
+					Proxies:   v4Names,
+					URL:       DefaultURLTestURL,
+					Interval:  300,
+					Tolerance: 150,
+				},
+				mihomoProxyGroup{
+					Name:      ClientGroupAutoV6,
+					Type:      "url-test",
+					Proxies:   v6Names,
+					URL:       DefaultURLTestURL,
+					Interval:  300,
+					Tolerance: 150,
+				},
+			)
+			if len(cdnNames) > 0 {
+				autoGroupNames = append(autoGroupNames, ClientGroupAutoCDN)
+				autoGroups = append(autoGroups, mihomoProxyGroup{
+					Name:      ClientGroupAutoCDN,
+					Type:      "url-test",
+					Proxies:   cdnNames,
+					URL:       DefaultURLTestURL,
+					Interval:  300,
+					Tolerance: 150,
+				})
+			}
+		} else {
+			autoGroupNames = append(autoGroupNames, ClientGroupAuto)
+			autoGroups = append(autoGroups, mihomoProxyGroup{
+				Name:      ClientGroupAuto,
+				Type:      "url-test",
+				Proxies:   names,
+				URL:       DefaultURLTestURL,
+				Interval:  300,
+				Tolerance: 150,
+			})
+			if len(cdnNames) > 1 {
+				autoGroupNames = append(autoGroupNames, ClientGroupAutoCDN)
+				autoGroups = append(autoGroups, mihomoProxyGroup{
+					Name:      ClientGroupAutoCDN,
+					Type:      "url-test",
+					Proxies:   cdnNames,
+					URL:       DefaultURLTestURL,
+					Interval:  300,
+					Tolerance: 150,
+				})
+			}
+		}
+		autoGroupNames = append(autoGroupNames, ClientGroupFallback)
+		autoGroups = append(autoGroups, mihomoProxyGroup{
+			Name:     ClientGroupFallback,
+			Type:     "fallback",
+			Proxies:  fallbackNames,
+			URL:      DefaultURLTestURL,
+			Interval: 300,
+		})
+	}
+
+	proxyCandidates := make([]string, 0, len(autoGroupNames)+len(names)+1)
+	if len(names) > 0 {
+		proxyCandidates = append(proxyCandidates, autoGroupNames...)
 		proxyCandidates = append(proxyCandidates, names...)
 	}
 	proxyCandidates = append(proxyCandidates, "DIRECT")
 
 	groups := []mihomoProxyGroup{
 		{
-			Name:    "Proxy",
+			Name:    ClientGroupProxy,
 			Type:    "select",
 			Proxies: proxyCandidates,
 		},
 	}
-
-	if len(names) > 0 {
-		groups = append(groups,
-			mihomoProxyGroup{
-				Name:      "Auto",
-				Type:      "url-test",
-				Proxies:   names,
-				URL:       DefaultURLTestURL,
-				Interval:  300,
-				Tolerance: 150,
-			},
-			mihomoProxyGroup{
-				Name:     "Fallback",
-				Type:     "fallback",
-				Proxies:  fallbackNames,
-				URL:      DefaultURLTestURL,
-				Interval: 300,
-			},
-		)
-	}
+	groups = append(groups, autoGroups...)
 
 	for _, tag := range presetServiceGroups(st) {
-		members := make([]string, 0, len(names)+4)
-		members = append(members, "Proxy")
+		members := make([]string, 0, len(autoGroupNames)+len(names)+2)
+		members = append(members, ClientGroupProxy)
 		if len(names) > 0 {
-			members = append(members, "Auto", "Fallback")
+			members = append(members, autoGroupNames...)
 			members = append(members, names...)
 		}
 		members = append(members, "DIRECT")
 		groups = append(groups, mihomoProxyGroup{
-			Name:    mihomoGroupName(tag),
+			Name:    clientGroupDisplayName(tag),
 			Type:    "select",
 			Proxies: members,
 		})
@@ -501,12 +548,12 @@ func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta) []mihomoPro
 
 	groups = append(groups,
 		mihomoProxyGroup{
-			Name:    "Direct",
+			Name:    ClientGroupDirect,
 			Type:    "select",
-			Proxies: []string{"DIRECT", "Proxy"},
+			Proxies: []string{"DIRECT", ClientGroupProxy},
 		},
 		mihomoProxyGroup{
-			Name:    "Reject",
+			Name:    ClientGroupReject,
 			Type:    "select",
 			Proxies: []string{"REJECT", "DIRECT"},
 		},
@@ -544,37 +591,7 @@ func buildMihomoRules(st *state.State) []string {
 }
 
 func mihomoTarget(outbound string) string {
-	switch strings.ToLower(strings.TrimSpace(outbound)) {
-	case routing.OutboundDirect:
-		return "DIRECT"
-	case routing.OutboundReject, routing.OutboundBlock:
-		return "REJECT"
-	case routing.OutboundProxy, "":
-		return "Proxy"
-	default:
-		return mihomoGroupName(outbound)
-	}
-}
-
-func mihomoGroupName(tag string) string {
-	switch strings.ToLower(strings.TrimSpace(tag)) {
-	case "ai":
-		return "AI"
-	case "media":
-		return "Media"
-	case "netflix":
-		return "Netflix"
-	case "disney":
-		return "Disney"
-	case "youtube":
-		return "YouTube"
-	case "telegram":
-		return "Telegram"
-	case "games":
-		return "Games"
-	default:
-		return tag
-	}
+	return clientGroupTarget(outbound)
 }
 
 func parseDurationSeconds(raw string) int {
