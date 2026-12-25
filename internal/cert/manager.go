@@ -78,26 +78,27 @@ type ResolvedCert struct {
 
 // CertStatus 描述证书看板的单条状态快照。
 type CertStatus struct {
-	Tag           string    `json:"tag"`
-	Kind          string    `json:"kind"` // "self_signed" | "provider" | "managed"
-	SourceType    string    `json:"source_type,omitempty"`
-	Mode          string    `json:"mode,omitempty"`
-	CertPath      string    `json:"cert_path,omitempty"`
-	KeyPath       string    `json:"key_path,omitempty"`
-	ProviderType  string    `json:"provider_type,omitempty"`
-	Domains       []string  `json:"domains,omitempty"`
-	KeyAlgorithm  string    `json:"key_algorithm,omitempty"`
-	DNSNames      []string  `json:"dns_names,omitempty"`
-	NotAfter      time.Time `json:"not_after,omitempty"`
-	DaysRemaining int       `json:"days_remaining"`
-	ExpiringSoon  bool      `json:"expiring_soon"`
-	Expired       bool      `json:"expired"`
-	SHA256        string    `json:"sha256,omitempty"`
-	PubKeySHA256  string    `json:"pubkey_sha256,omitempty"`
-	LastSyncAt    string    `json:"last_sync_at,omitempty"`
-	LastError     string    `json:"last_error,omitempty"`
-	BoundTargets  []string  `json:"bound_targets,omitempty"`
-	InspectError  string    `json:"inspect_error,omitempty"`
+	Tag            string    `json:"tag"`
+	Kind           string    `json:"kind"` // "self_signed" | "provider" | "managed"
+	SourceType     string    `json:"source_type,omitempty"`
+	Mode           string    `json:"mode,omitempty"`
+	CertPath       string    `json:"cert_path,omitempty"`
+	KeyPath        string    `json:"key_path,omitempty"`
+	ProviderType   string    `json:"provider_type,omitempty"`
+	Domains        []string  `json:"domains,omitempty"`
+	KeyAlgorithm   string    `json:"key_algorithm,omitempty"`
+	DNSNames       []string  `json:"dns_names,omitempty"`
+	NotAfter       time.Time `json:"not_after,omitempty"`
+	DaysRemaining  int       `json:"days_remaining"`
+	ExpiringSoon   bool      `json:"expiring_soon"`
+	Expired        bool      `json:"expired"`
+	SHA256         string    `json:"sha256,omitempty"`
+	PubKeySHA256   string    `json:"pubkey_sha256,omitempty"`
+	LastSyncAt     string    `json:"last_sync_at,omitempty"`
+	LastError      string    `json:"last_error,omitempty"`
+	BoundTargets   []string  `json:"bound_targets,omitempty"`
+	EnabledTargets []string  `json:"enabled_targets,omitempty"`
+	InspectError   string    `json:"inspect_error,omitempty"`
 }
 
 // ImportLocalOptions 描述本地证书导入参数。
@@ -225,12 +226,14 @@ func (m *Manager) ListStatus(st *state.State) []CertStatus {
 
 	ss := st.Certificates.SelfSigned
 	ssStatus := CertStatus{
-		Tag:          SelfSignedRef,
-		Kind:         "self_signed",
-		CertPath:     ss.CertPath,
-		KeyPath:      ss.KeyPath,
-		SHA256:       ss.SHA256,
-		BoundTargets: m.BoundTargets(st, SelfSignedRef),
+		Tag:            SelfSignedRef,
+		Kind:           "self_signed",
+		CertPath:       ss.CertPath,
+		KeyPath:        ss.KeyPath,
+		SHA256:         ss.SHA256,
+		PubKeySHA256:   ss.PubKeySHA256,
+		BoundTargets:   m.BoundTargets(st, SelfSignedRef),
+		EnabledTargets: m.EnabledBoundTargets(st, SelfSignedRef),
 	}
 	if ss.CertPath != "" && ss.KeyPath != "" {
 		if info, _, _, err := ParseKeyPairFile(ss.CertPath, ss.KeyPath, now); err == nil {
@@ -245,27 +248,30 @@ func (m *Manager) ListStatus(st *state.State) []CertStatus {
 		domains := make([]string, len(p.Domains))
 		copy(domains, p.Domains)
 		out = append(out, CertStatus{
-			Tag:          p.Tag,
-			Kind:         "provider",
-			ProviderType: p.Type,
-			Domains:      domains,
-			KeyAlgorithm: p.KeyType,
-			BoundTargets: m.BoundTargets(st, p.Tag),
+			Tag:            p.Tag,
+			Kind:           "provider",
+			ProviderType:   p.Type,
+			Domains:        domains,
+			KeyAlgorithm:   p.KeyType,
+			BoundTargets:   m.BoundTargets(st, p.Tag),
+			EnabledTargets: m.EnabledBoundTargets(st, p.Tag),
 		})
 	}
 
 	for _, mc := range st.Certificates.Managed {
 		ms := CertStatus{
-			Tag:          mc.Tag,
-			Kind:         "managed",
-			SourceType:   mc.SourceType,
-			Mode:         mc.Mode,
-			CertPath:     mc.CertPath,
-			KeyPath:      mc.KeyPath,
-			SHA256:       mc.SHA256,
-			LastSyncAt:   mc.LastSyncAt,
-			LastError:    mc.LastError,
-			BoundTargets: m.BoundTargets(st, mc.Tag),
+			Tag:            mc.Tag,
+			Kind:           "managed",
+			SourceType:     mc.SourceType,
+			Mode:           mc.Mode,
+			CertPath:       mc.CertPath,
+			KeyPath:        mc.KeyPath,
+			SHA256:         mc.SHA256,
+			PubKeySHA256:   mc.PubKeySHA256,
+			LastSyncAt:     mc.LastSyncAt,
+			LastError:      mc.LastError,
+			BoundTargets:   m.BoundTargets(st, mc.Tag),
+			EnabledTargets: m.EnabledBoundTargets(st, mc.Tag),
 		}
 		if mc.CertPath != "" && mc.KeyPath != "" {
 			if info, _, _, err := ParseKeyPairFile(mc.CertPath, mc.KeyPath, now); err == nil {
@@ -347,13 +353,14 @@ func (m *Manager) ImportLocal(st *state.State, opts ImportLocalOptions) (*CertIn
 	}
 
 	entry := state.ManagedCert{
-		Tag:        opts.Tag,
-		SourceType: "local",
-		Mode:       mode,
-		SHA256:     info.CertSHA256,
-		NotAfter:   info.NotAfter.UTC().Format(time.RFC3339),
-		LastSyncAt: now.Format(time.RFC3339),
-		LastError:  "",
+		Tag:          opts.Tag,
+		SourceType:   "local",
+		Mode:         mode,
+		SHA256:       info.CertSHA256,
+		PubKeySHA256: info.PubKeySHA256,
+		NotAfter:     info.NotAfter.UTC().Format(time.RFC3339),
+		LastSyncAt:   now.Format(time.RFC3339),
+		LastError:    "",
 	}
 
 	if mode == "copy" {
@@ -437,17 +444,18 @@ func (m *Manager) ImportRemote(ctx context.Context, st *state.State, opts Import
 	}
 
 	upsertManagedCert(st, state.ManagedCert{
-		Tag:        opts.Tag,
-		SourceType: sourceType,
-		Mode:       "copy",
-		CertPath:   dstCert,
-		KeyPath:    dstKey,
-		Remote:     &remoteCopy,
-		ETag:       fetchRes.ETag,
-		SHA256:     info.CertSHA256,
-		NotAfter:   info.NotAfter.UTC().Format(time.RFC3339),
-		LastSyncAt: now.Format(time.RFC3339),
-		LastError:  "",
+		Tag:          opts.Tag,
+		SourceType:   sourceType,
+		Mode:         "copy",
+		CertPath:     dstCert,
+		KeyPath:      dstKey,
+		Remote:       &remoteCopy,
+		ETag:         fetchRes.ETag,
+		SHA256:       info.CertSHA256,
+		PubKeySHA256: info.PubKeySHA256,
+		NotAfter:     info.NotAfter.UTC().Format(time.RFC3339),
+		LastSyncAt:   now.Format(time.RFC3339),
+		LastError:    "",
 	})
 	return info, nil
 }
@@ -516,6 +524,9 @@ func (m *Manager) SyncOne(ctx context.Context, st *state.State, tag string, opts
 		if fetchRes.ETag != "" {
 			entry.ETag = fetchRes.ETag
 		}
+		if entry.PubKeySHA256 == "" {
+			entry.PubKeySHA256 = info.PubKeySHA256
+		}
 		entry.LastSyncAt = now.Format(time.RFC3339)
 		entry.LastError = ""
 		res.Skipped = true
@@ -539,6 +550,7 @@ func (m *Manager) SyncOne(ctx context.Context, st *state.State, tag string, opts
 	if entry.SourceType == "local" && entry.Mode == "reference" {
 		// reference 模式由外部续期工具维护磁盘文件，同步仅校验并更新状态元数据。
 		entry.SHA256 = info.CertSHA256
+		entry.PubKeySHA256 = info.PubKeySHA256
 		entry.NotAfter = info.NotAfter.UTC().Format(time.RFC3339)
 		entry.LastSyncAt = now.Format(time.RFC3339)
 		entry.LastError = ""
@@ -554,6 +566,7 @@ func (m *Manager) SyncOne(ctx context.Context, st *state.State, tag string, opts
 		entry.KeyPath = keyPath
 		entry.ETag = fetchRes.ETag
 		entry.SHA256 = info.CertSHA256
+		entry.PubKeySHA256 = info.PubKeySHA256
 		entry.NotAfter = info.NotAfter.UTC().Format(time.RFC3339)
 		entry.LastSyncAt = now.Format(time.RFC3339)
 		entry.LastError = ""
@@ -703,6 +716,11 @@ func (m *Manager) Remove(st *state.State, tag string, force bool) error {
 		clearCertRef(st, tag)
 	}
 	return nil
+}
+
+// EnabledBoundTargets 返回引用指定证书 tag 且当前处于启用状态的目标列表。
+func (m *Manager) EnabledBoundTargets(st *state.State, tag string) []string {
+	return m.enabledBoundTargets(st, tag)
 }
 
 func (m *Manager) enabledBoundTargets(st *state.State, tag string) []string {

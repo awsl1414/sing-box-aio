@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -55,8 +56,8 @@ type SelfSignOptions struct {
 // SelfSignResult 返回自签证书生成结果与双 SHA-256 指纹。
 //
 // 指纹格式说明（兼容 sing-box 1.14+）：
-//   - SHA256：叶子证书 DER 字节（leaf.Raw）的 SHA-256 小写十六进制字符串（64 位无冒号），对应 certificate_sha256。
-//   - PubKeySHA256：叶子证书 SPKI DER 字节（leaf.RawSubjectPublicKeyInfo）的 SHA-256 小写十六进制字符串（64 位无冒号），对应 certificate_public_key_sha256。
+//   - SHA256：叶子证书 DER 字节（leaf.Raw）的 SHA-256 小写十六进制字符串（64 位无冒号），供 Mihomo fingerprint / URI pinSHA256 与幂等校验使用。
+//   - PubKeySHA256：叶子证书 SPKI DER 字节（leaf.RawSubjectPublicKeyInfo）的 SHA-256 标准 Base64 字符串（44 字符），对应 sing-box 1.14+ certificate_public_key_sha256。
 type SelfSignResult struct {
 	CertPath     string    `json:"cert_path"`
 	KeyPath      string    `json:"key_path"`
@@ -139,7 +140,7 @@ func GenerateSelfSignedPEM(sni string, validDays int, now time.Time) (*SelfSignR
 		CertPEM:      certPEM,
 		KeyPEM:       keyPEM,
 		SHA256:       sha256Hex(leaf.Raw),
-		PubKeySHA256: sha256Hex(leaf.RawSubjectPublicKeyInfo),
+		PubKeySHA256: sha256Base64(leaf.RawSubjectPublicKeyInfo),
 		SNI:          sni,
 		NotBefore:    leaf.NotBefore,
 		NotAfter:     leaf.NotAfter,
@@ -178,6 +179,11 @@ func GenerateSelfSigned(opts SelfSignOptions) (*SelfSignResult, error) {
 func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+func sha256Base64(data []byte) string {
+	sum := sha256.Sum256(data)
+	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
 // writeCertPairAtomic 先在目标目录写好两个临时文件并锁定权限与 fsync，再依次原子替换；

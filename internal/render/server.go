@@ -2,6 +2,7 @@ package render
 
 import (
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net"
 	"path"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
 	"github.com/awsl1414/sing-box-aio/internal/protocol"
+	"github.com/awsl1414/sing-box-aio/internal/routing"
 	"github.com/awsl1414/sing-box-aio/internal/state"
 )
 
@@ -20,8 +22,8 @@ const (
 	// DefaultHTTPClientTag 是用于拉取远程 .srs 规则集的显式 HTTP 客户端标签。
 	DefaultHTTPClientTag = "http-client-direct"
 
-	// DefaultWARPEndpointTag 是 WARP WireGuard 顶层 endpoint 的默认标签。
-	DefaultWARPEndpointTag = "warp-ep"
+	// DefaultWARPEndpointTag 是 WARP WireGuard 顶层 endpoint 的默认标签（与 routing.OutboundWARP 精确一致）。
+	DefaultWARPEndpointTag = "warp"
 
 	// DefaultWARPPeerPublicKey 是 Cloudflare WARP 服务端官方 WireGuard 公钥（非用户账户凭据）。
 	DefaultWARPPeerPublicKey = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
@@ -126,7 +128,10 @@ func RenderServerConfig(st *state.State, opts ServerRenderOptions) ([]byte, erro
 		return nil, err
 	}
 
-	route := buildRoute(st, opts)
+	route, err := buildRoute(st, opts)
+	if err != nil {
+		return nil, err
+	}
 	experimental := buildExperimental(st, opts)
 
 	cfg := map[string]any{
@@ -219,8 +224,23 @@ func buildCertificateProviders(st *state.State) ([]map[string]any, error) {
 			if mapped := mapACMEKeyType(kt); mapped != "" {
 				provider["key_type"] = mapped
 			}
+			if email := strings.TrimSpace(p.Email); email != "" {
+				provider["email"] = email
+			}
+			if dataDir := strings.TrimSpace(p.DataDirectory); dataDir != "" {
+				provider["data_directory"] = dataDir
+			}
 			if p.Challenge == "dns01" {
 				provider["disable_http_challenge"] = true
+				if dnsProvider := strings.TrimSpace(p.DNSProvider); dnsProvider != "" {
+					dns01 := map[string]any{
+						"provider": dnsProvider,
+					}
+					if dnsToken := strings.TrimSpace(p.DNSAPIToken); dnsToken != "" {
+						dns01["api_token"] = dnsToken
+					}
+					provider["dns01_challenge"] = dns01
+				}
 			}
 		case "cloudflare_origin_ca":
 			// sing-box 1.14 官方注册名为 cloudflare-origin-ca（连字符）。
@@ -229,6 +249,12 @@ func buildCertificateProviders(st *state.State) ([]map[string]any, error) {
 				provider["request_type"] = "origin-rsa"
 			} else {
 				provider["request_type"] = "origin-ecc"
+			}
+			if key := strings.TrimSpace(p.OriginCAKey); key != "" {
+				provider["origin_ca_key"] = key
+			}
+			if dataDir := strings.TrimSpace(p.DataDirectory); dataDir != "" {
+				provider["data_directory"] = dataDir
 			}
 		default:
 			return nil, app.ValidationError("cert_provider_invalid", fmt.Sprintf("unsupported certificate provider type %q", p.Type), nil)
@@ -266,10 +292,15 @@ func buildServerInbounds(st *state.State, reg *protocol.Registry, resolver proto
 		for _, in := range built {
 			if tlsObj, ok := in["tls"].(map[string]any); ok {
 				if echObj, ok := tlsObj["ech"].(map[string]any); ok && echObj["enabled"] == true {
-					if opts.ECHKeyPath != "" {
-						echObj["key_path"] = opts.ECHKeyPath
-					} else if len(opts.ECHKeys) > 0 {
+					switch {
+					case strings.TrimSpace(opts.ECHKeyPath) != "":
+						echObj["key_path"] = strings.TrimSpace(opts.ECHKeyPath)
+					case len(opts.ECHKeys) > 0:
 						echObj["key"] = opts.ECHKeys
+					case strings.TrimSpace(st.Protocols.VLESSHTTPUpgradeECH.ECHKey) != "":
+						echObj["key"] = parseECHKeyLines(st.Protocols.VLESSHTTPUpgradeECH.ECHKey)
+					default:
+						return nil, app.ValidationError("ech_key_missing", "vless_httpupgrade_ech has ech_enabled=true but no ECH key or key_path is configured", nil)
 					}
 				}
 			}
@@ -282,9 +313,12 @@ func buildServerInbounds(st *state.State, reg *protocol.Registry, resolver proto
 		if strings.TrimSpace(cf.Token) == "" {
 			return nil, app.ValidationError("cloudflared_missing_token", "tunnel.cloudflared.token must not be empty when enabled", nil)
 		}
-		proto := strings.TrimSpace(cf.Protocol)
+		proto := strings.ToLower(strings.TrimSpace(cf.Protocol))
 		if proto == "" {
 			proto = "auto"
+		}
+		if cf.PostQuantum && (proto == "http2" || proto == "h2mux") {
+			return nil, app.ValidationError("cloudflared_invalid_post_quantum", fmt.Sprintf("tunnel.cloudflared.post_quantum is only compatible with protocol \"auto\" or \"quic\", got %q", cf.Protocol), nil)
 		}
 		inbounds = append(inbounds, map[string]any{
 			"type":         "cloudflared",
@@ -383,11 +417,18 @@ func buildOutbounds(st *state.State) ([]map[string]any, error) {
 		if strings.TrimSpace(ext.Tag) == "" || strings.TrimSpace(ext.Type) == "" {
 			return nil, app.ValidationError("external_outbound_invalid", fmt.Sprintf("routing.external_outbounds[%d] requires non-empty tag and type", i), nil)
 		}
-		if ext.Type == "dns" {
+		obType := strings.ToLower(strings.TrimSpace(ext.Type))
+		if obType == "dns" {
 			return nil, app.ValidationError("external_outbound_forbidden", fmt.Sprintf("routing.external_outbounds[%d] cannot use removed legacy type \"dns\"", i), nil)
 		}
+		if obType == "wireguard" {
+			return nil, app.ValidationError("external_outbound_forbidden", fmt.Sprintf("routing.external_outbounds[%d] cannot use deprecated outbound type \"wireguard\" (WARP/WireGuard must use top-level endpoints)", i), nil)
+		}
+		if obType != "socks" && obType != "http" {
+			return nil, app.ValidationError("external_outbound_invalid", fmt.Sprintf("routing.external_outbounds[%d] unsupported type %q (allowed: socks, http)", i, ext.Type), nil)
+		}
 		ob := map[string]any{
-			"type": ext.Type,
+			"type": obType,
 			"tag":  ext.Tag,
 		}
 		if ext.Server != "" {
@@ -413,15 +454,14 @@ func buildOutbounds(st *state.State) ([]map[string]any, error) {
 	return outbounds, nil
 }
 
-func buildRoute(st *state.State, opts ServerRenderOptions) map[string]any {
+func buildRoute(st *state.State, opts ServerRenderOptions) (map[string]any, error) {
 	rules := []map[string]any{
 		{"action": "sniff"},
 	}
 	if s := strings.TrimSpace(st.Routing.IPStrategy); s != "" {
 		rules = append(rules, map[string]any{
-			"action":     "resolve",
-			"strategy":   s,
-			"route_only": true,
+			"action":   "resolve",
+			"strategy": s,
 		})
 	}
 	rules = append(rules, map[string]any{
@@ -481,18 +521,22 @@ func buildRoute(st *state.State, opts ServerRenderOptions) map[string]any {
 		}
 		ruleSets := make([]map[string]any, 0, len(referencedSets))
 		for _, tag := range referencedSets {
+			rsURL, err := resolveRuleSetURL(st, tag, opts.RuleSetURLs)
+			if err != nil {
+				return nil, err
+			}
 			ruleSets = append(ruleSets, map[string]any{
 				"type":         "remote",
 				"tag":          tag,
 				"format":       "binary",
-				"url":          resolveRuleSetURL(st, tag, opts.RuleSetURLs),
+				"url":          rsURL,
 				"initial_path": path.Join(cacheDir, tag+".srs"),
 			})
 		}
 		route["rule_set"] = ruleSets
 	}
 
-	return route
+	return route, nil
 }
 
 func buildMatchRule(ruleSets, domains, ipCIDRs []string, outbound string) (map[string]any, bool) {
@@ -522,29 +566,54 @@ func buildMatchRule(ruleSets, domains, ipCIDRs []string, outbound string) (map[s
 	return rule, true
 }
 
-func resolveRuleSetURL(st *state.State, tag string, overrides map[string]string) string {
+func resolveRuleSetURL(st *state.State, tag string, overrides map[string]string) (string, error) {
 	if overrides != nil {
 		if u := strings.TrimSpace(overrides[tag]); u != "" {
-			return u
+			return u, nil
 		}
 	}
-	rs := st.Routing.Ruleset
-	if rs.Provider == "custom" && strings.Contains(rs.CustomTemplates.SRS, "{tag}") {
-		return strings.ReplaceAll(rs.CustomTemplates.SRS, "{tag}", tag)
+	cfg := st.Routing.Ruleset
+	// 服务端自身不回环请求本机 self-hosted 规则集入口，与 routing.SyncRulesets 保持一致。
+	if strings.EqualFold(strings.TrimSpace(cfg.Mirror), routing.MirrorSelfHosted) {
+		cfg.Mirror = routing.MirrorGitHub
 	}
-	var base string
-	if rs.Provider == "metacubex" {
-		base = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/" + tag + ".srs"
-	} else {
-		base = "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/" + tag + ".srs"
+	rs, err := routing.ResolveRuleset(tag, cfg, st.Subscription.Server.PublicURL, st.Subscription.Server.Token)
+	if err != nil {
+		return "", app.ValidationError("ruleset_resolve_failed", fmt.Sprintf("resolve server ruleset %q: %v", tag, err), err)
 	}
-	if rs.Mirror == "jsdelivr" && rs.Provider != "metacubex" {
-		return "https://cdn.jsdelivr.net/gh/DustinWin/ruleset_geodata@sing-box-ruleset/" + tag + ".srs"
+	return rs.SRSURL, nil
+}
+
+// parseECHKeyLines 将 ECH 私钥或配置文本转换为 sing-box 所需的字符串切片；
+// 对 PEM 块保持完整性避免拆行破坏格式，对非 PEM 文本按行拆分并剔除空行。
+func parseECHKeyLines(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
 	}
-	if prefix := strings.TrimSpace(rs.CustomMirrorPrefix); prefix != "" && rs.Mirror == "custom_url" {
-		return strings.TrimRight(prefix, "/") + "/" + base
+	if strings.Contains(trimmed, "-----BEGIN ") {
+		var blocks []string
+		rest := []byte(trimmed)
+		for {
+			block, next := pem.Decode(rest)
+			if block == nil {
+				break
+			}
+			blocks = append(blocks, strings.TrimSpace(string(pem.EncodeToMemory(block))))
+			rest = next
+		}
+		if len(blocks) > 0 {
+			return blocks
+		}
+		return []string{trimmed}
 	}
-	return base
+	var lines []string
+	for _, line := range strings.Split(trimmed, "\n") {
+		if l := strings.TrimSpace(line); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	return lines
 }
 
 func buildExperimental(st *state.State, opts ServerRenderOptions) map[string]any {

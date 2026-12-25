@@ -349,6 +349,18 @@ func TestSystemdServiceAndSchedule(t *testing.T) {
 	if !strings.Contains(string(subUnit), "sub-server") {
 		t.Fatalf("unexpected sub unit:\n%s", subUnit)
 	}
+	if !strings.Contains(string(subUnit), "ExecReload=/bin/kill -HUP $MAINPID") {
+		t.Fatalf("sub unit missing ExecReload=/bin/kill -HUP $MAINPID:\n%s", subUnit)
+	}
+
+	// 含空格路径应安全加双引号。
+	spacedSpec := DefaultSubServerServiceSpec("/opt/my bin/sing-box-aio", "/etc/my state/state.json")
+	if !strings.Contains(spacedSpec.ExecStart, `"/opt/my bin/sing-box-aio"`) || !strings.Contains(spacedSpec.ExecStart, `"/etc/my state/state.json"`) {
+		t.Fatalf("expected quoted paths in ExecStart, got %q", spacedSpec.ExecStart)
+	}
+	if cmd, args := splitExecStart(spacedSpec.ExecStart); cmd != "/opt/my bin/sing-box-aio" || !strings.HasPrefix(args, "--state ") {
+		t.Fatalf("splitExecStart failed on quoted binary: cmd=%q args=%q", cmd, args)
+	}
 
 	// 控制、状态与日志
 	for _, fn := range []func(context.Context, string) error{mgr.Start, mgr.Restart, mgr.Reload, mgr.Stop} {

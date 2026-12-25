@@ -185,16 +185,16 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 
 	if cfg := st.Protocols.Hysteria2; cfg.Enabled && allowsProto(filter, "hysteria2") {
 		tag := nodeLabel(st, opts, "hysteria2")
-		sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+		sni, _, pin := resolveClientCertInfo(st, cfg.CertRef)
 		ob := map[string]any{
 			"type":     "hysteria2",
 			"tag":      tag,
 			"server":   serverAddr,
 			"password": cfg.Password,
-			"tls":      buildClientTLS(sni, sha, []string{"h3"}),
+			"tls":      buildClientTLS(sni, pin, []string{"h3"}),
 		}
-		if hops := normalizeHopPortsDash(cfg.HopPorts); len(hops) > 0 {
-			// sing-box Hysteria-2 出站中 server_ports 与 server_port 互斥，且端口范围使用连字符。
+		if hops := normalizeHopPortsColon(cfg.HopPorts); len(hops) > 0 {
+			// sing-box 1.14+ Hysteria-2 出站中 server_ports 与 server_port 互斥，且端口范围必须使用冒号分隔（如 "20000:30000"）。
 			ob["server_ports"] = hops
 			if interval, maxInterval := resolveHopIntervals(cfg.HopIntervalMax); maxInterval != "" {
 				ob["hop_interval"] = interval
@@ -226,19 +226,19 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 
 	if cfg := st.Protocols.AnyTLS; cfg.Enabled && allowsProto(filter, "anytls") {
 		tag := nodeLabel(st, opts, "anytls")
-		sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+		sni, _, pin := resolveClientCertInfo(st, cfg.CertRef)
 		appendNode(tag, map[string]any{
 			"type":        "anytls",
 			"tag":         tag,
 			"server":      serverAddr,
 			"server_port": cfg.Port,
 			"password":    cfg.Password,
-			"tls":         buildClientTLS(sni, sha, nil),
+			"tls":         buildClientTLS(sni, pin, nil),
 		})
 	}
 
 	if cfg := st.Protocols.TUICv5; cfg.Enabled && allowsProto(filter, "tuic_v5") {
-		sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+		sni, _, pin := resolveClientCertInfo(st, cfg.CertRef)
 		makeTUIC := func(tag string, port int) map[string]any {
 			return map[string]any{
 				"type":               "tuic",
@@ -250,7 +250,7 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 				"congestion_control": "bbr",
 				"udp_relay_mode":     "native",
 				"heartbeat":          "10s",
-				"tls":                buildClientTLS(sni, sha, []string{"h3"}),
+				"tls":                buildClientTLS(sni, pin, []string{"h3"}),
 			}
 		}
 		primaryTag := nodeLabel(st, opts, "tuic-v5")
@@ -290,18 +290,18 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 			"transport":   transport,
 		}
 		if cfg.TLS {
-			sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+			sni, _, pin := resolveClientCertInfo(st, cfg.CertRef)
 			if host := strings.TrimSpace(cfg.CDNHost); host != "" {
 				sni = host
 			}
-			ob["tls"] = buildClientTLS(sni, sha, nil)
+			ob["tls"] = buildClientTLS(sni, pin, nil)
 		}
 		appendNode(tag, ob)
 	}
 
 	if cfg := st.Protocols.Naive; cfg.Enabled && allowsProto(filter, "naive") {
 		tag := nodeLabel(st, opts, "naive")
-		sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+		sni, _, pin := resolveClientCertInfo(st, cfg.CertRef)
 		ob := map[string]any{
 			"type":        "naive",
 			"tag":         tag,
@@ -310,7 +310,7 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 			"username":    cfg.Username,
 			"password":    cfg.Password,
 			"quic":        cfg.QUIC,
-			"tls":         buildClientTLS(sni, sha, nil),
+			"tls":         buildClientTLS(sni, pin, nil),
 		}
 		appendNode(tag, ob)
 	}
@@ -361,14 +361,17 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 		if host := strings.TrimSpace(cfg.CDNHost); host != "" {
 			transport["host"] = host
 		}
-		sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+		sni, _, pin := resolveClientCertInfo(st, cfg.CertRef)
 		if host := strings.TrimSpace(cfg.CDNHost); host != "" {
 			sni = host
 		}
-		tls := buildClientTLS(sni, sha, nil)
+		tls := buildClientTLS(sni, pin, nil)
 		if cfg.ECHEnabled {
 			ech := map[string]any{
 				"enabled": true,
+			}
+			if cfgs := parseECHKeyLines(cfg.ECHConfig); len(cfgs) > 0 {
+				ech["config"] = cfgs
 			}
 			if sni != "" {
 				ech["query_server_name"] = sni

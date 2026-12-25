@@ -59,34 +59,41 @@ type CertificatesConfig struct {
 
 // SelfSignedCertConfig 描述内置 ECDSA P-256 自签证书信息。
 type SelfSignedCertConfig struct {
-	CertPath string `json:"cert_path"`
-	KeyPath  string `json:"key_path"`
-	SHA256   string `json:"sha256"`
-	SNI      string `json:"sni"`
+	CertPath     string `json:"cert_path"`
+	KeyPath      string `json:"key_path"`
+	SHA256       string `json:"sha256"`
+	PubKeySHA256 string `json:"pubkey_sha256,omitempty"`
+	SNI          string `json:"sni"`
 }
 
 // CertProvider 对应 sing-box 1.14+ 顶层 certificate_providers 条目。
 type CertProvider struct {
-	Tag       string   `json:"tag"`
-	Type      string   `json:"type"`
-	Domains   []string `json:"domains"`
-	KeyType   string   `json:"key_type"`
-	Challenge string   `json:"challenge"`
+	Tag           string   `json:"tag"`
+	Type          string   `json:"type"`
+	Domains       []string `json:"domains"`
+	KeyType       string   `json:"key_type"`
+	Challenge     string   `json:"challenge"`
+	Email         string   `json:"email,omitempty"`
+	DataDirectory string   `json:"data_directory,omitempty"`
+	DNSProvider   string   `json:"dns_provider,omitempty"`
+	DNSAPIToken   string   `json:"dns_api_token,omitempty"`
+	OriginCAKey   string   `json:"origin_ca_key,omitempty"`
 }
 
 // ManagedCert 描述本地导入或 HTTP/WebDAV/S3 网络拉取的托管证书。
 type ManagedCert struct {
-	Tag        string             `json:"tag"`
-	SourceType string             `json:"source_type"`
-	Mode       string             `json:"mode"`
-	CertPath   string             `json:"cert_path"`
-	KeyPath    string             `json:"key_path"`
-	Remote     *ManagedCertRemote `json:"remote,omitempty"`
-	ETag       string             `json:"etag"`
-	SHA256     string             `json:"sha256"`
-	NotAfter   string             `json:"not_after"`
-	LastSyncAt string             `json:"last_sync_at"`
-	LastError  string             `json:"last_error"`
+	Tag          string             `json:"tag"`
+	SourceType   string             `json:"source_type"`
+	Mode         string             `json:"mode"`
+	CertPath     string             `json:"cert_path"`
+	KeyPath      string             `json:"key_path"`
+	Remote       *ManagedCertRemote `json:"remote,omitempty"`
+	ETag         string             `json:"etag"`
+	SHA256       string             `json:"sha256"`
+	PubKeySHA256 string             `json:"pubkey_sha256,omitempty"`
+	NotAfter     string             `json:"not_after"`
+	LastSyncAt   string             `json:"last_sync_at"`
+	LastError    string             `json:"last_error"`
 }
 
 // ManagedCertRemote 描述远端证书拉取参数；敏感凭据仅落盘于 0600 的 state.json。
@@ -208,6 +215,8 @@ type VLESSHTTPUpgradeECHEntry struct {
 	Path       string `json:"path"`
 	CertRef    string `json:"cert_ref"`
 	ECHEnabled bool   `json:"ech_enabled"`
+	ECHKey     string `json:"ech_key,omitempty"`
+	ECHConfig  string `json:"ech_config,omitempty"`
 	CDNHost    string `json:"cdn_host"`
 	CDNAddress string `json:"cdn_address"`
 }
@@ -277,7 +286,7 @@ type WARPConfig struct {
 	Endpoint   string `json:"endpoint"`
 }
 
-// ExternalOutbound 描述用户接入的自定义外部出口（SOCKS5/HTTP/WireGuard 等）。
+// ExternalOutbound 描述用户接入的自定义外部出口（SOCKS5/HTTP；WARP/WireGuard 必须走顶层 endpoints）。
 type ExternalOutbound struct {
 	Tag        string         `json:"tag"`
 	Type       string         `json:"type"`

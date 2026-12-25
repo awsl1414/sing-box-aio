@@ -92,11 +92,29 @@ func ParseAndInspectAt(certPEM, keyPEM []byte, now time.Time) (*CertInfo, error)
 		NotAfter:      leaf.NotAfter.UTC(),
 		KeyAlgorithm:  DetectKeyAlgorithm(leaf.PublicKey),
 		CertSHA256:    sha256Hex(leaf.Raw),
-		PubKeySHA256:  sha256Hex(leaf.RawSubjectPublicKeyInfo),
+		PubKeySHA256:  sha256Base64(leaf.RawSubjectPublicKeyInfo),
 		DaysRemaining: daysRemaining(leaf.NotAfter, now),
 		SerialNumber:  leaf.SerialNumber.Text(16),
 		ChainLength:   len(chain),
 	}, nil
+}
+
+// PubKeySHA256Base64FromFile 从磁盘上的 PEM 证书文件读取叶子证书并派生标准 Base64 SPKI SHA-256 指纹。
+func PubKeySHA256Base64FromFile(certPath string) (string, error) {
+	data, err := os.ReadFile(certPath)
+	if err != nil {
+		return "", app.SystemError("cert_read_failed", fmt.Sprintf("读取证书文件 %s 失败", certPath), err)
+	}
+	return ExtractPubKeySHA256Base64(data)
+}
+
+// ExtractPubKeySHA256Base64 解析 PEM 证书链并返回叶子证书 SPKI DER 的标准 Base64 SHA-256 指纹。
+func ExtractPubKeySHA256Base64(certPEM []byte) (string, error) {
+	chain, err := parseCertChain(certPEM)
+	if err != nil {
+		return "", err
+	}
+	return sha256Base64(chain[0].RawSubjectPublicKeyInfo), nil
 }
 
 // ParseKeyPairFile 读取并解析磁盘上的证书与私钥文件对。

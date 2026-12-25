@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
+	"github.com/awsl1414/sing-box-aio/internal/cert"
 	"github.com/awsl1414/sing-box-aio/internal/routing"
 	"github.com/awsl1414/sing-box-aio/internal/state"
 )
@@ -84,28 +86,54 @@ func formatHostPort(host string, port int) string {
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
-// resolveClientCertInfo 解析节点引用的 TLS 证书 SNI 与可用于客户端钉扎的 SHA-256 指纹（小写无冒号）。
-// 原生 ACME / Origin CA provider 由公信或指定 CA 签发，不附加本地自签指纹钉扎。
-func resolveClientCertInfo(st *state.State, certRef string) (sni string, sha256Hex string) {
+// resolveClientCertInfo 解析节点引用的 TLS 证书 SNI、叶子证书 SHA-256 指纹（小写无冒号 hex，供 Mihomo/URI）
+// 以及 SPKI DER SHA-256 指纹（标准 Base64，供 sing-box 1.14+ certificate_public_key_sha256）。
+// 若状态缺少 PubKeySHA256 但 cert_path 可读，则现场派生 Base64 SPKI 指纹；原生 ACME / Origin CA provider 不附加本地钉扎。
+func resolveClientCertInfo(st *state.State, certRef string) (sni, sha256Hex, pubKeySHA256Base64 string) {
 	ref := strings.TrimSpace(certRef)
 	if ref == "" || ref == "self_signed" {
 		ss := st.Certificates.SelfSigned
-		return strings.TrimSpace(ss.SNI), normalizeSHA256Hex(ss.SHA256)
+		return strings.TrimSpace(ss.SNI), normalizeSHA256Hex(ss.SHA256), resolvePubKeySHA256Pin(ss.PubKeySHA256, ss.CertPath)
 	}
 	for _, p := range st.Certificates.Providers {
 		if p.Tag == ref {
 			if len(p.Domains) > 0 {
-				return strings.TrimSpace(p.Domains[0]), ""
+				return strings.TrimSpace(p.Domains[0]), "", ""
 			}
-			return "", ""
+			return "", "", ""
 		}
 	}
 	for _, m := range st.Certificates.Managed {
 		if m.Tag == ref {
-			return "", normalizeSHA256Hex(m.SHA256)
+			return "", normalizeSHA256Hex(m.SHA256), resolvePubKeySHA256Pin(m.PubKeySHA256, m.CertPath)
 		}
 	}
-	return "", ""
+	return "", "", ""
+}
+
+func resolvePubKeySHA256Pin(stored, certPath string) string {
+	if pin := normalizePubKeySHA256Base64(stored); pin != "" {
+		return pin
+	}
+	if p := strings.TrimSpace(certPath); p != "" {
+		if derived, err := cert.PubKeySHA256Base64FromFile(p); err == nil {
+			return normalizePubKeySHA256Base64(derived)
+		}
+	}
+	return ""
+}
+
+// normalizePubKeySHA256Base64 校验并返回规范的 32 字节标准 Base64 字符串（44 字符），拒绝 hex 等非法值。
+func normalizePubKeySHA256Base64(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	decoded, err := base64.StdEncoding.DecodeString(trimmed)
+	if err != nil || len(decoded) != 32 {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(decoded)
 }
 
 func normalizeSHA256Hex(raw string) string {
@@ -113,7 +141,7 @@ func normalizeSHA256Hex(raw string) string {
 	return strings.ToLower(cleaned)
 }
 
-// normalizeHopPortsDash 将 "20000:30000" 形式的端口段统一规范化为 sing-box / Mihomo / Hy2 URI 要求的连字符形式 "20000-30000"。
+// normalizeHopPortsDash 将 "20000:30000" 形式的端口段统一规范化为 Mihomo / Hy2 URI 要求的连字符形式 "20000-30000"。
 func normalizeHopPortsDash(ports []string) []string {
 	if len(ports) == 0 {
 		return nil
@@ -125,6 +153,25 @@ func normalizeHopPortsDash(ports []string) []string {
 			continue
 		}
 		out = append(out, strings.ReplaceAll(trimmed, ":", "-"))
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// normalizeHopPortsColon 将 "20000-30000" 形式的端口段统一规范化为 sing-box 1.14+ Hysteria-2 server_ports 要求的冒号形式 "20000:30000"。
+func normalizeHopPortsColon(ports []string) []string {
+	if len(ports) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ports))
+	for _, p := range ports {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		out = append(out, strings.ReplaceAll(trimmed, "-", ":"))
 	}
 	if len(out) == 0 {
 		return nil
@@ -322,7 +369,7 @@ func isIPRuleset(tag string) bool {
 	return strings.HasSuffix(strings.ToLower(tag), "ip")
 }
 
-func buildClientTLS(serverName, sha256Hex string, alpn []string) map[string]any {
+func buildClientTLS(serverName, pubKeySHA256Base64 string, alpn []string) map[string]any {
 	tls := map[string]any{
 		"enabled": true,
 	}
@@ -332,8 +379,8 @@ func buildClientTLS(serverName, sha256Hex string, alpn []string) map[string]any 
 	if len(alpn) > 0 {
 		tls["alpn"] = alpn
 	}
-	if sha256Hex != "" {
-		tls["certificate_sha256"] = []string{sha256Hex}
+	if pin := normalizePubKeySHA256Base64(pubKeySHA256Base64); pin != "" {
+		tls["certificate_public_key_sha256"] = []string{pin}
 	}
 	return tls
 }

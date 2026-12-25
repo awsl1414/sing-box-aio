@@ -37,7 +37,26 @@ const (
 	defaultIdleTimeout       = 60 * time.Second
 )
 
-var validRuleFilePattern = regexp.MustCompile(`^[a-z0-9_-]+\.(srs|mrs)$`)
+var validRuleTagPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+
+func isValidRuleFileName(fileName string) bool {
+	var tag string
+	switch {
+	case strings.HasSuffix(fileName, ".srs"):
+		tag = strings.TrimSuffix(fileName, ".srs")
+	case strings.HasSuffix(fileName, ".mrs"):
+		tag = strings.TrimSuffix(fileName, ".mrs")
+	default:
+		return false
+	}
+	if tag == "" || strings.HasPrefix(tag, ".") || strings.Contains(tag, "..") {
+		return false
+	}
+	if err := routing.ValidateRulesetTag(tag); err != nil {
+		return false
+	}
+	return validRuleTagPattern.MatchString(tag)
+}
 
 // Options 配置独立 HTTP/TLS 订阅守护服务。
 type Options struct {
@@ -498,7 +517,7 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, snap *subSn
 		return
 	}
 	fileName := parts[1]
-	if !validRuleFilePattern.MatchString(fileName) {
+	if !isValidRuleFileName(fileName) {
 		http.NotFound(w, r)
 		return
 	}

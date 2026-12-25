@@ -46,7 +46,7 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 	}
 
 	if cfg := st.Protocols.Hysteria2; cfg.Enabled && allowsProto(filter, "hysteria2") {
-		sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
 		q := url.Values{}
 		if sni != "" {
 			q.Set("sni", sni)
@@ -72,7 +72,7 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 	}
 
 	if cfg := st.Protocols.AnyTLS; cfg.Enabled && allowsProto(filter, "anytls") {
-		sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
 		q := url.Values{}
 		if sni != "" {
 			q.Set("sni", sni)
@@ -91,7 +91,7 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 	}
 
 	if cfg := st.Protocols.TUICv5; cfg.Enabled && allowsProto(filter, "tuic_v5") {
-		sni, _ := resolveClientCertInfo(st, cfg.CertRef)
+		sni, _, _ := resolveClientCertInfo(st, cfg.CertRef)
 		makeTUICLink := func(label string, port int) string {
 			q := url.Values{}
 			q.Set("congestion_control", "bbr")
@@ -124,7 +124,7 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 		if wsPath == "" {
 			wsPath = "/ws"
 		}
-		sni, _ := resolveClientCertInfo(st, cfg.CertRef)
+		sni, _, _ := resolveClientCertInfo(st, cfg.CertRef)
 		hostHeader := strings.TrimSpace(cfg.CDNHost)
 		if hostHeader != "" {
 			sni = hostHeader
@@ -156,7 +156,7 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 	}
 
 	if cfg := st.Protocols.Naive; cfg.Enabled && allowsProto(filter, "naive") {
-		sni, _ := resolveClientCertInfo(st, cfg.CertRef)
+		sni, _, _ := resolveClientCertInfo(st, cfg.CertRef)
 		host := serverAddr
 		if sni != "" {
 			host = sni
@@ -200,7 +200,7 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 		if huPath == "" {
 			huPath = "/hu"
 		}
-		sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
 		hostHeader := strings.TrimSpace(cfg.CDNHost)
 		if hostHeader != "" {
 			sni = hostHeader

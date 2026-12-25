@@ -159,7 +159,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, serverAddr st
 
 	if cfg := st.Protocols.Hysteria2; cfg.Enabled && allowsProto(filter, "hysteria2") {
 		name := nodeLabel(st, opts, "hysteria2")
-		sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
 		p := map[string]any{
 			"name":     name,
 			"type":     "hysteria2",
@@ -183,13 +183,21 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, serverAddr st
 		if cfg.Obfs.Type != "" && cfg.Obfs.Password != "" {
 			p["obfs"] = cfg.Obfs.Type
 			p["obfs-password"] = cfg.Obfs.Password
+			if cfg.Obfs.Type == "gecko" {
+				if cfg.Obfs.MinPacketSize > 0 {
+					p["obfs-min-packet-size"] = cfg.Obfs.MinPacketSize
+				}
+				if cfg.Obfs.MaxPacketSize > 0 {
+					p["obfs-max-packet-size"] = cfg.Obfs.MaxPacketSize
+				}
+			}
 		}
 		appendProxy(name, p)
 	}
 
 	if cfg := st.Protocols.AnyTLS; cfg.Enabled && allowsProto(filter, "anytls") {
 		name := nodeLabel(st, opts, "anytls")
-		sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
 		p := map[string]any{
 			"name":     name,
 			"type":     "anytls",
@@ -208,7 +216,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, serverAddr st
 	}
 
 	if cfg := st.Protocols.TUICv5; cfg.Enabled && allowsProto(filter, "tuic_v5") {
-		sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
 		makeTUIC := func(name string, port int) map[string]any {
 			p := map[string]any{
 				"name":                  name,
@@ -269,7 +277,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, serverAddr st
 			"ws-opts": wsOpts,
 		}
 		if cfg.TLS {
-			sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+			sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
 			if host := strings.TrimSpace(cfg.CDNHost); host != "" {
 				sni = host
 			}
@@ -322,7 +330,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, serverAddr st
 				"Host": host,
 			}
 		}
-		sni, sha := resolveClientCertInfo(st, cfg.CertRef)
+		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
 		if host := strings.TrimSpace(cfg.CDNHost); host != "" {
 			sni = host
 		}

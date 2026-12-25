@@ -172,7 +172,7 @@ func DefaultState() (*State, error) {
 				Port:       2053,
 				UUID:       huUUID,
 				Path:       "/hu",
-				ECHEnabled: true,
+				ECHEnabled: false,
 			},
 		},
 		Tunnel: TunnelConfig{

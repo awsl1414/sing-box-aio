@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -209,11 +210,21 @@ func TestGenerateSelfSigned(t *testing.T) {
 			}
 			rawSum := sha256.Sum256(leaf.Raw)
 			spkiSum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
+			wantPubKeyPin := base64.StdEncoding.EncodeToString(spkiSum[:])
 			if res.SHA256 != hex.EncodeToString(rawSum[:]) || info.CertSHA256 != res.SHA256 {
 				t.Errorf("CertSHA256 mismatch: res=%q info=%q want=%q", res.SHA256, info.CertSHA256, hex.EncodeToString(rawSum[:]))
 			}
-			if res.PubKeySHA256 != hex.EncodeToString(spkiSum[:]) || info.PubKeySHA256 != res.PubKeySHA256 {
-				t.Errorf("PubKeySHA256 mismatch: res=%q info=%q want=%q", res.PubKeySHA256, info.PubKeySHA256, hex.EncodeToString(spkiSum[:]))
+			if res.PubKeySHA256 != wantPubKeyPin || info.PubKeySHA256 != res.PubKeySHA256 {
+				t.Errorf("PubKeySHA256 mismatch: res=%q info=%q want=%q", res.PubKeySHA256, info.PubKeySHA256, wantPubKeyPin)
+			}
+			if len(res.PubKeySHA256) != 44 {
+				t.Errorf("PubKeySHA256 should be 44-char standard base64, got len=%d (%q)", len(res.PubKeySHA256), res.PubKeySHA256)
+			}
+			if decoded, decErr := base64.StdEncoding.DecodeString(res.PubKeySHA256); decErr != nil || len(decoded) != 32 {
+				t.Errorf("PubKeySHA256 base64 decode failed: len=%d err=%v", len(decoded), decErr)
+			}
+			if derived, dErr := PubKeySHA256Base64FromFile(res.CertPath); dErr != nil || derived != wantPubKeyPin {
+				t.Errorf("PubKeySHA256Base64FromFile = %q (err=%v), want %q", derived, dErr, wantPubKeyPin)
 			}
 			if len(res.SHA256) != 64 || res.SHA256 != strings.ToLower(res.SHA256) {
 				t.Errorf("SHA256 should be 64-char lowercase hex, got %q", res.SHA256)
@@ -969,6 +980,16 @@ func TestLocalModesBindingsWarningsAndRemoveProtection(t *testing.T) {
 	if targets := mgr.BoundTargets(st, "self_signed"); !contains(targets, "sub-server") {
 		t.Errorf("expected sub-server in BoundTargets(self_signed), got %v", targets)
 	}
+	// EnabledBoundTargets 仅返回当前处于启用状态的目标（如禁用的 naive 不应出现）。
+	st.Protocols.Naive.Enabled = false
+	st.Protocols.Naive.CertRef = "local-copy"
+	if allTargets := mgr.BoundTargets(st, "local-copy"); !contains(allTargets, "naive") {
+		t.Errorf("expected disabled naive in BoundTargets(local-copy), got %v", allTargets)
+	}
+	if activeTargets := mgr.EnabledBoundTargets(st, "local-copy"); contains(activeTargets, "naive") {
+		t.Errorf("disabled naive must not appear in EnabledBoundTargets(local-copy), got %v", activeTargets)
+	}
+	st.Protocols.Naive.CertRef = ""
 
 	// 再次绑定 local-copy 后执行 force 删除，确认悬空 cert_ref 被清空。
 	if err := mgr.Bind(st, "sub-server", "local-copy"); err != nil {

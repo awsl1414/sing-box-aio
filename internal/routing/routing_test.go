@@ -662,6 +662,12 @@ func TestRulesCRUDMoveAndPriority(t *testing.T) {
 	if err := AddExternalOutbound(st, state.ExternalOutbound{Tag: "home-socks", Type: "socks"}); err == nil {
 		t.Fatalf("expected socks outbound without server/port to be rejected")
 	}
+	if err := AddExternalOutbound(st, state.ExternalOutbound{Tag: "wg-ext", Type: "wireguard"}); err == nil {
+		t.Fatalf("expected wireguard external outbound to be rejected")
+	}
+	if err := AddExternalOutbound(st, state.ExternalOutbound{Tag: "other-ext", Type: "vmess", Server: "10.0.0.3", ServerPort: 443}); err == nil {
+		t.Fatalf("expected unsupported external outbound type to be rejected")
+	}
 	if err := AddExternalOutbound(st, state.ExternalOutbound{Tag: "home-a", Type: "socks", Server: "10.0.0.1", ServerPort: 1080}); err != nil {
 		t.Fatalf("add home-a: %v", err)
 	}

@@ -67,6 +67,7 @@ func TestAllProtocolsValidateBuildPortsAndReset(t *testing.T) {
 		t.Fatalf("DefaultState: %v", err)
 	}
 	enableAllProtocols(st)
+	st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled = true
 	st.Server.KTLSEnabled = true
 
 	resolver := stubCertResolver{
