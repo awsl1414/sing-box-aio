@@ -499,6 +499,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setNotice(noticeOK, "网络体检完成（只读，未修改任何配置）")
 		}
 		return m, m.clearNoticeLater()
+
+	case sniProbeLoadedMsg:
+		m.finishBusy()
+		if msg.err != nil {
+			m.setNotice(noticeErr, formatTUIError("实测伪装域名失败", msg.err))
+			return m, m.clearNoticeLater()
+		}
+		return m, m.openSNIProbeResultMenu(msg.protoDisplay, msg.results)
 	}
 
 	// 全局 F1 帮助与 F2/ctrl+g 鼠标切换必须在 m.form != nil 分支前拦截，确保草稿零丢失。

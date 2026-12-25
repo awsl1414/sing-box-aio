@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/awsl1414/sing-box-aio/internal/protocol"
 	"github.com/awsl1414/sing-box-aio/internal/service"
+	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
 
 func (m Model) updateProtocols(key string) (tea.Model, tea.Cmd) {
@@ -123,6 +125,11 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 		{Label: "随机分配空闲端口", Desc: "自动避开本机已占用端口", Value: "random_port"},
 		{Label: "重置连接凭据", Desc: "重新生成密码/密钥（需安全确认）", Value: "reset_cred"},
 	}
+	if p.Name == "vless_reality" {
+		items = append([]actionItem{
+			{Label: "实测推荐伪装域名 (SNI)", Desc: "本机并发检测 TLSv1.3 + h2 与握手延迟并一键应用", Value: "probe_sni"},
+		}, items...)
+	}
 	if p.Name == "hysteria2" || p.Name == "tuic_v5" {
 		items = append(items,
 			actionItem{Label: "添加跳跃/复用端口", Desc: "增强 UDP 抗干扰能力", Value: "hop_add"},
@@ -145,6 +152,8 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 				return m.toggleSelectedProtocol()
 			case "edit":
 				return m.openProtoEditForm(p)
+			case "probe_sni":
+				return m.runSNIProbeCmd(p)
 			case "random_port":
 				return m.randomPortSelectedProtocol(p)
 			case "reset_cred":
@@ -169,6 +178,114 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 			default:
 				return nil
 			}
+		},
+	)
+}
+
+func (m *Model) runSNIProbeCmd(p service.ProtocolSummary) tea.Cmd {
+	alreadyBusy := m.busy
+	m.busy = true
+	m.busyWrite = false
+	m.busyLabel = "正在实测推荐伪装域名 (SNI)..."
+	m.busySteps = nil
+	m.busyStartedAt = time.Now()
+	svc := m.svc
+	display := p.DisplayName
+	work := func() tea.Msg {
+		results, err := svc.CheckRealitySNI(context.Background(), nil)
+		return sniProbeLoadedMsg{protoDisplay: display, results: results, err: err}
+	}
+	if alreadyBusy {
+		return work
+	}
+	return tea.Batch(m.spinner.Tick, work)
+}
+
+func (m *Model) openSNIProbeResultMenu(protoDisplay string, results []sys.SNIProbeResult) tea.Cmd {
+	if len(results) == 0 {
+		m.setNotice(noticeWarn, "未返回任何 SNI 实测结果")
+		return m.clearNoticeLater()
+	}
+	byHost := make(map[string]sys.SNIProbeResult, len(results))
+	items := make([]actionItem, 0, len(results)+1)
+	okCount := 0
+	for _, r := range results {
+		byHost[r.Host] = r
+		tlsLabel := orDash(r.TLSVersion)
+		alpnLabel := orDash(r.ALPN)
+		if r.OK {
+			okCount++
+			items = append(items, actionItem{
+				Label: fmt.Sprintf("%s — ✓ %dms · %s / %s", r.Host, r.HandshakeMS, tlsLabel, alpnLabel),
+				Desc:  "点击立即应用为 VLESS-Reality 伪装域名并重载",
+				Value: r.Host,
+			})
+		} else {
+			desc := r.Note
+			if strings.TrimSpace(desc) == "" {
+				desc = "不满足 TLSv1.3 + h2，不建议选用"
+			}
+			items = append(items, actionItem{
+				Label: fmt.Sprintf("%s — ✗ %dms · %s / %s", r.Host, r.HandshakeMS, tlsLabel, alpnLabel),
+				Desc:  desc,
+				Value: r.Host,
+			})
+		}
+	}
+	items = append(items, actionItem{
+		Label: "暂不修改",
+		Desc:  "关闭实测菜单并保留当前伪装域名",
+		Value: "__cancel__",
+	})
+	desc := fmt.Sprintf("共检测 %d 个候选域名，合格 %d 个（合格项已按握手延迟升序排在前面）", len(results), okCount)
+	if okCount == 0 {
+		desc = "未检测到满足 TLSv1.3 + h2 的合格域名，请勿盲目切换"
+	}
+	return m.openActionMenu(
+		"实测推荐伪装域名 (SNI) · "+protoDisplay,
+		desc,
+		helpProtocols,
+		items,
+		func(choice string) tea.Cmd {
+			if choice == "" || choice == "__cancel__" {
+				return nil
+			}
+			r, ok := byHost[choice]
+			if !ok {
+				return nil
+			}
+			if !r.OK {
+				reason := r.Note
+				if strings.TrimSpace(reason) == "" {
+					reason = "不满足 TLSv1.3 + h2"
+				}
+				host := r.Host
+				return func() tea.Msg {
+					return actionDoneMsg{
+						summary: fmt.Sprintf("已跳过不合格域名 %s：%s", host, reason),
+						kind:    noticeWarn,
+						refresh: false,
+					}
+				}
+			}
+			host := r.Host
+			return m.runActionMsg(
+				"正在应用伪装域名 "+host+"...",
+				true,
+				func(ctx context.Context) (string, noticeKind, error) {
+					res, err := m.svc.ProtoSetExtended(ctx, "vless_reality", service.ProtoSetExtendedOptions{
+						ProtoSetOptions: service.ProtoSetOptions{SNI: &host},
+					})
+					if err != nil {
+						return "应用伪装域名 " + host, noticeErr, err
+					}
+					summary := fmt.Sprintf("已将 VLESS-Reality 伪装域名切换为 %s 并重载生效", host)
+					if res != nil && len(res.Warnings) > 0 {
+						return summary + " · " + strings.Join(res.Warnings, "; "), noticeWarn, nil
+					}
+					return summary, noticeOK, nil
+				},
+			)
 		},
 	)
 }

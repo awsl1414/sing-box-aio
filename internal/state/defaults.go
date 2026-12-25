@@ -8,6 +8,9 @@ import (
 	"fmt"
 )
 
+// DefaultRealitySNI 是经海外与纯国内无代理双端实测验证支持 TLSv1.3 + h2 的默认 Reality 伪装域名。
+const DefaultRealitySNI = "learn.microsoft.com"
+
 // DefaultState 生成包含主力 3 协议与合规随机凭据的默认初始状态。
 func DefaultState() (*State, error) {
 	apiSecret, err := RandomHex(16)
@@ -111,7 +114,7 @@ func DefaultState() (*State, error) {
 				Enabled:    true,
 				Port:       443,
 				UUID:       vlessUUID,
-				SNI:        "apple.com",
+				SNI:        DefaultRealitySNI,
 				PrivateKey: realityPriv,
 				PublicKey:  realityPub,
 				ShortID:    shortID,

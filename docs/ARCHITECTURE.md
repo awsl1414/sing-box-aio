@@ -160,7 +160,7 @@ sing-box-aio/
     "sync_schedule": { "enabled": true, "interval": "12h", "warn_before_days": 14 }
   },
   "protocols": {
-    "vless_reality":         { "enabled": true,  "port": 443,   "uuid": "...", "sni": "apple.com", "private_key": "...", "public_key": "...", "short_id": "...", "ip_mode": "" },
+    "vless_reality":         { "enabled": true,  "port": 443,   "uuid": "...", "sni": "learn.microsoft.com", "private_key": "...", "public_key": "...", "short_id": "...", "ip_mode": "" },
     "hysteria2":             { "enabled": true,  "port": 18443, "password": "...", "cert_ref": "self_signed", "obfs": { "type": "", "password": "...", "min_packet_size": 0, "max_packet_size": 0 }, "hop_ports": ["20000:30000"], "hop_interval_max": "60s", "bbr_profile": "standard", "up_mbps": 0, "down_mbps": 0, "ip_mode": "" },
     "anytls":                { "enabled": true,  "port": 28443, "password": "...", "cert_ref": "self_signed", "ip_mode": "" },
     "tuic_v5":               { "enabled": false, "port": 38443, "uuid": "...", "password": "...", "cert_ref": "self_signed", "extra_ports": [], "ip_mode": "" },

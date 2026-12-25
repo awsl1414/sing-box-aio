@@ -22,6 +22,7 @@ func newProtoCommand(opts *Options) *cobra.Command {
 	cmd.AddCommand(newProtoToggleCommand(opts, false))
 	cmd.AddCommand(newProtoSetCommand(opts))
 	cmd.AddCommand(newProtoResetUUIDCommand(opts))
+	cmd.AddCommand(newProtoCheckSNICommand(opts))
 	return cmd
 }
 
@@ -305,6 +306,46 @@ func newProtoResetUUIDCommand(opts *Options) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&protoName, "proto", "", "仅重置指定协议凭据")
 	return cmd
+}
+
+func newProtoCheckSNICommand(opts *Options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "check-sni [domain...]",
+		Short: "只读实测候选域名对 Reality 的支持情况（TLS 1.3 + h2 + 延迟排名）",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			results, err := opts.service().CheckRealitySNI(cmd.Context(), args)
+			if err != nil {
+				return err
+			}
+			return writeOutput(cmd, opts, results, func(w io.Writer) error {
+				tw := newTabWriter(w)
+				_, _ = fmt.Fprintln(tw, "域名\t结论\tTLS\tALPN\t延迟(ms)\t说明")
+				fastestOK := ""
+				for _, r := range results {
+					verdict := "不合格"
+					if r.OK {
+						verdict = "推荐"
+						if fastestOK == "" {
+							fastestOK = r.Host
+						}
+					}
+					_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n",
+						r.Host, verdict, emptyDash(r.TLSVersion), emptyDash(r.ALPN), r.HandshakeMS, emptyDash(r.Note))
+				}
+				if err := tw.Flush(); err != nil {
+					return err
+				}
+				if fastestOK != "" {
+					_, _ = fmt.Fprintf(w, "\n推荐应用命令：\n  sudo sbaio proto set vless_reality --sni %s\n", fastestOK)
+				} else {
+					_, _ = fmt.Fprintln(w, "\n提示：未发现满足 TLSv1.3 + h2 的合格域名，可传入其他海外域名重试（如 sbaio proto check-sni www.nvidia.com）。")
+				}
+				return nil
+			})
+		},
+	}
+	return markPrivilegeNone(cmd)
 }
 
 func newPortCommand(opts *Options) *cobra.Command {

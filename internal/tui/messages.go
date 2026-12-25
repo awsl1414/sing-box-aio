@@ -111,3 +111,9 @@ type doctorLoadedMsg struct {
 	report *sys.DoctorReport
 	err    error
 }
+
+type sniProbeLoadedMsg struct {
+	protoDisplay string
+	results      []sys.SNIProbeResult
+	err          error
+}

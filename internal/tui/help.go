@@ -100,6 +100,7 @@ func defaultHelpSpecs() map[string]helpSpec {
 				{Key: "r", Desc: "刷新协议与端口状态"},
 			},
 			Tips: []string{
+				"VLESS-Reality 需使用支持 TLSv1.3 + h2 的伪装域名；选中后按 a 可「实测推荐伪装域名 (SNI)」一键检测并应用。",
 				"NaiveProxy 强依赖真实域名证书（不支持自签），无域名证书时会自动引导前往「3 证书中心」。",
 				"Hysteria2 默认无混淆（全客户端通用）；gecko 混淆仅 sing-box 1.14+ 支持，Clash/Mihomo 订阅会自动跳过。",
 			},
