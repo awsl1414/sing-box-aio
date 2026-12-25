@@ -781,9 +781,6 @@ func (m Model) renderLayout() string {
 		case viewCore:
 			body = m.renderCore(cw)
 		}
-		if w > cw {
-			body = lipgloss.PlaceHorizontal(w, lipgloss.Center, body)
-		}
 	}
 
 	// 严格视口高度预算：确保总行数 <= m.height 且底栏永远锚定可见。
@@ -877,8 +874,8 @@ func (m Model) renderNoticeBanner(w int) string {
 		style = m.theme.bannerErr
 		prefix = "✗ "
 	}
-	msg := truncateVisual(prefix+m.notice.text, max(w-6, 20))
-	return style.Width(max(w-2, 20)).Render(msg)
+	msg := truncateVisual(prefix+m.notice.text, max(w-cardHorizChrome, 20))
+	return style.Width(max(w, 20)).Render(msg)
 }
 
 func (m Model) renderFooter(w int) string {
@@ -974,7 +971,7 @@ func (m Model) renderFormOverlay(w int) string {
 	body := m.form.view(m.theme, m.zones, fw)
 	content := header + sub + "\n\n" + body
 	box := m.zones.mark("modal:box", m.theme.modal.Width(fw+6).Render(content))
-	return lipgloss.Place(w, max(m.availBodyHeight(), 12), lipgloss.Center, lipgloss.Center, box)
+	return centerBlock(box, w, max(m.availBodyHeight(), 12))
 }
 
 func (m Model) renderBusyOverlay(w int) string {
@@ -991,7 +988,7 @@ func (m Model) renderBusyOverlay(w int) string {
 		lines = append(lines, m.theme.rowIdle.Render(fmt.Sprintf("%d. %s", i+1, step)))
 	}
 	box := m.zones.mark("modal:box", m.theme.modal.Width(min(max(w-8, 48), 76)).Render(strings.Join(lines, "\n")))
-	return lipgloss.Place(w, max(m.availBodyHeight(), 12), lipgloss.Center, lipgloss.Center, box)
+	return centerBlock(box, w, max(m.availBodyHeight(), 12))
 }
 
 func (m Model) renderInitSuccessCard(w int) string {
@@ -1000,9 +997,8 @@ func (m Model) renderInitSuccessCard(w int) string {
 
 func (m *Model) syncViewports() {
 	ctx := m.layoutContext()
-	subBarH := estimatedSubBarLines(ctx.contentW)
 
-	// 订阅页：宽屏右栏 58%，窄屏上下堆叠预留状态卡。
+	// 订阅页：宽屏右栏 56%，窄屏上下堆叠预留状态卡。
 	subVPW := viewportContentWidth(ctx.contentW)
 	subVPH := viewportBoxHeight(ctx.bodyH, subFormatBarRows)
 	if ctx.isWide {
@@ -1014,17 +1010,18 @@ func (m *Model) syncViewports() {
 	m.subViewport.SetWidth(subVPW)
 	m.subViewport.SetHeight(subVPH)
 
-	// 内核日志页：扣除子标签栏与卡片边框标题。
-	m.logViewport.SetWidth(viewportContentWidth(ctx.contentW))
-	m.logViewport.SetHeight(viewportBoxHeight(ctx.bodyH, subBarH))
+	// 内核页面：由统一侧边栏/横排工作区原语计算精确右侧/下方宽高。
+	coreMetrics := sidebarWorkspaceMetrics(ctx, coreSubLabels[:], "快捷操作 a")
+	m.logViewport.SetWidth(viewportContentWidth(coreMetrics.mainW))
+	m.logViewport.SetHeight(viewportBoxHeight(coreMetrics.mainH, 0))
 
 	// 配置与维护页 JSON 覆写预览。
-	ovW := viewportContentWidth(ctx.contentW)
-	ovH := viewportBoxHeight(ctx.bodyH, subBarH+5)
-	if ctx.isWide {
-		_, rightW := splitWidths(ctx.contentW, coreStateRatio, 0, 0)
+	ovW := viewportContentWidth(coreMetrics.mainW)
+	ovH := viewportBoxHeight(coreMetrics.mainH, 5)
+	if coreMetrics.mainW >= wideBreakpoint {
+		_, rightW := splitWidths(coreMetrics.mainW, coreStateRatio, 0, 0)
 		ovW = viewportContentWidth(rightW)
-		ovH = viewportBoxHeight(ctx.bodyH, subBarH)
+		ovH = viewportBoxHeight(coreMetrics.mainH, 0)
 	}
 	m.coreOverride.SetWidth(ovW)
 	m.coreOverride.SetHeight(ovH)

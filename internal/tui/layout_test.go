@@ -2,11 +2,14 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
+	"github.com/awsl1414/sing-box-aio/internal/render"
 )
 
 func buildOversizedPayload(prefix string, lines int) string {
@@ -22,8 +25,10 @@ func TestAllViewsFitHeightAndKeepFooterVisible(t *testing.T) {
 		w, h int
 	}{
 		{80, 24},
+		{100, 30},
 		{120, 36},
-		{220, 55},
+		{160, 44},
+		{220, 52},
 	}
 
 	statePath, svc, _, _ := newTestFixture(t, true)
@@ -51,8 +56,8 @@ func TestAllViewsFitHeightAndKeepFooterVisible(t *testing.T) {
 				assertNoHitMarkerResidue(t, name, view.Content)
 				clean := stripDesignANSI(view.Content)
 				lines := strings.Split(clean, "\n")
-				if len(lines) > sz.h {
-					t.Errorf("%s @ %dx%d notice=%v: rendered %d lines > height %d", name, sz.w, sz.h, withNotice, len(lines), sz.h)
+				if len(lines) != sz.h {
+					t.Errorf("%s @ %dx%d notice=%v: rendered %d lines, want exact height %d", name, sz.w, sz.h, withNotice, len(lines), sz.h)
 				}
 				lastLine := lines[len(lines)-1]
 				hasHelp := strings.Contains(lastLine, "F1") || strings.Contains(lastLine, "帮助")
@@ -85,99 +90,283 @@ func TestAllViewsFitHeightAndKeepFooterVisible(t *testing.T) {
 	}
 }
 
-func TestWideCanvasCapAndEqualHeightSplits(t *testing.T) {
+func TestFullViewportFlushAndEqualHeightSplits(t *testing.T) {
+	sizes := []struct {
+		w, h int
+	}{
+		{120, 36},
+		{160, 44},
+		{220, 52},
+	}
+
 	statePath, svc, _, _ := newTestFixture(t, true)
+
+	for _, sz := range sizes {
+		m := NewModel(Options{StatePath: statePath, Service: svc})
+		m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		m = loadSnapshot(t, m)
+
+		checkFlush := func(name string, requireEqualBottom bool, requirePresetZones bool) {
+			t.Helper()
+			view := m.View()
+			assertNoHitMarkerResidue(t, name, view.Content)
+			lines := strings.Split(stripDesignANSI(view.Content), "\n")
+			if len(lines) != sz.h {
+				t.Fatalf("%s @ %dx%d: lines=%d want %d", name, sz.w, sz.h, len(lines), sz.h)
+			}
+
+			// 顶栏分割线铺满全宽。
+			if divW := lipgloss.Width(lines[1]); divW != sz.w {
+				t.Errorf("%s @ %dx%d: header divider width = %d, want %d", name, sz.w, sz.h, divW, sz.w)
+			}
+
+			// 首行工作区边框紧接主标签栏（第 3 行），底边框紧贴底栏分割线（倒数第 3 行），
+			// 且左右边缘无缝齐平（无 35 列左右大空白断层）。
+			topLine := lines[3]
+			botLine := lines[sz.h-3]
+			if !strings.Contains(topLine, "╭") {
+				t.Errorf("%s @ %dx%d: row 3 missing top card border: %q", name, sz.w, sz.h, topLine)
+			}
+			if !strings.Contains(botLine, "╰") {
+				t.Errorf("%s @ %dx%d: row %d missing full-height bottom border (workspace did not fill bodyH): %q", name, sz.w, sz.h, sz.h-3, botLine)
+			}
+			topLeftPad := len(topLine) - len(strings.TrimLeft(topLine, " "))
+			topSpan := lipgloss.Width(strings.TrimRight(topLine, " "))
+			if topLeftPad > 2 || sz.w-topSpan > 2 {
+				t.Errorf("%s @ %dx%d: top workspace not flush (leftPad=%d span=%d want ~%d)", name, sz.w, sz.h, topLeftPad, topSpan, sz.w)
+			}
+			botLeftPad := len(botLine) - len(strings.TrimLeft(botLine, " "))
+			botSpan := lipgloss.Width(strings.TrimRight(botLine, " "))
+			if botLeftPad > 2 || sz.w-botSpan > 2 {
+				t.Errorf("%s @ %dx%d: bottom workspace not flush (leftPad=%d span=%d want ~%d)", name, sz.w, sz.h, botLeftPad, botSpan, sz.w)
+			}
+
+			if requireEqualBottom {
+				foundTopPair := false
+				for _, line := range lines[3 : sz.h-3] {
+					if strings.Count(line, "╭") >= 2 {
+						foundTopPair = true
+						break
+					}
+				}
+				if !foundTopPair {
+					t.Errorf("%s @ %dx%d: expected 2+ side-by-side top borders in workspace", name, sz.w, sz.h)
+				}
+				if cnt := strings.Count(botLine, "╰"); cnt < 2 {
+					t.Errorf("%s @ %dx%d: expected 2+ equal-height bottom borders, got %d: %q", name, sz.w, sz.h, cnt, botLine)
+				}
+			}
+
+			if requirePresetZones {
+				if _, ok := m.zones.rectFor("route:preset:balanced"); !ok {
+					t.Errorf("%s @ %dx%d: missing clickable route:preset:balanced zone", name, sz.w, sz.h)
+				}
+			}
+		}
+
+		m.activeTab = viewDashboard
+		checkFlush("dashboard", true, false)
+
+		m.activeTab = viewProtocols
+		checkFlush("protocols", true, false)
+		// 宽屏协议表不应将长协议名无谓截断为 `…`。
+		protoClean := stripDesignANSI(m.View().Content)
+		if strings.Contains(protoClean, "VLESS-HTTPUpgrade + E…") || strings.Contains(protoClean, "VLESS-HTTPUpgrade + E...") {
+			t.Errorf("protocols @ %dx%d truncated long protocol name:\n%s", sz.w, sz.h, protoClean)
+		}
+
+		m.activeTab = viewCerts
+		checkFlush("certs", true, false)
+
+		m.activeTab = viewRouting
+		m.routeSub = routeSubProfile
+		checkFlush("routing/profile", true, true)
+		m.routeSub = routeSubTunnelWARP
+		checkFlush("routing/warp-tunnel", true, false)
+
+		m.activeTab = viewSubscription
+		m.syncViewports()
+		checkFlush("subscription", true, false)
+
+		m.activeTab = viewCore
+		m.coreSub = coreSubService
+		checkFlush("core/service", true, false)
+		m.coreSub = coreSubState
+		m.syncViewports()
+		checkFlush("core/state", true, false)
+	}
+}
+
+func TestSidebarWorkspaceResponsiveAndMouseZones(t *testing.T) {
+	statePath, svc, _, _ := newTestFixture(t, true)
+
+	// 1. 宽屏（100/120/220）呈现左侧竖排侧边栏，所有 route:sub:* / core:sub:* 精准命中。
+	for _, sz := range []struct{ w, h int }{{100, 30}, {120, 36}, {220, 52}} {
+		m := NewModel(Options{StatePath: statePath, Service: svc})
+		m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		m = loadSnapshot(t, m)
+
+		m.activeTab = viewRouting
+		out := stripDesignANSI(m.View().Content)
+		if !strings.Contains(out, "分流导航") {
+			t.Errorf("routing @ %dx%d should render vertical sidebar '分流导航'", sz.w, sz.h)
+		}
+		for i := range routeSubCount {
+			z := fmt.Sprintf("route:sub:%d", i)
+			rect, ok := m.zones.rectFor(z)
+			if !ok {
+				t.Fatalf("routing @ %dx%d missing sidebar zone %s", sz.w, sz.h, z)
+			}
+			if rect.maxX >= sidebarWidth {
+				t.Errorf("routing @ %dx%d zone %s leaked outside sidebar width %d: %+v", sz.w, sz.h, z, sidebarWidth, rect)
+			}
+			m, _ = clickZoneCenter(t, m, z)
+			if m.routeSub != i {
+				t.Errorf("routing @ %dx%d click %s got routeSub=%d", sz.w, sz.h, z, m.routeSub)
+			}
+		}
+		// 侧边栏滚轮切换子页。
+		sbRect, ok := m.zones.rectFor("route:sidebar")
+		if !ok {
+			t.Fatalf("routing @ %dx%d missing route:sidebar zone", sz.w, sz.h)
+		}
+		m.routeSub = routeSubProfile
+		m, _ = updateWithCmd(m, tea.MouseWheelMsg{X: sbRect.minX + 1, Y: sbRect.maxY - 1, Button: tea.MouseWheelDown})
+		if m.routeSub != routeSubRulesets {
+			t.Errorf("routing @ %dx%d sidebar wheel down got routeSub=%d, want %d", sz.w, sz.h, m.routeSub, routeSubRulesets)
+		}
+
+		m.activeTab = viewCore
+		out = stripDesignANSI(m.View().Content)
+		if !strings.Contains(out, "内核导航") {
+			t.Errorf("core @ %dx%d should render vertical sidebar '内核导航'", sz.w, sz.h)
+		}
+		for i := range coreSubCount {
+			z := fmt.Sprintf("core:sub:%d", i)
+			m, _ = clickZoneCenter(t, m, z)
+			if m.coreSub != i {
+				t.Errorf("core @ %dx%d click %s got coreSub=%d", sz.w, sz.h, z, m.coreSub)
+			}
+		}
+	}
+
+	// 2. 窄屏（80x24）自动切换为顶部横排二级标签条，且所有热区依然 100% 可命中。
 	m := NewModel(Options{StatePath: statePath, Service: svc})
-	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 220, Height: 55})
+	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = loadSnapshot(t, m)
 
-	checkWideSplit := func(name string, requirePresetZones bool) {
-		t.Helper()
-		view := m.View()
-		assertNoHitMarkerResidue(t, name, view.Content)
-		lines := strings.Split(stripDesignANSI(view.Content), "\n")
-
-		// 顶栏分割线铺满全宽 220。
-		if divW := lipgloss.Width(lines[1]); divW != 220 {
-			t.Errorf("%s: header divider width = %d, want 220", name, divW)
-		}
-
-		// 查找包含两对左右并排卡片边框的行（至少 2 个 '╭' 与 2 个 '╰'），
-		// 验证：1) 居中画布限制在 168 列内；2) 左右卡片底边框处于同一行（等高对齐）。
-		foundTopPair := false
-		foundBottomPair := false
-		for _, line := range lines {
-			trimmed := strings.TrimRight(line, " ")
-			if strings.Count(trimmed, "╭") >= 2 {
-				foundTopPair = true
-				leftPad := len(line) - len(strings.TrimLeft(line, " "))
-				contentSpan := lipgloss.Width(strings.TrimSpace(trimmed))
-				if contentSpan > maxContentWidth {
-					t.Errorf("%s: split top card span = %d > maxContentWidth %d", name, contentSpan, maxContentWidth)
-				}
-				if leftPad < 20 {
-					t.Errorf("%s: expected centered canvas margin >= 20 at width 220, got leftPad=%d", name, leftPad)
-				}
-			}
-			if strings.Count(trimmed, "╰") >= 2 {
-				foundBottomPair = true
-			}
-		}
-		if !foundTopPair {
-			t.Errorf("%s @ 220x55: expected side-by-side split cards (2+ '╭' on same line)", name)
-		}
-		if !foundBottomPair {
-			t.Errorf("%s @ 220x55: expected equal-height bottom borders (2+ '╰' on same line)", name)
-		}
-
-		if requirePresetZones {
-			if _, ok := m.zones.rectFor("route:preset:balanced"); !ok {
-				t.Errorf("%s: missing clickable route:preset:balanced zone", name)
-			}
-		}
-	}
-
-	m.activeTab = viewDashboard
-	checkWideSplit("dashboard", false)
-
-	m.activeTab = viewProtocols
-	checkWideSplit("protocols", false)
-
-	m.activeTab = viewCerts
-	checkWideSplit("certs", false)
-
 	m.activeTab = viewRouting
-	m.routeSub = routeSubProfile
-	checkWideSplit("routing/profile", true)
-
-	// 验证分流子标签条与右侧「快捷操作」按钮拉开间距，不再紧挨作第 7 个子标签。
-	subTabLine := stripDesignANSI(strings.Split(m.View().Content, "\n")[3])
-	if !strings.Contains(subTabLine, "快捷操作") {
-		t.Errorf("routing sub-tab bar missing right action button: %q", subTabLine)
+	out := stripDesignANSI(m.View().Content)
+	if strings.Contains(out, "分流导航") {
+		t.Errorf("routing @ 80x24 should switch to horizontal sub-tab bar instead of vertical sidebar")
 	}
-	idxWarp := strings.Index(subTabLine, "WARP/隧道")
-	idxBtn := strings.Index(subTabLine, "快捷操作")
-	if idxWarp < 0 || idxBtn < 0 || lipgloss.Width(subTabLine[idxWarp+len("WARP/隧道"):idxBtn]) < 4 {
-		t.Errorf("routing action button not separated from sub-tabs: %q", subTabLine)
-	}
-
-	m.routeSub = routeSubTunnelWARP
-	checkWideSplit("routing/warp-tunnel", false)
-
-	m.activeTab = viewSubscription
-	m.syncViewports()
-	checkWideSplit("subscription", false)
-	// 220x55 下订阅页左栏空间充足，应直接内嵌二维码。
-	subOut := stripDesignANSI(m.View().Content)
-	if !strings.Contains(subOut, "手机扫码导入") {
-		t.Errorf("subscription @ 220x55 should embed QR code in left panel")
+	for i := range routeSubCount {
+		z := fmt.Sprintf("route:sub:%d", i)
+		m, _ = clickZoneCenter(t, m, z)
+		if m.routeSub != i {
+			t.Errorf("routing @ 80x24 click %s got routeSub=%d", z, m.routeSub)
+		}
 	}
 
 	m.activeTab = viewCore
-	m.coreSub = coreSubService
-	checkWideSplit("core/service", false)
-	m.coreSub = coreSubState
-	checkWideSplit("core/state", false)
+	out = stripDesignANSI(m.View().Content)
+	if strings.Contains(out, "内核导航") {
+		t.Errorf("core @ 80x24 should switch to horizontal sub-tab bar instead of vertical sidebar")
+	}
+	for i := range coreSubCount {
+		z := fmt.Sprintf("core:sub:%d", i)
+		m, _ = clickZoneCenter(t, m, z)
+		if m.coreSub != i {
+			t.Errorf("core @ 80x24 click %s got coreSub=%d", z, m.coreSub)
+		}
+	}
+}
+
+func TestSubscriptionFullURLAndCenteredQR(t *testing.T) {
+	statePath, svc, _, _ := newTestFixture(t, true)
+
+	for _, sz := range []struct{ w, h int }{{160, 44}, {220, 52}} {
+		m := NewModel(Options{StatePath: statePath, Service: svc})
+		m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		m = loadSnapshot(t, m)
+		m.activeTab = viewSubscription
+		m.syncViewports()
+
+		subURL := m.subEndpointURL()
+		if subURL == "" {
+			t.Fatal("fixture subscription URL should not be empty")
+		}
+		clean := stripDesignANSI(m.View().Content)
+		// 将左栏软折行后的 URL 片段拼接校验，确保完整 URL 零截断（无 ... / …）。
+		var leftJoined strings.Builder
+		for _, line := range strings.Split(clean, "\n") {
+			firstBorder := strings.IndexRune(line, '│')
+			if firstBorder < 0 {
+				continue
+			}
+			rest := line[firstBorder+len("│"):]
+			secondBorder := strings.IndexRune(rest, '│')
+			if secondBorder < 0 {
+				continue
+			}
+			inner := strings.TrimSpace(rest[:secondBorder])
+			if strings.HasPrefix(inner, "http://") || strings.HasPrefix(inner, "https://") || leftJoined.Len() > 0 {
+				if inner == "" {
+					break
+				}
+				leftJoined.WriteString(inner)
+			}
+		}
+		if !strings.Contains(leftJoined.String(), subURL) || strings.Contains(leftJoined.String(), "…") || strings.Contains(leftJoined.String(), "...") {
+			t.Errorf("subscription @ %dx%d should display full URL %q without truncation (got %q)", sz.w, sz.h, subURL, leftJoined.String())
+		}
+		if sz.w >= 200 && !strings.Contains(clean, subURL) {
+			t.Errorf("subscription @ %dx%d should fit full URL on a single line without wrapping:\n%s", sz.w, sz.h, clean)
+		}
+		if strings.Count(clean, "通用订阅链接") != 1 {
+			t.Errorf("subscription @ %dx%d should not duplicate '通用订阅链接' inside card body (count=%d)", sz.w, sz.h, strings.Count(clean, "通用订阅链接"))
+		}
+		if !strings.Contains(clean, "手机扫码导入") {
+			t.Fatalf("subscription @ %dx%d should embed QR code in left panel", sz.w, sz.h)
+		}
+
+		qrRaw, err := render.RenderQRCode(subURL)
+		if err != nil {
+			t.Fatalf("RenderQRCode failed: %v", err)
+		}
+		qrFirstLine := strings.Split(strings.TrimRight(qrRaw, "\n"), "\n")[0]
+		foundQR := false
+		for _, line := range strings.Split(clean, "\n") {
+			if strings.Contains(line, qrFirstLine) {
+				// 截取左栏内框：位于最左侧 '│' 与中缝左侧 '│' 之间。
+				firstBorder := strings.IndexRune(line, '│')
+				rest := line[firstBorder+len("│"):]
+				secondBorder := strings.IndexRune(rest, '│')
+				if firstBorder < 0 || secondBorder < 0 {
+					continue
+				}
+				inner := rest[:secondBorder]
+				idx := strings.Index(inner, qrFirstLine)
+				if idx < 0 {
+					continue
+				}
+				leftGap := lipgloss.Width(inner[:idx])
+				rightGap := lipgloss.Width(inner[idx+len(qrFirstLine):])
+				diff := leftGap - rightGap
+				if diff < 0 {
+					diff = -diff
+				}
+				if diff > 2 {
+					t.Errorf("subscription @ %dx%d QR not symmetrically centered in left pane: leftGap=%d rightGap=%d", sz.w, sz.h, leftGap, rightGap)
+				}
+				foundQR = true
+				break
+			}
+		}
+		if !foundQR {
+			t.Errorf("subscription @ %dx%d could not locate rendered QR row inside left pane", sz.w, sz.h)
+		}
+	}
 }
 
 func TestActionMenuAlignedDescriptionsAndNoDuplicateSubtitle(t *testing.T) {
@@ -288,5 +477,48 @@ func TestLocalizedLabelsAcrossViews(t *testing.T) {
 	subOut := stripDesignANSI(m.View().Content)
 	if !strings.Contains(subOut, "无 TLS (HTTP)") && !strings.Contains(subOut, "内置自签 HTTPS") && !strings.Contains(subOut, "绑定证书 HTTPS") && !strings.Contains(subOut, "反代后端") {
 		t.Errorf("subscription view missing localized TLS mode:\n%s", subOut)
+	}
+}
+
+func TestPrintViewportSnapshots(t *testing.T) {
+	if os.Getenv("SBAIO_PRINT_SNAPSHOTS") != "1" {
+		t.Skip("set SBAIO_PRINT_SNAPSHOTS=1 to dump visual frames")
+	}
+
+	statePath, svc, _, _ := newTestFixture(t, true)
+	for _, sz := range []struct{ w, h int }{{100, 30}, {220, 52}} {
+		m := NewModel(Options{StatePath: statePath, Service: svc})
+		m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		m = loadSnapshot(t, m)
+		m.logContent = buildOversizedPayload("log", 80)
+		m.logViewport.SetContent(m.logContent)
+		m.refreshOverridePreview()
+
+		cases := []struct {
+			name string
+			tab  viewTab
+			rsub routeSubTab
+			csub coreSubTab
+		}{
+			{"dashboard", viewDashboard, 0, 0},
+			{"protocols", viewProtocols, 0, 0},
+			{"certs", viewCerts, 0, 0},
+			{"routing/profile", viewRouting, routeSubProfile, 0},
+			{"routing/warp", viewRouting, routeSubTunnelWARP, 0},
+			{"subscription", viewSubscription, 0, 0},
+			{"core/service", viewCore, 0, coreSubService},
+			{"core/logs", viewCore, 0, coreSubLogs},
+		}
+		for _, tc := range cases {
+			m.activeTab = tc.tab
+			m.routeSub = tc.rsub
+			m.coreSub = tc.csub
+			m.syncViewports()
+			if tc.tab == viewSubscription {
+				m.refreshSubPreview()
+			}
+			clean := stripDesignANSI(m.View().Content)
+			fmt.Printf("\n=== SNAPSHOT %s @ %dx%d ===\n%s\n=== END %s ===\n", tc.name, sz.w, sz.h, clean, tc.name)
+		}
 	}
 }

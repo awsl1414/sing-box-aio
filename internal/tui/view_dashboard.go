@@ -493,7 +493,9 @@ func (m Model) renderDashboard(w int) string {
 	}
 
 	st := m.status
-	var sections []string
+	ctx := m.layoutContext()
+	var topBanners []string
+	var bottomCards []string
 
 	// 证书到期预警横幅。
 	if len(st.ExpiringCerts) > 0 {
@@ -506,7 +508,14 @@ func (m Model) renderDashboard(w int) string {
 			}
 		}
 		warnMsg := fmt.Sprintf("⚠ 证书到期预警（阈值 %d 天）: %s  —  按 3 进入证书中心处理", st.WarnBeforeDays, strings.Join(items, "、"))
-		sections = append(sections, m.theme.bannerWarn.Width(max(w-2, 20)).Render(truncateVisual(warnMsg, max(w-6, 20))))
+		topBanners = append(topBanners, m.theme.bannerWarn.Width(max(w, 20)).Render(truncateVisual(warnMsg, max(w-cardHorizChrome, 20))))
+	}
+
+	if len(st.Warnings) > 0 {
+		bottomCards = append(bottomCards, m.theme.renderCard("系统提示", strings.Join(st.Warnings, "\n"), w, false))
+	}
+	if m.doctorReport != nil {
+		bottomCards = append(bottomCards, m.renderDoctorCard(w))
 	}
 
 	// 服务器环境 + 服务与运行状态。
@@ -553,27 +562,47 @@ func (m Model) renderDashboard(w int) string {
 		m.theme.kv("外部出口", fmt.Sprintf("%d 个", st.ExternalOutbound)),
 	}, "\n")
 
-	// 已启用协议与端口。
+	leftBotW, rightBotW := w, w
+	if w >= wideBreakpoint {
+		leftBotW, rightBotW = splitWidths(w, dashBottomRatio, 0, 0)
+	}
+	leftBotInnerW := viewportContentWidth(leftBotW)
+	rightBotInnerW := viewportContentWidth(rightBotW)
+
+	// 已启用协议与端口（列宽随实际宽度自适应展开，宽屏不无谓截断）。
 	enabledCount := 0
-	var protoLines []string
+	var enabledProtos []service.ProtocolSummary
+	protoNameW := 16
 	for _, p := range st.Protocols {
 		if !p.Enabled {
 			continue
 		}
 		enabledCount++
+		enabledProtos = append(enabledProtos, p)
+		if lw := lipgloss.Width(p.DisplayName); lw > protoNameW {
+			protoNameW = lw
+		}
+	}
+	maxNameAllowed := max(leftBotInnerW-30, 14)
+	if protoNameW > maxNameAllowed {
+		protoNameW = maxNameAllowed
+	}
+	var protoLines []string
+	for _, p := range enabledProtos {
 		extra := ""
 		if len(p.HopPorts) > 0 {
 			extra = " · 跳跃:" + strings.Join(p.HopPorts, ",")
 		} else if len(p.ExtraPorts) > 0 {
 			extra = fmt.Sprintf(" · 额外:%v", p.ExtraPorts)
 		}
-		protoLines = append(protoLines, fmt.Sprintf("%s %s %s  %s%s",
+		line := fmt.Sprintf("%s %s %s %s%s",
 			m.theme.statusBadge("run", "已启用"),
-			padVisualRight(truncateVisual(p.DisplayName, 22), 22),
-			padVisualRight(fmt.Sprintf("端口:%d", p.Port), 11),
+			padVisualRight(truncateVisual(p.DisplayName, protoNameW), protoNameW),
+			padVisualRight(fmt.Sprintf("端口:%d", p.Port), 10),
 			"传输:"+displayTransport(p.Transport),
 			extra,
-		))
+		)
+		protoLines = append(protoLines, line)
 	}
 	if len(protoLines) == 0 {
 		protoLines = append(protoLines, m.theme.muted.Render("当前暂无已启用协议 — 按 2 进入协议与端口管理"))
@@ -589,7 +618,7 @@ func (m Model) renderDashboard(w int) string {
 	} else if st.Subscription.Service.State != "" && st.Subscription.Service.State != "inactive" {
 		subSvc = m.theme.statusBadge("warn", "异常")
 	}
-	subAddrMax := max(w/2-20, 20)
+	subAddrMax := max(rightBotInnerW-12, 20)
 	subBody := strings.Join([]string{
 		m.theme.kv("订阅服务", subSvc),
 		m.theme.kv("监听/安全", fmt.Sprintf("%s (%s)", orDash(st.Subscription.Listen), displayTLSMode(st.Subscription.TLSMode))),
@@ -624,27 +653,62 @@ func (m Model) renderDashboard(w int) string {
 		m.zones.mark("dash:doctor", m.theme.btnSecondary("网络体检")),
 	)
 
-	row1 := renderSplitPanes(m.theme, w, 0, dashTopRatio,
+	rightSubCert := subBody + "\n" + m.theme.renderDivider(rightBotInnerW) + "\n" + certBody
+
+	// 计算可选横幅与底部卡片占用的高度，将剩余垂直空间均衡分配给 2x2 主网格。
+	optH := 0
+	for _, b := range topBanners {
+		optH += lipgloss.Height(b)
+	}
+	for _, c := range bottomCards {
+		optH += lipgloss.Height(c)
+	}
+	gridH := max(ctx.bodyH-optH, 0)
+
+	row1H, row2H := 0, 0
+	if w >= wideBreakpoint {
+		row1Nat := lipgloss.Height(renderSplitPanes(m.theme, w, 0, dashTopRatio,
+			paneSpec{title: "服务器环境", body: hostBody},
+			paneSpec{title: "服务与运行状态", body: coreBody},
+		))
+		row2Nat := lipgloss.Height(renderSplitPanes(m.theme, w, 0, dashBottomRatio,
+			paneSpec{title: protoTitle, body: strings.Join(protoLines, "\n") + "\n\n" + actionBar, active: true},
+			paneSpec{title: "订阅服务与证书健康", body: rightSubCert},
+		))
+		if gridH > row1Nat+row2Nat {
+			row1H = gridH / 2
+			row2H = gridH - row1H
+			if row1H < row1Nat {
+				row1H = row1Nat
+				row2H = max(gridH-row1H, row2Nat)
+			} else if row2H < row2Nat {
+				row2H = row2Nat
+				row1H = max(gridH-row2H, row1Nat)
+			}
+		} else {
+			row1H = row1Nat
+			row2H = row2Nat
+		}
+	}
+
+	leftProtoBody := strings.Join(protoLines, "\n") + "\n\n" + actionBar
+	if row2H > 0 {
+		leftProtoBody = pinBottomInCard(strings.Join(protoLines, "\n"), actionBar, row2H, true)
+	}
+
+	row1 := renderSplitPanes(m.theme, w, row1H, dashTopRatio,
 		paneSpec{title: "服务器环境", body: hostBody},
 		paneSpec{title: "服务与运行状态", body: coreBody},
 	)
-	_, rightW := splitWidths(w, dashBottomRatio, 0, 0)
-	leftProtoBody := strings.Join(protoLines, "\n") + "\n\n" + actionBar
-	rightSubCert := subBody + "\n" + m.theme.renderDivider(viewportContentWidth(rightW)) + "\n" + certBody
-	row2 := renderSplitPanes(m.theme, w, 0, dashBottomRatio,
+	row2 := renderSplitPanes(m.theme, w, row2H, dashBottomRatio,
 		paneSpec{title: protoTitle, body: leftProtoBody, active: true},
 		paneSpec{title: "订阅服务与证书健康", body: rightSubCert},
 	)
+
+	sections := make([]string, 0, len(topBanners)+2+len(bottomCards))
+	sections = append(sections, topBanners...)
 	sections = append(sections, row1, row2)
-
-	if len(st.Warnings) > 0 {
-		sections = append(sections, m.theme.renderCard("系统提示", strings.Join(st.Warnings, "\n"), w, false))
-	}
-
-	if m.doctorReport != nil {
-		sections = append(sections, m.renderDoctorCard(w))
-	}
-
+	sections = append(sections, bottomCards...)
 	return strings.Join(sections, "\n")
 }
 
@@ -736,7 +800,7 @@ func (m Model) renderWelcomeOnboarding(w int) string {
 	)
 
 	card := m.theme.modal.Width(boxWidth).Render(strings.Join(lines, "\n"))
-	placed := lipgloss.Place(w, max(m.height-10, 14), lipgloss.Center, lipgloss.Center, card)
+	placed := centerBlock(card, w, max(m.availBodyHeight(), 14))
 	if m.doctorReport != nil {
 		return placed + "\n" + m.renderDoctorCard(w)
 	}
@@ -853,7 +917,7 @@ func (m Model) renderDashboardInitSuccess(w int) string {
 
 	lines = append(lines, "", m.theme.renderDivider(innerWidth), btnRow)
 	box := m.theme.modal.Width(boxWidth).Render(strings.Join(lines, "\n"))
-	return lipgloss.Place(w, max(m.availBodyHeight(), 12), lipgloss.Center, lipgloss.Center, box)
+	return centerBlock(box, w, max(m.availBodyHeight(), 12))
 }
 
 func (m Model) resolveProtocolPort(name string) int {
