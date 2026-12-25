@@ -122,6 +122,7 @@ type Deps struct {
 	RegisterWARP    func(ctx context.Context, opts routing.WARPRegisterOptions) (state.WARPConfig, error)
 	HostProber      func(ctx context.Context, opts sys.ProbeOptions) (sys.HostInfo, error)
 	HealthProbe     func(ctx context.Context, st *state.State) error
+	PortAvailable   func(network string, port int) bool
 	Now             func() time.Time
 	ProbeOptions    sys.ProbeOptions
 	SelfBinaryPath  string
@@ -304,6 +305,8 @@ type InitOptions struct {
 	VLESSPort        int
 	SubPort          int
 	DisableSubServer bool
+	NAT64DNS         string
+	DisableNAT64     bool
 	EnableKTLS       *bool
 	SkipCoreInstall  bool
 	// PortAvailable 为可注入的端口可用性探测钩子；为空时默认尝试 net.Listen 并立即关闭。
@@ -369,12 +372,29 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	st.Certificates.SelfSigned.CertPath = filepath.Join(certDir, "self.pem")
 	st.Certificates.SelfSigned.KeyPath = filepath.Join(certDir, "self.key")
 
-	hostInfo, err := s.deps.HostProber(ctx, s.deps.ProbeOptions)
+	probeOpts := s.deps.ProbeOptions
+	probeOpts.DetectGeo = true
+	hostInfo, err := s.deps.HostProber(ctx, probeOpts)
 	if err != nil {
 		return nil, app.SystemError("init_probe_failed", fmt.Sprintf("探测宿主机环境失败: %v", err), err)
 	}
 	st.Server.IPv4 = hostInfo.PublicIPv4
 	st.Server.IPv6 = hostInfo.PublicIPv6
+	st.Server.GeoCountry = firstNonEmpty(hostInfo.Geo.Country, hostInfo.Geo.CountryCode)
+	st.Server.GeoRegion = strings.TrimSpace(hostInfo.Geo.Region)
+	st.Server.GeoASN = strings.TrimSpace(hostInfo.Geo.ASN)
+	st.Server.GeoOrg = strings.TrimSpace(hostInfo.Geo.Org)
+	isIPv6Only := hostInfo.IPv6Only || sys.IsIPv6Only(hostInfo.PublicIPv4, hostInfo.PublicIPv6)
+	hostInfo.IPv6Only = isIPv6Only
+	if opts.DisableNAT64 {
+		st.Server.NAT64Enabled = false
+	} else if dns := strings.TrimSpace(opts.NAT64DNS); dns != "" {
+		st.Server.NAT64Enabled = true
+		st.Server.NAT64DNS = dns
+	} else if isIPv6Only {
+		st.Server.NAT64Enabled = true
+		st.Server.NAT64DNS = sys.DefaultNAT64DNS
+	}
 	if hostInfo.PreferOutputIP == "v4" || hostInfo.PreferOutputIP == "v6" {
 		st.Server.PreferOutputIP = hostInfo.PreferOutputIP
 	}
@@ -403,10 +423,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	if opts.VLESSPort > 0 {
 		st.Protocols.VLESSReality.Port = opts.VLESSPort
 	} else {
-		portAvail := opts.PortAvailable
-		if portAvail == nil {
-			portAvail = defaultPortAvailable
-		}
+		portAvail := s.portAvailableFunc(opts.PortAvailable)
 		defaultPort := st.Protocols.VLESSReality.Port
 		if !portAvail("tcp", defaultPort) {
 			fallbackPort := findAvailableTCPPort(fallbackVLESSStartPort, portAvail, usedTCPPorts(st))
@@ -543,6 +560,12 @@ type SubscriptionStatusSummary struct {
 // StatusReport 聚合系统全维度运行态快照（可直接供 --json 与 TUI 仪表盘消费）。
 type StatusReport struct {
 	Host             sys.HostInfo              `json:"host"`
+	GeoCountry       string                    `json:"geo_country,omitempty"`
+	GeoRegion        string                    `json:"geo_region,omitempty"`
+	GeoASN           string                    `json:"geo_asn,omitempty"`
+	GeoOrg           string                    `json:"geo_org,omitempty"`
+	NAT64Enabled     bool                      `json:"nat64_enabled"`
+	NAT64DNS         string                    `json:"nat64_dns,omitempty"`
 	CoreVersion      string                    `json:"core_version,omitempty"`
 	CoreError        string                    `json:"core_error,omitempty"`
 	SingBoxService   sys.ServiceStatus         `json:"sing_box_service"`
@@ -570,6 +593,12 @@ func (s *Service) Status(ctx context.Context) (*StatusReport, error) {
 	}
 
 	report := &StatusReport{
+		GeoCountry:       st.Server.GeoCountry,
+		GeoRegion:        st.Server.GeoRegion,
+		GeoASN:           st.Server.GeoASN,
+		GeoOrg:           st.Server.GeoOrg,
+		NAT64Enabled:     st.Server.NAT64Enabled,
+		NAT64DNS:         st.Server.NAT64DNS,
 		WarnBeforeDays:   cert.WarnBeforeDays(st),
 		FirewallBackend:  string(sys.FirewallNone),
 		CloudflaredOn:    st.Tunnel.Cloudflared.Enabled,
@@ -595,6 +624,13 @@ func (s *Service) Status(ctx context.Context) (*StatusReport, error) {
 		hostInfo.PublicIPv4 = st.Server.IPv4
 		hostInfo.PublicIPv6 = st.Server.IPv6
 		hostInfo.PreferOutputIP = st.Server.PreferOutputIP
+		hostInfo.IPv6Only = sys.IsIPv6Only(st.Server.IPv4, st.Server.IPv6)
+		hostInfo.Geo = sys.GeoInfo{
+			Country: st.Server.GeoCountry,
+			Region:  st.Server.GeoRegion,
+			ASN:     st.Server.GeoASN,
+			Org:     st.Server.GeoOrg,
+		}
 		report.Host = hostInfo
 	} else {
 		report.Warnings = append(report.Warnings, fmt.Sprintf("探测宿主机信息失败: %v", hErr))
@@ -781,7 +817,7 @@ func (s *Service) buildProtocolSummaries(st *state.State) []ProtocolSummary {
 
 // ProtoEnable 启用指定协议并原子生效。
 func (s *Service) ProtoEnable(ctx context.Context, name string) (*ApplyResult, error) {
-	return s.setProtocolEnabled(ctx, name, true)
+	return s.ProtoEnableWithOptions(ctx, name, ProtoEnableOptions{})
 }
 
 // ProtoDisable 禁用指定协议并原子生效。
@@ -826,7 +862,11 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 	}
 	proto := strings.TrimSpace(strings.ToLower(name))
 	if opts.Port != nil {
-		if err := validateTCPUDPPort(*opts.Port); err != nil {
+		oldPort, wasEnabled, ok := protocolPortAndEnabled(st, proto)
+		if !ok {
+			return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
+		}
+		if err := s.checkPortConflict(st, proto, *opts.Port, false, wasEnabled && *opts.Port == oldPort); err != nil {
 			return nil, err
 		}
 	}
@@ -956,7 +996,16 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 	default:
 		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
 	}
-	return s.Apply(ctx, st)
+	applyRes, err := s.Apply(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	if curPort, _, ok := protocolPortAndEnabled(st, proto); ok {
+		if warn := cdnPortWarning(st, proto, curPort); warn != "" {
+			applyRes.Warnings = append(applyRes.Warnings, warn)
+		}
+	}
+	return applyRes, nil
 }
 
 func (s *Service) ensureECHKeypair(ctx context.Context, st *state.State) error {
@@ -1005,7 +1054,7 @@ func (s *Service) ProtoResetUUID(ctx context.Context, name string) (*ProtoResetR
 
 // PortSet 修改指定协议的监听端口并原子生效（联动防火墙放行）。
 func (s *Service) PortSet(ctx context.Context, proto string, port int) (*ApplyResult, error) {
-	return s.ProtoSet(ctx, proto, ProtoSetOptions{Port: &port})
+	return s.PortSetWithOptions(ctx, proto, port, PortSetOptions{})
 }
 
 // PortHopAdd 为 hysteria2 添加 UDP 跳跃端口/区间，或为 tuic_v5 添加额外复用端口，并联动防火墙生效。
@@ -2698,8 +2747,38 @@ func (s *Service) SubGitLabDisable(_ context.Context) error {
 	return s.saveState(st)
 }
 
-// SubGitLabPush 通过注入的 SubRenderer 渲染订阅产物并推送至 GitLab 仓库。
+// GitLabPushOptions 控制 GitLab 推送后的 Raw 订阅直链与二维码输出选项。
+type GitLabPushOptions struct {
+	CommitMessage string `json:"commit_message,omitempty"`
+	WithToken     bool   `json:"with_token,omitempty"`
+	ShowQR        bool   `json:"show_qr,omitempty"`
+}
+
+// GitLabDirectLink 描述单个 GitLab 推送文件对应的 Raw 订阅直链与可选终端二维码。
+type GitLabDirectLink struct {
+	Path string `json:"path"`
+	URL  string `json:"url"`
+	QR   string `json:"qr,omitempty"`
+}
+
+// GitLabPushOutput 汇总 GitLab 推送结果及对应的 Raw 直链与二维码。
+type GitLabPushOutput struct {
+	Result *notify.GitLabPushResult `json:"result"`
+	Links  []GitLabDirectLink       `json:"links,omitempty"`
+}
+
+// SubGitLabPush 通过注入的 SubRenderer 渲染订阅产物并推送至 GitLab 仓库（向后兼容签名）。
 func (s *Service) SubGitLabPush(ctx context.Context, commitMessage string) (*notify.GitLabPushResult, error) {
+	out, err := s.SubGitLabPushWithOptions(ctx, GitLabPushOptions{CommitMessage: commitMessage})
+	if err != nil {
+		return nil, err
+	}
+	return out.Result, nil
+}
+
+// SubGitLabPushWithOptions 渲染并推送订阅产物至 GitLab，并生成 Raw 订阅直链与可选二维码。
+// 默认 opts.WithToken=false 时绝不在直链中嵌入明文 token。
+func (s *Service) SubGitLabPushWithOptions(ctx context.Context, opts GitLabPushOptions) (*GitLabPushOutput, error) {
 	st, err := s.loadState()
 	if err != nil {
 		return nil, err
@@ -2732,7 +2811,64 @@ func (s *Service) SubGitLabPush(ctx context.Context, commitMessage string) (*not
 	if err != nil {
 		return nil, err
 	}
-	return client.PushFiles(ctx, files, commitMessage)
+	res, err := client.PushFiles(ctx, files, opts.CommitMessage)
+	if err != nil {
+		return nil, err
+	}
+
+	paths := make([]string, 0, len(files))
+	if res != nil && len(res.FileLinks) > 0 {
+		for _, fl := range res.FileLinks {
+			paths = append(paths, fl.Path)
+		}
+	} else {
+		for _, f := range files {
+			paths = append(paths, f.Path)
+		}
+	}
+	links, err := buildGitLabLinks(st.Subscription.GitLab, paths, opts.WithToken, opts.ShowQR)
+	if err != nil {
+		return nil, err
+	}
+	return &GitLabPushOutput{
+		Result: res,
+		Links:  links,
+	}, nil
+}
+
+// BuildGitLabLinks 根据当前 state.json 的 GitLab 配置为指定仓库路径生成 Raw 直链与可选终端二维码。
+func (s *Service) BuildGitLabLinks(_ context.Context, paths []string, withToken, showQR bool) ([]GitLabDirectLink, error) {
+	st, err := s.loadState()
+	if err != nil {
+		return nil, err
+	}
+	return buildGitLabLinks(st.Subscription.GitLab, paths, withToken, showQR)
+}
+
+func buildGitLabLinks(cfg state.GitLabConfig, paths []string, withToken, showQR bool) ([]GitLabDirectLink, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	links := make([]GitLabDirectLink, 0, len(paths))
+	for _, p := range paths {
+		rawURL, err := notify.BuildGitLabRawURL(cfg, p, withToken)
+		if err != nil {
+			return nil, err
+		}
+		item := GitLabDirectLink{
+			Path: p,
+			URL:  rawURL,
+		}
+		if showQR {
+			qr, err := render.RenderQRCode(rawURL)
+			if err != nil {
+				return nil, fmt.Errorf("渲染 GitLab 直链二维码失败 (%s): %w", p, err)
+			}
+			item.QR = qr
+		}
+		links = append(links, item)
+	}
+	return links, nil
 }
 
 // SubTelegramSet 保存并启用 Telegram 推送配置，返回脱敏后的配置副本。
@@ -2914,18 +3050,6 @@ func hasActiveSubServerCertBinding(st *state.State, tag string) bool {
 		return srv.TLSMode == "self_signed"
 	}
 	return srv.TLSMode == "cert_ref" && srv.CertRef == tag
-}
-
-func defaultPortAvailable(network string, port int) bool {
-	if port < 1 || port > 65535 {
-		return false
-	}
-	ln, err := net.Listen(network, fmt.Sprintf(":%d", port))
-	if err != nil {
-		return false
-	}
-	_ = ln.Close()
-	return true
 }
 
 func usedTCPPorts(st *state.State) map[int]struct{} {

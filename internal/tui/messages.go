@@ -58,3 +58,17 @@ type stateExportedMsg struct {
 type clearNoticeMsg struct {
 	seq int
 }
+
+type gitlabPushedMsg struct {
+	commitID string
+	branch   string
+	links    []service.GitLabDirectLink
+	err      error
+}
+
+type gitlabLinksMsg struct {
+	links     []service.GitLabDirectLink
+	withToken bool
+	showQR    bool
+	err       error
+}

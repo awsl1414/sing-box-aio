@@ -89,6 +89,8 @@ func (m Model) updateRouting(key string) (tea.Model, tea.Cmd) {
 		return m, m.openRulesetScheduleForm()
 	case "o":
 		return m, m.openIPStrategyForm()
+	case "N":
+		return m, m.openNAT64Form()
 	case "w":
 		return m, m.openWARPForm()
 	case "W":
@@ -261,6 +263,38 @@ func (m *Model) openIPStrategyForm() tea.Cmd {
 	return m.openForm(af)
 }
 
+func (m *Model) openNAT64Form() tea.Cmd {
+	enabled := false
+	dns := ""
+	if m.rawState != nil {
+		enabled = m.rawState.Server.NAT64Enabled
+		dns = m.rawState.Server.NAT64DNS
+	}
+	af := newActiveForm(
+		"配置纯 IPv6 NAT64 / DNS64",
+		"启用后在 sing-box dns.servers 注入 dns-nat64 并设为默认解析器",
+		m.width,
+		func() tea.Cmd {
+			label := "已禁用 NAT64"
+			if enabled {
+				label = "已启用 NAT64"
+				if strings.TrimSpace(dns) != "" {
+					label += " (" + strings.TrimSpace(dns) + ")"
+				}
+			}
+			return m.runAction("正在更新 NAT64 配置...", label, true, func(ctx context.Context) error {
+				_, err := m.svc.SetNAT64(ctx, enabled, strings.TrimSpace(dns))
+				return err
+			})
+		},
+		huh.NewGroup(
+			huh.NewConfirm().Title("启用 NAT64 DNS64 适配").Value(&enabled),
+			huh.NewInput().Title("DNS64 解析器地址 (留空使用默认 2a00:1098:2b::1)").Value(&dns),
+		),
+	)
+	return m.openForm(af)
+}
+
 func (m *Model) openServerRuleAddForm() tea.Cmd {
 	id := ""
 	name := ""
@@ -351,9 +385,15 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 	portStr := "1080"
 	user := ""
 	pass := ""
+	wgPrivKey := ""
+	wgPeerPubKey := ""
+	wgLocalAddrs := ""
+	wgPSK := ""
+	wgMTU := "1280"
+	wgReserved := "0,0,0"
 	af := newActiveForm(
 		"添加外部自定义出口",
-		"接入自有 SOCKS5 / HTTP 落地节点",
+		"接入自有 SOCKS5 / HTTP 落地节点或 WireGuard 顶层 Endpoint",
 		m.width,
 		func() tea.Cmd {
 			port, _ := strconv.Atoi(strings.TrimSpace(portStr))
@@ -365,6 +405,31 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 				Username:   strings.TrimSpace(user),
 				Password:   pass,
 			}
+			if obType == "wireguard" {
+				opts := map[string]any{}
+				if pk := strings.TrimSpace(wgPrivKey); pk != "" {
+					opts["private_key"] = pk
+				}
+				if pub := strings.TrimSpace(wgPeerPubKey); pub != "" {
+					opts["peer_public_key"] = pub
+				}
+				if addrs := splitCSV(wgLocalAddrs); len(addrs) > 0 {
+					opts["local_address"] = addrs
+				}
+				if psk := strings.TrimSpace(wgPSK); psk != "" {
+					opts["preshared_key"] = psk
+				}
+				if mtuVal, err := strconv.Atoi(strings.TrimSpace(wgMTU)); err == nil && mtuVal > 0 {
+					opts["mtu"] = mtuVal
+				}
+				if resTriple, err := parseReservedTriple(wgReserved); err == nil {
+					opts["reserved"] = []int{resTriple[0], resTriple[1], resTriple[2]}
+				} else {
+					m.setNotice(noticeErr, err.Error())
+					return m.clearNoticeLater()
+				}
+				ob.Options = opts
+			}
 			return m.runAction("正在添加外部出口...", "已添加外部出口 "+ob.Tag, true, func(ctx context.Context) error {
 				_, err := m.svc.RouteOutboundAdd(ctx, ob)
 				return err
@@ -375,11 +440,18 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 			huh.NewSelect[string]().Title("出口类型").Options(
 				huh.NewOption("socks", "socks"),
 				huh.NewOption("http", "http"),
+				huh.NewOption("wireguard", "wireguard"),
 			).Value(&obType),
 			huh.NewInput().Title("服务器地址").Value(&server).Validate(validateNonEmpty("服务器")),
 			huh.NewInput().Title("端口").Value(&portStr).Validate(validateRequiredPort),
-			huh.NewInput().Title("用户名 (可选)").Value(&user),
-			huh.NewInput().Title("密码 (可选)").EchoMode(huh.EchoModePassword).Value(&pass),
+			huh.NewInput().Title("用户名 (socks/http 可选)").Value(&user),
+			huh.NewInput().Title("密码 (socks/http 可选)").EchoMode(huh.EchoModePassword).Value(&pass),
+			huh.NewInput().Title("WireGuard private_key (仅 wireguard)").EchoMode(huh.EchoModePassword).Value(&wgPrivKey),
+			huh.NewInput().Title("WireGuard peer_public_key (仅 wireguard)").Value(&wgPeerPubKey),
+			huh.NewInput().Title("WireGuard local_address (CIDR 逗号分隔)").Placeholder("172.16.0.2/32,fd00::2/128").Value(&wgLocalAddrs),
+			huh.NewInput().Title("WireGuard preshared_key (可选)").EchoMode(huh.EchoModePassword).Value(&wgPSK),
+			huh.NewInput().Title("WireGuard mtu (可选)").Value(&wgMTU).Validate(validateOptionalInt("MTU", 1)),
+			huh.NewInput().Title("WireGuard reserved (可选, 如 0,0,0)").Value(&wgReserved),
 		),
 	)
 	return m.openForm(af)
@@ -621,19 +693,26 @@ func (m Model) renderRouting(w int) string {
 }
 
 func (m Model) renderRouteProfile(w int) string {
-	preset, finalPolicy, ipStrat := "-", "-", "-"
-	blockAds := false
+	preset, finalPolicy, ipStrat, nat64DNS := "-", "-", "-", "-"
+	blockAds, nat64On := false, false
 	if m.rawState != nil {
 		preset = orDash(m.rawState.Routing.ClientProfile.Preset)
 		blockAds = m.rawState.Routing.ClientProfile.BlockAds
 		finalPolicy = orDash(m.rawState.Routing.ClientProfile.FinalPolicy)
 		ipStrat = orDash(m.rawState.Routing.IPStrategy)
+		nat64On = m.rawState.Server.NAT64Enabled
+		nat64DNS = orDash(m.rawState.Server.NAT64DNS)
+	}
+	nat64Line := boolText(m.theme, nat64On, "开启", "关闭")
+	if nat64On {
+		nat64Line += " (" + nat64DNS + ")"
 	}
 	lines := []string{
 		m.theme.kv("当前预设", m.theme.accent.Render(preset)),
 		m.theme.kv("去广告 (block_ads)", boolText(m.theme, blockAds, "开启", "关闭")),
 		m.theme.kv("兜底策略 (final)", finalPolicy),
 		m.theme.kv("服务端 IP 策略", ipStrat),
+		m.theme.kv("NAT64 DNS64", nat64Line),
 		"",
 		m.theme.tableHead.Render("可用预设档位:"),
 	}
@@ -644,7 +723,7 @@ func (m Model) renderRouteProfile(w int) string {
 		}
 		lines = append(lines, fmt.Sprintf("%s%-10s %s (%d 组)", marker, p.Name, p.Description, len(p.Groups)))
 	}
-	lines = append(lines, "", m.theme.muted.Render("快捷键: p 切换预设 · a 切换去广告 · f 切换兜底 · o 切换 IP 策略"))
+	lines = append(lines, "", m.theme.muted.Render("快捷键: p 切换预设 · a 切换去广告 · f 切换兜底 · o 切换 IP 策略 · N 配置 NAT64"))
 	return m.theme.renderCard("客户端分流档案与 IP 策略", strings.Join(lines, "\n"), w, true)
 }
 
@@ -723,7 +802,7 @@ func (m Model) renderRouteCustomRules(w int) string {
 
 func (m Model) renderRouteOutbounds(w int) string {
 	if len(m.outbounds) == 0 {
-		return m.theme.renderCard("自定义外部出口", m.theme.muted.Render("暂无外部出口 — 按 n 添加 SOCKS5/HTTP 出口。"), w, true)
+		return m.theme.renderCard("自定义外部出口", m.theme.muted.Render("暂无外部出口 — 按 n 添加 SOCKS5/HTTP/WireGuard 出口。"), w, true)
 	}
 	lines := []string{m.theme.tableHead.Render(fmt.Sprintf("  %-16s %-10s %-24s %s", "Tag", "类型", "地址", "端口"))}
 	for i, ob := range m.outbounds {

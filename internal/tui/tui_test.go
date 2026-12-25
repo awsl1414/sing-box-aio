@@ -465,14 +465,16 @@ func TestBatch5BTUIRegressions(t *testing.T) {
 	}
 	m.form = nil
 
-	// 2. 外部出口表单不包含 wireguard 选项。
+	// 2. 外部出口表单支持 wireguard 选项及其关键参数。
 	m.openOutboundAddForm()
 	if m.form == nil {
 		t.Fatal("expected outbound form open")
 	}
 	obView := m.form.form.View()
-	if strings.Contains(strings.ToLower(obView), "wireguard") {
-		t.Fatalf("outbound form must not offer wireguard option, got:\n%s", obView)
+	for _, want := range []string{"wireguard", "private_key", "peer_public_key", "local_address"} {
+		if !strings.Contains(obView, want) {
+			t.Fatalf("outbound form missing %q, got:\n%s", want, obView)
+		}
 	}
 	m.form = nil
 
@@ -520,5 +522,82 @@ func TestBatch5BTUIRegressions(t *testing.T) {
 	defaultModel := NewModel(Options{StatePath: statePath})
 	if defaultModel.svc == nil {
 		t.Fatal("expected NewModel default svc wired")
+	}
+}
+
+func TestBatch7BTUIGeoNAT64RandomPortAndGitLabLinks(t *testing.T) {
+	statePath, svc, _, _ := newTestFixture(t, true)
+	st, err := state.NewStore(statePath).Load()
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	st.Server.GeoCountry = "US"
+	st.Server.GeoRegion = "California"
+	st.Server.GeoASN = "AS13335"
+	st.Server.GeoOrg = "Cloudflare"
+	st.Server.NAT64Enabled = true
+	st.Server.NAT64DNS = sys.DefaultNAT64DNS
+	if err := state.NewStore(statePath).Save(st); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+
+	m := NewModel(Options{StatePath: statePath, Service: svc})
+	m.width = 120
+	m.height = 40
+	m = loadSnapshot(t, m)
+
+	ansiRe := regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+	clean := func(s string) string { return ansiRe.ReplaceAllString(s, "") }
+
+	// 1. 仪表盘展示归属地与 NAT64 状态
+	dashView := clean(m.renderDashboard(120))
+	for _, want := range []string{"US", "AS13335", "NAT64", sys.DefaultNAT64DNS} {
+		if !strings.Contains(dashView, want) {
+			t.Fatalf("dashboard missing %q:\n%s", want, dashView)
+		}
+	}
+
+	// 2. 分流视图展示 NAT64 并支持打开 NAT64 表单 (N)
+	m.activeTab = viewRouting
+	m.routeSub = routeSubProfile
+	routeView := clean(m.renderRouting(120))
+	if !strings.Contains(routeView, "NAT64") || !strings.Contains(routeView, sys.DefaultNAT64DNS) {
+		t.Fatalf("routing profile missing NAT64 info:\n%s", routeView)
+	}
+	m2, cmd := m.updateRouting("N")
+	m = m2.(Model)
+	if m.form == nil || cmd == nil {
+		t.Fatalf("expected N hotkey to open NAT64 form")
+	}
+	if !strings.Contains(m.form.form.View(), "DNS64") {
+		t.Fatalf("NAT64 form missing DNS64 field:\n%s", m.form.form.View())
+	}
+	m.form = nil
+
+	// 3. 协议视图 R 键触发随机空闲端口分配
+	m.activeTab = viewProtocols
+	m.protoCursor = 0
+	m2, cmd = m.updateProtocols("R")
+	m = m2.(Model)
+	if cmd == nil {
+		t.Fatalf("expected R hotkey in protocols view to return command")
+	}
+	m, _ = updateWithCmd(m, cmd())
+	if !strings.Contains(m.notice.text, "随机空闲端口") {
+		t.Fatalf("expected random port notice, got kind=%v text=%q", m.notice.kind, m.notice.text)
+	}
+
+	// 4. 订阅视图显示 GitLab Raw 直链与 token/QR 提示
+	m.activeTab = viewSubscription
+	m, _ = updateWithCmd(m, gitlabPushedMsg{
+		commitID: "deadbeef",
+		branch:   "main",
+		links: []service.GitLabDirectLink{
+			{Path: "sing-box.json", URL: "https://gitlab.example.com/api/v4/projects/1/repository/files/sing-box.json/raw?ref=main"},
+		},
+	})
+	subView := clean(m.renderSubscription(120))
+	if !strings.Contains(subView, "GitLab Raw 订阅直链") || !strings.Contains(subView, "sing-box.json") {
+		t.Fatalf("subscription view missing GitLab direct links:\n%s", subView)
 	}
 }

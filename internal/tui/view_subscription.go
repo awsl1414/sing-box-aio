@@ -25,6 +25,7 @@ var subFormatLabels = [subFmtCount]string{
 func (m Model) updateSubscription(kp tea.KeyPressMsg, key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "f", "space", "enter":
+		m.gitlabShowQR = false
 		m.subFmt = (m.subFmt + 1) % subFmtCount
 		m.refreshSubPreview()
 		return m, nil
@@ -71,10 +72,60 @@ func (m Model) updateSubscription(kp tea.KeyPressMsg, key string) (tea.Model, te
 	case "g":
 		return m, m.openGitLabForm()
 	case "G":
-		return m, m.runAction("正在推送至 GitLab...", "GitLab 订阅推送完成", false, func(ctx context.Context) error {
-			_, err := m.svc.SubGitLabPush(ctx, "chore: update subscription via sing-box-aio TUI")
-			return err
-		})
+		m.busy = true
+		m.busyLabel = "正在推送至 GitLab..."
+		withToken := m.gitlabWithToken
+		showQR := m.gitlabShowQR
+		return m, func() tea.Msg {
+			out, err := m.svc.SubGitLabPushWithOptions(context.Background(), service.GitLabPushOptions{
+				CommitMessage: "chore: update subscription via sing-box-aio TUI",
+				WithToken:     withToken,
+				ShowQR:        showQR,
+			})
+			if err != nil {
+				return gitlabPushedMsg{err: err}
+			}
+			var commitID, branch string
+			if out.Result != nil {
+				commitID = out.Result.CommitID
+				branch = out.Result.Branch
+			}
+			return gitlabPushedMsg{
+				commitID: commitID,
+				branch:   branch,
+				links:    out.Links,
+			}
+		}
+	case "v":
+		if len(m.gitlabPaths) == 0 {
+			m.gitlabWithToken = !m.gitlabWithToken
+			m.setNotice(noticeWarn, fmt.Sprintf("GitLab 直链 token 显示已设为 %v（推送后生效）", m.gitlabWithToken))
+			return m, m.clearNoticeLater()
+		}
+		nextToken := !m.gitlabWithToken
+		showQR := m.gitlabShowQR
+		paths := append([]string(nil), m.gitlabPaths...)
+		m.busy = true
+		m.busyLabel = "正在更新 GitLab 直链..."
+		return m, func() tea.Msg {
+			links, err := m.svc.BuildGitLabLinks(context.Background(), paths, nextToken, showQR)
+			return gitlabLinksMsg{links: links, withToken: nextToken, showQR: showQR, err: err}
+		}
+	case "Q":
+		if len(m.gitlabPaths) == 0 {
+			m.gitlabShowQR = !m.gitlabShowQR
+			m.setNotice(noticeWarn, fmt.Sprintf("GitLab 直链二维码已设为 %v（推送后生效）", m.gitlabShowQR))
+			return m, m.clearNoticeLater()
+		}
+		withToken := m.gitlabWithToken
+		nextQR := !m.gitlabShowQR
+		paths := append([]string(nil), m.gitlabPaths...)
+		m.busy = true
+		m.busyLabel = "正在生成 GitLab 直链二维码..."
+		return m, func() tea.Msg {
+			links, err := m.svc.BuildGitLabLinks(context.Background(), paths, withToken, nextQR)
+			return gitlabLinksMsg{links: links, withToken: withToken, showQR: nextQR, err: err}
+		}
 	case "m":
 		return m, m.openTelegramForm()
 	case "M":
@@ -290,6 +341,25 @@ func (m *Model) refreshSubPreview() {
 	m.subViewport.GotoTop()
 }
 
+func (m *Model) setGitLabQRPreview() {
+	if len(m.gitlabLinks) == 0 {
+		return
+	}
+	var b strings.Builder
+	for i, l := range m.gitlabLinks {
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(l.Path + ": " + l.URL)
+		if l.QR != "" {
+			b.WriteString("\n" + l.QR)
+		}
+	}
+	m.subPreview = b.String()
+	m.subViewport.SetContent(m.subPreview)
+	m.subViewport.GotoTop()
+}
+
 func (m Model) subEndpointURL() string {
 	return service.ResolveSubscriptionURL(m.rawState)
 }
@@ -302,8 +372,10 @@ func (m Model) renderSubscription(w int) string {
 		statusLine = strings.Join([]string{
 			fmt.Sprintf("sub-server: %s  ·  监听: %s  ·  TLS: %s", svcBadge, orDash(sub.Listen), orDash(sub.TLSMode)),
 			fmt.Sprintf("订阅地址: %s", truncateVisual(orDash(m.subEndpointURL()), max(w-18, 20))),
-			fmt.Sprintf("外部推送: GitLab %s (g 配置 / G 推送)  ·  Telegram %s (m 配置 / M 推送)",
+			fmt.Sprintf("外部推送: GitLab %s (g 配置 / G 推送 / v token=%v / Q qr=%v)  ·  Telegram %s (m 配置 / M 推送)",
 				boolText(m.theme, sub.GitLabEnabled, "ON", "OFF"),
+				m.gitlabWithToken,
+				m.gitlabShowQR,
 				boolText(m.theme, sub.TelegramEnabled, "ON", "OFF"),
 			),
 		}, "\n")
@@ -319,7 +391,21 @@ func (m Model) renderSubscription(w int) string {
 	}
 
 	topCard := m.theme.renderCard("订阅服务与外部推送", statusLine, w, false)
+	parts := []string{topCard}
+	if len(m.gitlabLinks) > 0 {
+		glLines := make([]string, 0, len(m.gitlabLinks)+1)
+		if m.gitlabWithToken {
+			glLines = append(glLines, m.theme.warnText.Render("⚠ 当前直链含 GitLab private_token，切勿外泄（按 v 隐藏）"))
+		}
+		for _, l := range m.gitlabLinks {
+			glLines = append(glLines, fmt.Sprintf("%s: %s", l.Path, truncateVisual(l.URL, max(w-18, 20))))
+		}
+		parts = append(parts, m.theme.renderCard("GitLab Raw 订阅直链 (v 切换 token · Q 切换二维码)", strings.Join(glLines, "\n"), w, false))
+	}
 	previewTitle := fmt.Sprintf("本地只读订阅预览 — %s (%d%%)", subFormatLabels[m.subFmt], int(m.subViewport.ScrollPercent()*100))
-	previewCard := m.theme.renderCard(previewTitle, strings.Join(fmtTabs, " ")+"\n\n"+m.subViewport.View(), w, true)
-	return topCard + "\n" + previewCard
+	if m.gitlabShowQR && len(m.gitlabLinks) > 0 {
+		previewTitle = fmt.Sprintf("GitLab Raw 直链二维码 (%d%%)", int(m.subViewport.ScrollPercent()*100))
+	}
+	parts = append(parts, m.theme.renderCard(previewTitle, strings.Join(fmtTabs, " ")+"\n\n"+m.subViewport.View(), w, true))
+	return strings.Join(parts, "\n")
 }
