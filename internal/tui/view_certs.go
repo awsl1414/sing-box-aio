@@ -564,13 +564,17 @@ func (m Model) renderCerts(w int) string {
 			padVisualRight(truncateVisual(orDash(c.KeyAlgorithm), 12), 12) + " " +
 			padVisualRight(days, 8) + " " +
 			bound
+		var styled string
 		if i == m.certCursor {
-			lines = append(lines, m.theme.rowActive.Render(row))
+			styled = m.theme.rowActive.Render(row)
 		} else {
-			lines = append(lines, m.theme.rowIdle.Render(row))
+			styled = m.theme.rowIdle.Render(row)
 		}
+		lines = append(lines, m.zones.mark(fmt.Sprintf("cert:row:%d", i), styled))
 	}
-	sections = append(sections, m.theme.renderCard("统一证书看板（Enter/a 证书操作 · Del 安全删除）", strings.Join(lines, "\n"), w, true))
+	certBtns := m.zones.mark("cert:menu", m.theme.uiButton("[ 快捷操作 (a) ]", true))
+	lines = append(lines, "", certBtns)
+	sections = append(sections, m.theme.renderCard("统一证书看板（单击选中 · 双击/a 证书操作 · Del 安全删除）", strings.Join(lines, "\n"), w, true))
 
 	sel := m.certs[safeIndex(m.certCursor, len(m.certs))]
 	detail := []string{

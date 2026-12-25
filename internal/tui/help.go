@@ -131,7 +131,8 @@ func defaultHelpSpecs() map[string]helpSpec {
 			Items: []helpItem{
 				{Key: "←/→ (h/l)", Desc: "切换订阅格式（含终端二维码）"},
 				{Key: "Space / Enter", Desc: "按顺序轮转预览格式"},
-				{Key: "↑/↓ (k/j)", Desc: "上下滚动订阅预览内容"},
+				{Key: "↑/↓ / 滚轮", Desc: "上下滚动订阅预览内容"},
+				{Key: "c / 点击复制", Desc: "通过 OSC 52 一键复制订阅链接或内容"},
 				{Key: "a", Desc: "打开订阅与推送菜单（启停/端口/令牌/推送）"},
 				{Key: "r", Desc: "刷新订阅状态与地址"},
 			},
@@ -254,10 +255,11 @@ func defaultHelpSpecs() map[string]helpSpec {
 			Title:    "动作菜单说明",
 			Summary:  "从当前页面或选中条目的可用操作列表中直接选择要执行的动作。",
 			Items: []helpItem{
-				{Key: "↑/↓ (k/j)", Desc: "上下移动选择操作"},
-				{Key: "Enter", Desc: "立即执行当前高亮的操作"},
+				{Key: "↑/↓ / 滚轮", Desc: "上下移动选择操作"},
+				{Key: "Enter / 单击", Desc: "立即执行当前高亮或点击的操作"},
+				{Key: "1-9", Desc: "按数字快捷键直接执行对应项"},
 				{Key: "F1", Desc: "查看或关闭帮助（保留当前菜单）"},
-				{Key: "Esc", Desc: "关闭菜单返回上一页"},
+				{Key: "Esc / 点外部", Desc: "关闭菜单返回上一页"},
 			},
 		},
 		{
@@ -425,14 +427,18 @@ func (m Model) renderHelpOverlay(w int) string {
 		}
 	}
 
-	// 3. 固定 2 行精简全局导航说明。
+	// 3. 底部可点击翻页/关闭控件 + 精简全局与鼠标操作说明。
+	prevBtn := m.zones.mark("help:prev", m.theme.uiButton("[ ← 上一页 ]", false))
+	nextBtn := m.zones.mark("help:next", m.theme.uiButton("[ 下一页 → ]", false))
+	closeBtn := m.zones.mark("help:close", m.theme.uiButton("[ 关闭 Esc ]", true))
 	sections = append(sections,
 		"",
+		prevBtn+"  "+nextBtn+"  "+closeBtn,
 		m.theme.renderDivider(innerWidth),
-		m.theme.muted.Render(truncateVisual("全局导航：1-6 切页 · Tab/Shift+Tab 前后切 · r 刷新 · q 退出", innerWidth)),
-		m.theme.muted.Render(truncateVisual("帮助操作：F1（或非输入态 ?）随时帮助 · ←/→ 翻看其他页 · Esc 返回", innerWidth)),
+		m.theme.muted.Render(truncateVisual("全局导航：1-6 切页 · Tab/Shift+Tab 前后切 · r 刷新 · c 复制订阅 · q 退出", innerWidth)),
+		m.theme.muted.Render(truncateVisual("鼠标交互：单击选行/切页/按钮 · 双击开菜单 · 滚轮滚动/翻页 · F2/ctrl+g 切换划词", innerWidth)),
 	)
 
-	box := m.theme.modal.Width(boxWidth).Render(strings.Join(sections, "\n"))
+	box := m.zones.mark("help:box", m.theme.modal.Width(boxWidth).Render(strings.Join(sections, "\n")))
 	return lipgloss.Place(w, max(m.height-8, 12), lipgloss.Center, lipgloss.Center, box)
 }

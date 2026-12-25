@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/awsl1414/sing-box-aio/internal/routing"
 	"github.com/awsl1414/sing-box-aio/internal/service"
@@ -1017,13 +1018,22 @@ func (m *Model) moveSelectedRouteItem(delta int) tea.Cmd {
 func (m Model) renderRouting(w int) string {
 	tabs := make([]string, 0, routeSubCount)
 	for i := range routeSubCount {
+		var pill string
 		if i == m.routeSub {
-			tabs = append(tabs, m.theme.subActive.Render(routeSubLabels[i]))
+			pill = m.theme.subActive.Render(routeSubLabels[i])
 		} else {
-			tabs = append(tabs, m.theme.subIdle.Render(routeSubLabels[i]))
+			pill = m.theme.subIdle.Render(routeSubLabels[i])
 		}
+		tabs = append(tabs, m.zones.mark(fmt.Sprintf("route:sub:%d", i), pill))
 	}
-	subBar := truncateVisual(strings.Join(tabs, " "), w)
+	menuBtn := m.zones.mark("route:menu", m.theme.uiButton("[ 快捷操作 (a) ]", false))
+	tabsLine := strings.Join(tabs, " ")
+	var subBar string
+	if lipgloss.Width(tabsLine)+2+lipgloss.Width(menuBtn) <= w {
+		subBar = tabsLine + "  " + menuBtn
+	} else {
+		subBar = truncateVisual(tabsLine, w) + "\n" + menuBtn
+	}
 
 	var body string
 	switch m.routeSub {
@@ -1132,13 +1142,15 @@ func (m Model) renderRouteRulesets(w int) string {
 			padVisualRight(srs, 9) + " " +
 			padVisualRight(mrs, 9) + " " +
 			orDash(it.FallbackProvider)
+		var styled string
 		if i == m.routeCursor {
-			lines = append(lines, m.theme.rowActive.Render(row))
+			styled = m.theme.rowActive.Render(row)
 		} else {
-			lines = append(lines, m.theme.rowIdle.Render(row))
+			styled = m.theme.rowIdle.Render(row)
 		}
+		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
-	return m.theme.renderCard("规则集设置（按 Enter/a 同步或切换镜像源）", meta, w, false) + "\n" +
+	return m.theme.renderCard("规则集设置（单击切子页/选行 · 双击/a 同步或切换镜像源）", meta, w, false) + "\n" +
 		m.theme.renderCard("规则集本地缓存状态", strings.Join(lines, "\n"), w, true)
 }
 
@@ -1162,13 +1174,15 @@ func (m Model) renderRouteServerRules(w int) string {
 			padVisualRight(truncateVisual(orDash(r.Name), 16), 16) + " " +
 			padVisualRight(truncateVisual(r.Outbound, 12), 12) + " " +
 			cond
+		var styled string
 		if i == m.routeCursor {
-			lines = append(lines, m.theme.rowActive.Render(row))
+			styled = m.theme.rowActive.Render(row)
 		} else {
-			lines = append(lines, m.theme.rowIdle.Render(row))
+			styled = m.theme.rowIdle.Render(row)
 		}
+		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
-	return m.theme.renderCard("服务端出站分流规则（Enter/a 新增与排序 · Del 安全删除）", strings.Join(lines, "\n"), w, true)
+	return m.theme.renderCard("服务端出站分流规则（双击/a 新增与排序 · Del 安全删除）", strings.Join(lines, "\n"), w, true)
 }
 
 func (m Model) renderRouteCustomRules(w int) string {
@@ -1191,13 +1205,15 @@ func (m Model) renderRouteCustomRules(w int) string {
 			padVisualRight(r.Scope, 8) + " " +
 			padVisualRight(truncateVisual(r.Outbound, 12), 12) + " " +
 			cond
+		var styled string
 		if i == m.routeCursor {
-			lines = append(lines, m.theme.rowActive.Render(row))
+			styled = m.theme.rowActive.Render(row)
 		} else {
-			lines = append(lines, m.theme.rowIdle.Render(row))
+			styled = m.theme.rowIdle.Render(row)
 		}
+		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
-	return m.theme.renderCard("高优先级自定义规则（Enter/a 新增与排序 · Del 安全删除）", strings.Join(lines, "\n"), w, true)
+	return m.theme.renderCard("高优先级自定义规则（双击/a 新增与排序 · Del 安全删除）", strings.Join(lines, "\n"), w, true)
 }
 
 func (m Model) renderRouteOutbounds(w int) string {
@@ -1221,13 +1237,15 @@ func (m Model) renderRouteOutbounds(w int) string {
 			padVisualRight(truncateVisual(ob.Server, 22), 22) + " " +
 			padVisualRight(strconv.Itoa(ob.ServerPort), 6) + " " +
 			orDash(ob.Detour)
+		var styled string
 		if i == m.routeCursor {
-			lines = append(lines, m.theme.rowActive.Render(row))
+			styled = m.theme.rowActive.Render(row)
 		} else {
-			lines = append(lines, m.theme.rowIdle.Render(row))
+			styled = m.theme.rowIdle.Render(row)
 		}
+		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
-	return m.theme.renderCard("外部自定义出口（Enter/a 新增 · Del 安全删除）", strings.Join(lines, "\n"), w, true)
+	return m.theme.renderCard("外部自定义出口（双击/a 新增 · Del 安全删除）", strings.Join(lines, "\n"), w, true)
 }
 
 func (m Model) renderRouteTunnelWARP(w int) string {
