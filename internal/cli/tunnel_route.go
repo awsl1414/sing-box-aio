@@ -25,11 +25,12 @@ func newTunnelCommand(opts *Options) *cobra.Command {
 	}
 
 	var (
-		token       string
-		domain      string
-		proto       string
-		postQuantum bool
-		cdnAddress  string
+		token        string
+		domain       string
+		proto        string
+		postQuantum  bool
+		cdnAddress   string
+		cdnAddresses []string
 	)
 	setCmd := &cobra.Command{
 		Use:   "set",
@@ -53,6 +54,10 @@ func newTunnelCommand(opts *Options) *cobra.Command {
 			if f.Changed("cdn-address") {
 				req.CDNAddress = &cdnAddress
 			}
+			if f.Changed("cdn-addresses") {
+				addrs := strSliceTrimmed(cdnAddresses)
+				req.CDNAddresses = &addrs
+			}
 			res, err := opts.service().TunnelCloudflaredSet(cmd.Context(), req)
 			if err != nil {
 				return err
@@ -65,6 +70,7 @@ func newTunnelCommand(opts *Options) *cobra.Command {
 	setCmd.Flags().StringVar(&proto, "protocol", "", "隧道传输协议（auto / quic / http2）")
 	setCmd.Flags().BoolVar(&postQuantum, "post-quantum", true, "启用抗量子加密")
 	setCmd.Flags().StringVar(&cdnAddress, "cdn-address", "", "优选接入地址")
+	setCmd.Flags().StringSliceVar(&cdnAddresses, "cdn-addresses", nil, "CDN 多优选地址列表（逗号分隔或重复传入，传空清空）")
 
 	enableCmd := &cobra.Command{
 		Use:   "enable",
@@ -513,35 +519,113 @@ func newRouteClientOptCommand(opts *Options) *cobra.Command {
 	}
 
 	var (
-		blockAds    bool
-		finalPolicy string
+		blockAds     bool
+		finalPolicy  string
+		outputIPMode string
+		clientIPv6   bool
+		applyNow     bool
 	)
 	setCmd := &cobra.Command{
 		Use:   "set",
-		Short: "设置去广告开关与默认兜底策略",
+		Short: "设置去广告开关、默认兜底策略、双栈输出模式与客户端 IPv6 开关",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			f := cmd.Flags()
-			var req service.RouteClientOptOptions
-			if f.Changed("block-ads") {
-				req.BlockAds = &blockAds
+			svc := opts.service()
+			hasProfile := f.Changed("block-ads") || f.Changed("final")
+			hasNetwork := f.Changed("output-ip-mode") || f.Changed("client-ipv6")
+
+			var (
+				profRes *service.RouteProfileResult
+				netRes  *service.ServerNetworkResult
+				err     error
+			)
+			if hasProfile {
+				var req service.RouteClientOptOptions
+				if f.Changed("block-ads") {
+					req.BlockAds = &blockAds
+				}
+				if f.Changed("final") {
+					req.FinalPolicy = &finalPolicy
+				}
+				profRes, err = svc.RouteClientOptSet(cmd.Context(), req)
+				if err != nil {
+					return err
+				}
 			}
-			if f.Changed("final") {
-				req.FinalPolicy = &finalPolicy
+			if hasNetwork {
+				var netReq service.ServerNetworkOptions
+				if f.Changed("output-ip-mode") {
+					netReq.OutputIPMode = &outputIPMode
+				}
+				if f.Changed("client-ipv6") {
+					netReq.ClientIPv6 = &clientIPv6
+				}
+				netReq.Apply = applyNow
+				netRes, err = svc.ServerNetworkSet(cmd.Context(), netReq)
+				if err != nil {
+					return err
+				}
 			}
-			res, err := opts.service().RouteClientOptSet(cmd.Context(), req)
-			if err != nil {
-				return err
+			if !hasProfile && !hasNetwork {
+				return app.UsageError("missing_flags", "请至少指定一个选项（--block-ads / --final / --output-ip-mode / --client-ipv6）", nil)
 			}
-			return writeOutput(cmd, opts, res, func(w io.Writer) error {
-				_, err := fmt.Fprintf(w, "客户端分流选项已更新（preset=%s, block_ads=%v, final=%s）\n",
-					res.Profile.Preset, res.Profile.BlockAds, res.Profile.FinalPolicy)
-				return err
+
+			if hasNetwork && !hasProfile {
+				return writeOutput(cmd, opts, netRes, func(w io.Writer) error {
+					mode := netRes.OutputIPMode
+					if mode == "" {
+						mode = netRes.PreferOutputIP + " (default)"
+					}
+					_, err := fmt.Fprintf(w, "客户端网络选项已更新（output_ip_mode=%s, prefer_output_ip=%s, client_ipv6=%v）\n",
+						mode, netRes.PreferOutputIP, netRes.ClientIPv6)
+					if err != nil {
+						return err
+					}
+					for _, warn := range netRes.Warnings {
+						_, _ = fmt.Fprintf(w, "警告: %s\n", warn)
+					}
+					return nil
+				})
+			}
+			if hasProfile && !hasNetwork {
+				return writeOutput(cmd, opts, profRes, func(w io.Writer) error {
+					_, err := fmt.Fprintf(w, "客户端分流选项已更新（preset=%s, block_ads=%v, final=%s）\n",
+						profRes.Profile.Preset, profRes.Profile.BlockAds, profRes.Profile.FinalPolicy)
+					return err
+				})
+			}
+
+			combined := struct {
+				Profile state.ClientProfile          `json:"profile"`
+				Network *service.ServerNetworkResult `json:"network"`
+			}{
+				Profile: profRes.Profile,
+				Network: netRes,
+			}
+			return writeOutput(cmd, opts, combined, func(w io.Writer) error {
+				mode := netRes.OutputIPMode
+				if mode == "" {
+					mode = netRes.PreferOutputIP + " (default)"
+				}
+				_, err := fmt.Fprintf(w, "客户端选项已更新（preset=%s, block_ads=%v, final=%s, output_ip_mode=%s, prefer_output_ip=%s, client_ipv6=%v）\n",
+					profRes.Profile.Preset, profRes.Profile.BlockAds, profRes.Profile.FinalPolicy,
+					mode, netRes.PreferOutputIP, netRes.ClientIPv6)
+				if err != nil {
+					return err
+				}
+				for _, warn := range netRes.Warnings {
+					_, _ = fmt.Fprintf(w, "警告: %s\n", warn)
+				}
+				return nil
 			})
 		},
 	}
 	setCmd.Flags().BoolVar(&blockAds, "block-ads", false, "是否拦截广告")
 	setCmd.Flags().StringVar(&finalPolicy, "final", "", "兜底策略（proxy / direct）")
+	setCmd.Flags().StringVar(&outputIPMode, "output-ip-mode", "", "双栈节点输出模式（空 / v4 / v6 / both）")
+	setCmd.Flags().BoolVar(&clientIPv6, "client-ipv6", true, "是否开启客户端配置 IPv6（TUN/DNS）")
+	setCmd.Flags().BoolVar(&applyNow, "apply", false, "同时触发服务端原子 Apply")
 	cmd.AddCommand(setCmd)
 	return cmd
 }
@@ -638,7 +722,7 @@ func newRouteWARPCommand(opts *Options) *cobra.Command {
 func newRouteOutboundCommand(opts *Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "outbound",
-		Short: "管理自定义外部出口（SOCKS5 / HTTP / WireGuard Endpoint）",
+		Short: "管理自定义外部出口（SOCKS5 / HTTP / WireGuard / VLESS / Hysteria2 / AnyTLS / Shadowsocks）",
 	}
 
 	var (
@@ -648,51 +732,114 @@ func newRouteOutboundCommand(opts *Options) *cobra.Command {
 		port          int
 		username      string
 		password      string
+		detour        string
+		uuid          string
+		method        string
+		sni           string
+		insecure      bool
+		publicKey     string
+		shortID       string
+		flow          string
+		obfsType      string
+		obfsPassword  string
 		privateKey    string
 		peerPublicKey string
 		localAddrs    []string
+		allowedIPs    []string
 		presharedKey  string
 		mtu           int
 		reserved      string
 	)
 	addCmd := &cobra.Command{
 		Use:   "add",
-		Short: "添加或更新外部出口",
+		Short: "添加或更新外部出口（支持 --detour 链式落地）",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			f := cmd.Flags()
+			normType := strings.ToLower(strings.TrimSpace(obType))
 			ob := state.ExternalOutbound{
 				Tag:        tag,
-				Type:       obType,
+				Type:       normType,
 				Server:     server,
 				ServerPort: port,
 				Username:   username,
 				Password:   password,
+				Detour:     strings.TrimSpace(detour),
 			}
-			if strings.EqualFold(strings.TrimSpace(obType), "wireguard") {
-				wgOpts := map[string]any{}
+			extOpts := map[string]any{}
+			switch normType {
+			case "wireguard":
 				if pk := strings.TrimSpace(privateKey); pk != "" {
-					wgOpts["private_key"] = pk
+					extOpts["private_key"] = pk
 				}
 				if pub := strings.TrimSpace(peerPublicKey); pub != "" {
-					wgOpts["peer_public_key"] = pub
+					extOpts["peer_public_key"] = pub
 				}
 				if addrs := strSliceTrimmed(localAddrs); len(addrs) > 0 {
-					wgOpts["local_address"] = addrs
+					extOpts["local_address"] = addrs
+				}
+				if allowed := strSliceTrimmed(allowedIPs); len(allowed) > 0 {
+					extOpts["allowed_ips"] = allowed
 				}
 				if psk := strings.TrimSpace(presharedKey); psk != "" {
-					wgOpts["preshared_key"] = psk
+					extOpts["preshared_key"] = psk
 				}
-				if cmd.Flags().Changed("mtu") {
-					wgOpts["mtu"] = mtu
+				if f.Changed("mtu") {
+					extOpts["mtu"] = mtu
 				}
-				if cmd.Flags().Changed("reserved") {
+				if f.Changed("reserved") {
 					resv, err := parseReservedTriplet(reserved)
 					if err != nil {
 						return app.UsageError("invalid_reserved", err.Error(), err)
 					}
-					wgOpts["reserved"] = []int{resv[0], resv[1], resv[2]}
+					extOpts["reserved"] = []int{resv[0], resv[1], resv[2]}
 				}
-				ob.Options = wgOpts
+			case "vless":
+				if v := strings.TrimSpace(uuid); v != "" {
+					extOpts["uuid"] = v
+				}
+				if v := strings.TrimSpace(flow); v != "" {
+					extOpts["flow"] = v
+				}
+				if v := strings.TrimSpace(sni); v != "" {
+					extOpts["sni"] = v
+				}
+				if f.Changed("insecure") {
+					extOpts["insecure"] = insecure
+				}
+				if v := strings.TrimSpace(publicKey); v != "" {
+					extOpts["reality_public_key"] = v
+				}
+				if v := strings.TrimSpace(shortID); v != "" {
+					extOpts["reality_short_id"] = v
+				}
+			case "hysteria2":
+				if v := strings.TrimSpace(sni); v != "" {
+					extOpts["sni"] = v
+				}
+				if f.Changed("insecure") {
+					extOpts["insecure"] = insecure
+				}
+				if v := strings.TrimSpace(obfsType); v != "" {
+					extOpts["obfs_type"] = v
+				}
+				if obfsPassword != "" {
+					extOpts["obfs_password"] = obfsPassword
+				}
+			case "anytls":
+				if v := strings.TrimSpace(sni); v != "" {
+					extOpts["sni"] = v
+				}
+				if f.Changed("insecure") {
+					extOpts["insecure"] = insecure
+				}
+			case "shadowsocks":
+				if v := strings.TrimSpace(method); v != "" {
+					extOpts["method"] = v
+				}
+			}
+			if len(extOpts) > 0 {
+				ob.Options = extOpts
 			}
 			res, err := opts.service().RouteOutboundAdd(cmd.Context(), ob)
 			if err != nil {
@@ -702,14 +849,25 @@ func newRouteOutboundCommand(opts *Options) *cobra.Command {
 		},
 	}
 	addCmd.Flags().StringVar(&tag, "tag", "", "出口标签")
-	addCmd.Flags().StringVar(&obType, "type", "", "出口类型（socks / http / wireguard）")
+	addCmd.Flags().StringVar(&obType, "type", "", "出口类型（socks / http / wireguard / vless / hysteria2 / anytls / shadowsocks）")
 	addCmd.Flags().StringVar(&server, "server", "", "服务器地址")
 	addCmd.Flags().IntVar(&port, "port", 0, "服务器端口")
 	addCmd.Flags().StringVar(&username, "username", "", "可选用户名（socks/http）")
-	addCmd.Flags().StringVar(&password, "password", "", "可选密码（socks/http）")
+	addCmd.Flags().StringVar(&password, "password", "", "密码（socks/http/hysteria2/anytls/shadowsocks）")
+	addCmd.Flags().StringVar(&detour, "detour", "", "前置链式出口标签（如 warp 或其他外部出口 tag）")
+	addCmd.Flags().StringVar(&uuid, "uuid", "", "VLESS UUID")
+	addCmd.Flags().StringVar(&method, "method", "", "Shadowsocks 加密方法")
+	addCmd.Flags().StringVar(&sni, "sni", "", "TLS SNI（vless/hysteria2/anytls）")
+	addCmd.Flags().BoolVar(&insecure, "insecure", false, "跳过 TLS 证书校验（vless/hysteria2/anytls）")
+	addCmd.Flags().StringVar(&publicKey, "public-key", "", "VLESS Reality 公钥")
+	addCmd.Flags().StringVar(&shortID, "short-id", "", "VLESS Reality ShortID")
+	addCmd.Flags().StringVar(&flow, "flow", "", "VLESS 流控（如 xtls-rprx-vision）")
+	addCmd.Flags().StringVar(&obfsType, "obfs-type", "", "Hysteria2 混淆类型")
+	addCmd.Flags().StringVar(&obfsPassword, "obfs-password", "", "Hysteria2 混淆密码")
 	addCmd.Flags().StringVar(&privateKey, "private-key", "", "WireGuard 客户端 Base64 私钥")
 	addCmd.Flags().StringVar(&peerPublicKey, "peer-public-key", "", "WireGuard Peer Base64 公钥")
 	addCmd.Flags().StringSliceVar(&localAddrs, "local-address", nil, "WireGuard 本地 CIDR 地址（逗号分隔或重复传入）")
+	addCmd.Flags().StringSliceVar(&allowedIPs, "allowed-ips", nil, "WireGuard Peer allowed_ips CIDR 列表（逗号分隔或重复传入）")
 	addCmd.Flags().StringVar(&presharedKey, "preshared-key", "", "WireGuard 可选预共享密钥")
 	addCmd.Flags().IntVar(&mtu, "mtu", 1280, "WireGuard MTU")
 	addCmd.Flags().StringVar(&reserved, "reserved", "", "WireGuard reserved 三元组（如 0,0,0）")
@@ -742,9 +900,9 @@ func newRouteOutboundCommand(opts *Options) *cobra.Command {
 					return err
 				}
 				tw := newTabWriter(w)
-				_, _ = fmt.Fprintln(tw, "TAG\tTYPE\tSERVER\tPORT")
+				_, _ = fmt.Fprintln(tw, "TAG\tTYPE\tSERVER\tPORT\tDETOUR")
 				for _, ob := range list {
-					_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\n", ob.Tag, ob.Type, ob.Server, ob.ServerPort)
+					_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", ob.Tag, ob.Type, ob.Server, ob.ServerPort, ob.Detour)
 				}
 				return tw.Flush()
 			})

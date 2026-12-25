@@ -728,6 +728,7 @@ type ProtoSetOptions struct {
 	Path              *string
 	CDNHost           *string
 	CDNAddress        *string
+	CDNAddresses      *[]string
 	TLS               *bool
 	CertRef           *string
 	QUIC              *bool
@@ -738,6 +739,9 @@ type ProtoSetOptions struct {
 	ObfsMaxPacketSize *int
 	HopIntervalMax    *string
 	BBRProfile        *string
+	UpMbps            *int
+	DownMbps          *int
+	IPMode            *string
 	SSMethod          *string
 }
 
@@ -861,6 +865,9 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		return nil, err
 	}
 	proto := strings.TrimSpace(strings.ToLower(name))
+	if err := rejectNonApplicablePoorNetOpts(proto, opts); err != nil {
+		return nil, err
+	}
 	if opts.Port != nil {
 		oldPort, wasEnabled, ok := protocolPortAndEnabled(st, proto)
 		if !ok {
@@ -871,6 +878,7 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		}
 	}
 
+	var extraWarnings []string
 	switch proto {
 	case "vless_reality":
 		cfg := &st.Protocols.VLESSReality
@@ -879,6 +887,13 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		}
 		if opts.SNI != nil {
 			cfg.SNI = strings.TrimSpace(*opts.SNI)
+		}
+		if opts.IPMode != nil {
+			mode, err := normalizeIPModeOption("protocols.vless_reality.ip_mode", *opts.IPMode)
+			if err != nil {
+				return nil, err
+			}
+			cfg.IPMode = mode
 		}
 	case "hysteria2":
 		cfg := &st.Protocols.Hysteria2
@@ -912,6 +927,20 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		if opts.BBRProfile != nil {
 			cfg.BBRProfile = strings.TrimSpace(*opts.BBRProfile)
 		}
+		brutalOn, err := applyHysteria2Bandwidth(cfg, opts.UpMbps, opts.DownMbps)
+		if err != nil {
+			return nil, err
+		}
+		if brutalOn {
+			extraWarnings = append(extraWarnings, hy2BrutalWarning)
+		}
+		if opts.IPMode != nil {
+			mode, err := normalizeIPModeOption("protocols.hysteria2.ip_mode", *opts.IPMode)
+			if err != nil {
+				return nil, err
+			}
+			cfg.IPMode = mode
+		}
 	case "anytls":
 		cfg := &st.Protocols.AnyTLS
 		if opts.Port != nil {
@@ -920,6 +949,13 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		if opts.CertRef != nil {
 			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
 		}
+		if opts.IPMode != nil {
+			mode, err := normalizeIPModeOption("protocols.anytls.ip_mode", *opts.IPMode)
+			if err != nil {
+				return nil, err
+			}
+			cfg.IPMode = mode
+		}
 	case "tuic_v5":
 		cfg := &st.Protocols.TUICv5
 		if opts.Port != nil {
@@ -927,6 +963,13 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		}
 		if opts.CertRef != nil {
 			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+		}
+		if opts.IPMode != nil {
+			mode, err := normalizeIPModeOption("protocols.tuic_v5.ip_mode", *opts.IPMode)
+			if err != nil {
+				return nil, err
+			}
+			cfg.IPMode = mode
 		}
 	case "vmess_ws":
 		cfg := &st.Protocols.VMessWS
@@ -947,6 +990,13 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		}
 		if opts.CDNAddress != nil {
 			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
+		}
+		if opts.CDNAddresses != nil {
+			addrs, err := cleanCDNAddresses("protocols.vmess_ws.cdn_addresses", *opts.CDNAddresses)
+			if err != nil {
+				return nil, err
+			}
+			cfg.CDNAddresses = addrs
 		}
 	case "naive":
 		cfg := &st.Protocols.Naive
@@ -970,6 +1020,13 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		if opts.SSMethod != nil {
 			cfg.SSMethod = strings.TrimSpace(*opts.SSMethod)
 		}
+		if opts.IPMode != nil {
+			mode, err := normalizeIPModeOption("protocols.shadowtls_ss2022.ip_mode", *opts.IPMode)
+			if err != nil {
+				return nil, err
+			}
+			cfg.IPMode = mode
+		}
 	case "vless_httpupgrade_ech":
 		cfg := &st.Protocols.VLESSHTTPUpgradeECH
 		if opts.Port != nil {
@@ -990,6 +1047,13 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		if opts.CDNAddress != nil {
 			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
 		}
+		if opts.CDNAddresses != nil {
+			addrs, err := cleanCDNAddresses("protocols.vless_httpupgrade_ech.cdn_addresses", *opts.CDNAddresses)
+			if err != nil {
+				return nil, err
+			}
+			cfg.CDNAddresses = addrs
+		}
 		if err := s.ensureECHKeypair(ctx, st); err != nil {
 			return nil, err
 		}
@@ -1000,6 +1064,7 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 	if err != nil {
 		return nil, err
 	}
+	applyRes.Warnings = append(applyRes.Warnings, extraWarnings...)
 	if curPort, _, ok := protocolPortAndEnabled(st, proto); ok {
 		if warn := cdnPortWarning(st, proto, curPort); warn != "" {
 			applyRes.Warnings = append(applyRes.Warnings, warn)
@@ -1721,12 +1786,13 @@ func (s *Service) CertRemove(ctx context.Context, tag string, force bool) (*Appl
 
 // CloudflaredSetOptions 描述 cloudflared 固定隧道配置项。
 type CloudflaredSetOptions struct {
-	Token       *string
-	Domain      *string
-	Protocol    *string
-	PostQuantum *bool
-	CDNAddress  *string
-	Enabled     *bool
+	Token        *string
+	Domain       *string
+	Protocol     *string
+	PostQuantum  *bool
+	CDNAddress   *string
+	CDNAddresses *[]string
+	Enabled      *bool
 }
 
 // TunnelCloudflaredSet 更新 cloudflared 原生隧道配置并原子生效。
@@ -1750,6 +1816,13 @@ func (s *Service) TunnelCloudflaredSet(ctx context.Context, opts CloudflaredSetO
 	}
 	if opts.CDNAddress != nil {
 		cf.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
+	}
+	if opts.CDNAddresses != nil {
+		addrs, err := cleanCDNAddresses("tunnel.cloudflared.cdn_addresses", *opts.CDNAddresses)
+		if err != nil {
+			return nil, err
+		}
+		cf.CDNAddresses = addrs
 	}
 	if opts.Enabled != nil {
 		cf.Enabled = *opts.Enabled

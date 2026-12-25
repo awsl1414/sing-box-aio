@@ -78,6 +78,21 @@ func (m Model) updateRouting(key string) (tea.Model, tea.Cmd) {
 			_, err := m.svc.RouteClientOptSet(ctx, service.RouteClientOptOptions{FinalPolicy: &next})
 			return err
 		})
+	case "v":
+		if m.rawState == nil {
+			return m, nil
+		}
+		cur := true
+		if m.rawState.Server.ClientIPv6 != nil {
+			cur = *m.rawState.Server.ClientIPv6
+		}
+		next := !cur
+		return m, m.runAction("正在切换客户端 IPv6...", fmt.Sprintf("client_ipv6 已切换为 %v", next), true, func(ctx context.Context) error {
+			_, err := m.svc.ServerNetworkSet(ctx, service.ServerNetworkOptions{ClientIPv6: &next})
+			return err
+		})
+	case "V":
+		return m, m.openServerNetworkForm()
 	case "m":
 		return m, m.openRulesetProviderForm()
 	case "s":
@@ -378,22 +393,71 @@ func (m *Model) openCustomRuleAddForm() tea.Cmd {
 	return m.openForm(af)
 }
 
+func (m *Model) openServerNetworkForm() tea.Cmd {
+	outputMode := ""
+	clientIPv6 := true
+	applyNow := false
+	if m.rawState != nil {
+		outputMode = m.rawState.Server.OutputIPMode
+		if m.rawState.Server.ClientIPv6 != nil {
+			clientIPv6 = *m.rawState.Server.ClientIPv6
+		}
+	}
+	af := newActiveForm(
+		"配置双栈输出模式与客户端 IPv6",
+		"output_ip_mode=both 在双栈机器上输出独立 v4/v6 节点；v4/v6 时联动 prefer_output_ip",
+		m.width,
+		func() tea.Cmd {
+			return m.runAction("正在更新双栈输出配置...", fmt.Sprintf("已更新 output_ip_mode=%s client_ipv6=%v", orDash(outputMode), clientIPv6), true, func(ctx context.Context) error {
+				_, err := m.svc.ServerNetworkSet(ctx, service.ServerNetworkOptions{
+					OutputIPMode: &outputMode,
+					ClientIPv6:   &clientIPv6,
+					Apply:        applyNow,
+				})
+				return err
+			})
+		},
+		huh.NewGroup(
+			huh.NewSelect[string]().Title("输出 IP 模式 (output_ip_mode)").Options(
+				huh.NewOption("跟随 prefer_output_ip (默认)", ""),
+				huh.NewOption("仅 IPv4 (v4)", "v4"),
+				huh.NewOption("仅 IPv6 (v6)", "v6"),
+				huh.NewOption("双栈分离 (both)", "both"),
+			).Value(&outputMode),
+			huh.NewConfirm().Title("启用客户端配置 IPv6 (client_ipv6)").Value(&clientIPv6),
+			huh.NewConfirm().Title("同时触发服务端原子 Apply").Value(&applyNow),
+		),
+	)
+	return m.openForm(af)
+}
+
 func (m *Model) openOutboundAddForm() tea.Cmd {
 	tag := ""
 	obType := "socks"
 	server := ""
 	portStr := "1080"
+	detour := ""
 	user := ""
 	pass := ""
+	uuid := ""
+	method := ""
+	sni := ""
+	insecure := false
+	publicKey := ""
+	shortID := ""
+	flow := ""
+	obfsType := ""
+	obfsPass := ""
 	wgPrivKey := ""
 	wgPeerPubKey := ""
 	wgLocalAddrs := ""
+	wgAllowedIPs := ""
 	wgPSK := ""
 	wgMTU := "1280"
 	wgReserved := "0,0,0"
 	af := newActiveForm(
 		"添加外部自定义出口",
-		"接入自有 SOCKS5 / HTTP 落地节点或 WireGuard 顶层 Endpoint",
+		"支持 socks/http/wireguard/vless/hysteria2/anytls/shadowsocks 及无环 detour 链式落地",
 		m.width,
 		func() tea.Cmd {
 			port, _ := strconv.Atoi(strings.TrimSpace(portStr))
@@ -404,9 +468,11 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 				ServerPort: port,
 				Username:   strings.TrimSpace(user),
 				Password:   pass,
+				Detour:     strings.TrimSpace(detour),
 			}
-			if obType == "wireguard" {
-				opts := map[string]any{}
+			opts := map[string]any{}
+			switch obType {
+			case "wireguard":
 				if pk := strings.TrimSpace(wgPrivKey); pk != "" {
 					opts["private_key"] = pk
 				}
@@ -415,6 +481,9 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 				}
 				if addrs := splitCSV(wgLocalAddrs); len(addrs) > 0 {
 					opts["local_address"] = addrs
+				}
+				if allowed := splitCSV(wgAllowedIPs); len(allowed) > 0 {
+					opts["allowed_ips"] = allowed
 				}
 				if psk := strings.TrimSpace(wgPSK); psk != "" {
 					opts["preshared_key"] = psk
@@ -428,6 +497,51 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 					m.setNotice(noticeErr, err.Error())
 					return m.clearNoticeLater()
 				}
+			case "vless":
+				if v := strings.TrimSpace(uuid); v != "" {
+					opts["uuid"] = v
+				}
+				if v := strings.TrimSpace(flow); v != "" {
+					opts["flow"] = v
+				}
+				if v := strings.TrimSpace(sni); v != "" {
+					opts["sni"] = v
+				}
+				if insecure {
+					opts["insecure"] = true
+				}
+				if v := strings.TrimSpace(publicKey); v != "" {
+					opts["reality_public_key"] = v
+				}
+				if v := strings.TrimSpace(shortID); v != "" {
+					opts["reality_short_id"] = v
+				}
+			case "hysteria2":
+				if v := strings.TrimSpace(sni); v != "" {
+					opts["sni"] = v
+				}
+				if insecure {
+					opts["insecure"] = true
+				}
+				if v := strings.TrimSpace(obfsType); v != "" {
+					opts["obfs_type"] = v
+				}
+				if obfsPass != "" {
+					opts["obfs_password"] = obfsPass
+				}
+			case "anytls":
+				if v := strings.TrimSpace(sni); v != "" {
+					opts["sni"] = v
+				}
+				if insecure {
+					opts["insecure"] = true
+				}
+			case "shadowsocks":
+				if v := strings.TrimSpace(method); v != "" {
+					opts["method"] = v
+				}
+			}
+			if len(opts) > 0 {
 				ob.Options = opts
 			}
 			return m.runAction("正在添加外部出口...", "已添加外部出口 "+ob.Tag, true, func(ctx context.Context) error {
@@ -441,14 +555,29 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 				huh.NewOption("socks", "socks"),
 				huh.NewOption("http", "http"),
 				huh.NewOption("wireguard", "wireguard"),
+				huh.NewOption("vless", "vless"),
+				huh.NewOption("hysteria2", "hysteria2"),
+				huh.NewOption("anytls", "anytls"),
+				huh.NewOption("shadowsocks", "shadowsocks"),
 			).Value(&obType),
 			huh.NewInput().Title("服务器地址").Value(&server).Validate(validateNonEmpty("服务器")),
 			huh.NewInput().Title("端口").Value(&portStr).Validate(validateRequiredPort),
+			huh.NewInput().Title("Detour 前置出口 tag (可选)").Value(&detour),
 			huh.NewInput().Title("用户名 (socks/http 可选)").Value(&user),
-			huh.NewInput().Title("密码 (socks/http 可选)").EchoMode(huh.EchoModePassword).Value(&pass),
+			huh.NewInput().Title("密码 (socks/http/hy2/anytls/ss)").EchoMode(huh.EchoModePassword).Value(&pass),
+			huh.NewInput().Title("UUID (仅 vless)").Value(&uuid),
+			huh.NewInput().Title("SS 加密方法 (仅 shadowsocks)").Value(&method),
+			huh.NewInput().Title("TLS SNI (vless/hy2/anytls)").Value(&sni),
+			huh.NewConfirm().Title("跳过 TLS 校验 insecure (vless/hy2/anytls)").Value(&insecure),
+			huh.NewInput().Title("Reality public_key (仅 vless)").Value(&publicKey),
+			huh.NewInput().Title("Reality short_id (仅 vless)").Value(&shortID),
+			huh.NewInput().Title("Flow (仅 vless, 如 xtls-rprx-vision)").Value(&flow),
+			huh.NewInput().Title("混淆类型 obfs_type (仅 hysteria2)").Value(&obfsType),
+			huh.NewInput().Title("混淆密码 obfs_password (仅 hysteria2)").EchoMode(huh.EchoModePassword).Value(&obfsPass),
 			huh.NewInput().Title("WireGuard private_key (仅 wireguard)").EchoMode(huh.EchoModePassword).Value(&wgPrivKey),
 			huh.NewInput().Title("WireGuard peer_public_key (仅 wireguard)").Value(&wgPeerPubKey),
 			huh.NewInput().Title("WireGuard local_address (CIDR 逗号分隔)").Placeholder("172.16.0.2/32,fd00::2/128").Value(&wgLocalAddrs),
+			huh.NewInput().Title("WireGuard allowed_ips (可选, 默认全路由)").Placeholder("0.0.0.0/0,::/0").Value(&wgAllowedIPs),
 			huh.NewInput().Title("WireGuard preshared_key (可选)").EchoMode(huh.EchoModePassword).Value(&wgPSK),
 			huh.NewInput().Title("WireGuard mtu (可选)").Value(&wgMTU).Validate(validateOptionalInt("MTU", 1)),
 			huh.NewInput().Title("WireGuard reserved (可选, 如 0,0,0)").Value(&wgReserved),
@@ -530,6 +659,7 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 	proto := "auto"
 	pq := true
 	cdnAddr := "cloudflare-ech.com"
+	cdnAddrs := ""
 	if m.rawState != nil {
 		cf := m.rawState.Tunnel.Cloudflared
 		enabled = cf.Enabled
@@ -542,20 +672,23 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 		if cf.CDNAddress != "" {
 			cdnAddr = cf.CDNAddress
 		}
+		cdnAddrs = strings.Join(cf.CDNAddresses, ",")
 	}
 	af := newActiveForm(
 		"原生 Cloudflared 固定隧道配置",
 		"使用 sing-box 1.14 内置 cloudflared inbound，零外部二进制",
 		m.width,
 		func() tea.Cmd {
+			addrList := splitCSV(cdnAddrs)
 			return m.runAction("正在保存 Cloudflared 配置...", "Cloudflared 配置已更新", true, func(ctx context.Context) error {
 				_, err := m.svc.TunnelCloudflaredSet(ctx, service.CloudflaredSetOptions{
-					Enabled:     &enabled,
-					Token:       &token,
-					Domain:      &domain,
-					Protocol:    &proto,
-					PostQuantum: &pq,
-					CDNAddress:  &cdnAddr,
+					Enabled:      &enabled,
+					Token:        &token,
+					Domain:       &domain,
+					Protocol:     &proto,
+					PostQuantum:  &pq,
+					CDNAddress:   &cdnAddr,
+					CDNAddresses: &addrList,
 				})
 				return err
 			})
@@ -570,7 +703,8 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 				huh.NewOption("http2", "http2"),
 			).Value(&proto),
 			huh.NewConfirm().Title("启用抗量子 (Post-Quantum)").Value(&pq),
-			huh.NewInput().Title("CDN 优选地址").Value(&cdnAddr),
+			huh.NewInput().Title("CDN 优选地址 (兼容旧字段)").Value(&cdnAddr),
+			huh.NewInput().Title("CDN 多优选地址 (逗号分隔，留空清空)").Value(&cdnAddrs),
 		),
 	)
 	return m.openForm(af)
@@ -693,8 +827,8 @@ func (m Model) renderRouting(w int) string {
 }
 
 func (m Model) renderRouteProfile(w int) string {
-	preset, finalPolicy, ipStrat, nat64DNS := "-", "-", "-", "-"
-	blockAds, nat64On := false, false
+	preset, finalPolicy, ipStrat, nat64DNS, outputMode := "-", "-", "-", "-", "-"
+	blockAds, nat64On, clientIPv6 := false, false, true
 	if m.rawState != nil {
 		preset = orDash(m.rawState.Routing.ClientProfile.Preset)
 		blockAds = m.rawState.Routing.ClientProfile.BlockAds
@@ -702,6 +836,14 @@ func (m Model) renderRouteProfile(w int) string {
 		ipStrat = orDash(m.rawState.Routing.IPStrategy)
 		nat64On = m.rawState.Server.NAT64Enabled
 		nat64DNS = orDash(m.rawState.Server.NAT64DNS)
+		if m.rawState.Server.OutputIPMode != "" {
+			outputMode = m.rawState.Server.OutputIPMode
+		} else {
+			outputMode = orDash(m.rawState.Server.PreferOutputIP) + " (default)"
+		}
+		if m.rawState.Server.ClientIPv6 != nil {
+			clientIPv6 = *m.rawState.Server.ClientIPv6
+		}
 	}
 	nat64Line := boolText(m.theme, nat64On, "开启", "关闭")
 	if nat64On {
@@ -711,6 +853,8 @@ func (m Model) renderRouteProfile(w int) string {
 		m.theme.kv("当前预设", m.theme.accent.Render(preset)),
 		m.theme.kv("去广告 (block_ads)", boolText(m.theme, blockAds, "开启", "关闭")),
 		m.theme.kv("兜底策略 (final)", finalPolicy),
+		m.theme.kv("双栈输出 (output_ip_mode)", outputMode),
+		m.theme.kv("客户端 IPv6 (client_ipv6)", boolText(m.theme, clientIPv6, "开启", "关闭")),
 		m.theme.kv("服务端 IP 策略", ipStrat),
 		m.theme.kv("NAT64 DNS64", nat64Line),
 		"",
@@ -723,7 +867,7 @@ func (m Model) renderRouteProfile(w int) string {
 		}
 		lines = append(lines, fmt.Sprintf("%s%-10s %s (%d 组)", marker, p.Name, p.Description, len(p.Groups)))
 	}
-	lines = append(lines, "", m.theme.muted.Render("快捷键: p 切换预设 · a 切换去广告 · f 切换兜底 · o 切换 IP 策略 · N 配置 NAT64"))
+	lines = append(lines, "", m.theme.muted.Render("快捷键: p 切换预设 · v 切换 client_ipv6 · V 配置双栈输出 · a 去广告 · f 兜底 · o IP 策略 · N NAT64"))
 	return m.theme.renderCard("客户端分流档案与 IP 策略", strings.Join(lines, "\n"), w, true)
 }
 
@@ -802,15 +946,15 @@ func (m Model) renderRouteCustomRules(w int) string {
 
 func (m Model) renderRouteOutbounds(w int) string {
 	if len(m.outbounds) == 0 {
-		return m.theme.renderCard("自定义外部出口", m.theme.muted.Render("暂无外部出口 — 按 n 添加 SOCKS5/HTTP/WireGuard 出口。"), w, true)
+		return m.theme.renderCard("自定义外部出口", m.theme.muted.Render("暂无外部出口 — 按 n 添加 socks/http/wireguard/vless/hysteria2/anytls/shadowsocks 出口（支持 detour）。"), w, true)
 	}
-	lines := []string{m.theme.tableHead.Render(fmt.Sprintf("  %-16s %-10s %-24s %s", "Tag", "类型", "地址", "端口"))}
+	lines := []string{m.theme.tableHead.Render(fmt.Sprintf("  %-14s %-11s %-22s %-6s %s", "Tag", "类型", "地址", "端口", "Detour"))}
 	for i, ob := range m.outbounds {
 		prefix := "  "
 		if i == m.routeCursor {
 			prefix = "▸ "
 		}
-		row := fmt.Sprintf("%s%-16s %-10s %-24s %d", prefix, truncateVisual(ob.Tag, 16), ob.Type, truncateVisual(ob.Server, 24), ob.ServerPort)
+		row := fmt.Sprintf("%s%-14s %-11s %-22s %-6d %s", prefix, truncateVisual(ob.Tag, 14), ob.Type, truncateVisual(ob.Server, 22), ob.ServerPort, orDash(ob.Detour))
 		if i == m.routeCursor {
 			lines = append(lines, m.theme.rowActive.Render(row))
 		} else {
@@ -838,6 +982,7 @@ func (m Model) renderRouteTunnelWARP(w int) string {
 			m.theme.kv("绑定域名", orDash(cf.Domain)),
 			m.theme.kv("协议/抗量子", fmt.Sprintf("%s / %v", orDash(cf.Protocol), cf.PostQuantum)),
 			m.theme.kv("CDN 优选地址", orDash(cf.CDNAddress)),
+			m.theme.kv("CDN 多优选", orDash(strings.Join(cf.CDNAddresses, ", "))),
 			m.theme.muted.Render("快捷键: c 配置 · C 启停"),
 		}, "\n")
 	}

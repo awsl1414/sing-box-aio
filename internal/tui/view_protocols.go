@@ -98,10 +98,14 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 	path := ""
 	cdnHost := ""
 	cdnAddr := ""
+	cdnAddrs := ""
 	obfsType := ""
 	obfsPass := ""
 	hopMax := ""
 	bbrProfile := ""
+	upMbpsStr := "0"
+	downMbpsStr := "0"
+	ipMode := ""
 	ssMethod := ""
 	uuid := ""
 	password := ""
@@ -118,23 +122,30 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 		case "vless_reality":
 			sni = pr.VLESSReality.SNI
 			uuid = pr.VLESSReality.UUID
+			ipMode = pr.VLESSReality.IPMode
 		case "hysteria2":
 			password = pr.Hysteria2.Password
 			obfsType = pr.Hysteria2.Obfs.Type
 			obfsPass = pr.Hysteria2.Obfs.Password
 			hopMax = pr.Hysteria2.HopIntervalMax
 			bbrProfile = pr.Hysteria2.BBRProfile
+			upMbpsStr = strconv.Itoa(pr.Hysteria2.UpMbps)
+			downMbpsStr = strconv.Itoa(pr.Hysteria2.DownMbps)
+			ipMode = pr.Hysteria2.IPMode
 		case "anytls":
 			password = pr.AnyTLS.Password
+			ipMode = pr.AnyTLS.IPMode
 		case "tuic_v5":
 			uuid = pr.TUICv5.UUID
 			password = pr.TUICv5.Password
+			ipMode = pr.TUICv5.IPMode
 		case "vmess_ws":
 			uuid = pr.VMessWS.UUID
 			path = pr.VMessWS.Path
 			tlsOn = pr.VMessWS.TLS
 			cdnHost = pr.VMessWS.CDNHost
 			cdnAddr = pr.VMessWS.CDNAddress
+			cdnAddrs = strings.Join(pr.VMessWS.CDNAddresses, ",")
 		case "naive":
 			username = pr.Naive.Username
 			password = pr.Naive.Password
@@ -144,13 +155,24 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 			stlsPassword = pr.ShadowTLSSS2022.STLSPassword
 			ssMethod = pr.ShadowTLSSS2022.SSMethod
 			ssPassword = pr.ShadowTLSSS2022.SSPassword
+			ipMode = pr.ShadowTLSSS2022.IPMode
 		case "vless_httpupgrade_ech":
 			uuid = pr.VLESSHTTPUpgradeECH.UUID
 			path = pr.VLESSHTTPUpgradeECH.Path
 			echOn = pr.VLESSHTTPUpgradeECH.ECHEnabled
 			cdnHost = pr.VLESSHTTPUpgradeECH.CDNHost
 			cdnAddr = pr.VLESSHTTPUpgradeECH.CDNAddress
+			cdnAddrs = strings.Join(pr.VLESSHTTPUpgradeECH.CDNAddresses, ",")
 		}
+	}
+
+	ipModeField := func() huh.Field {
+		return huh.NewSelect[string]().Title("输出 IP 栈覆写 (ip_mode)").Options(
+			huh.NewOption("跟随全局", ""),
+			huh.NewOption("仅 IPv4 (v4)", "v4"),
+			huh.NewOption("仅 IPv6 (v6)", "v6"),
+			huh.NewOption("双栈分离 (both)", "both"),
+		).Value(&ipMode)
 	}
 
 	fields := []huh.Field{
@@ -161,6 +183,7 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 		fields = append(fields,
 			huh.NewInput().Title("伪装 SNI").Value(&sni).Validate(validateNonEmpty("SNI")),
 			huh.NewInput().Title("UUID").Value(&uuid),
+			ipModeField(),
 		)
 	case "hysteria2":
 		fields = append(fields,
@@ -178,17 +201,22 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 				huh.NewOption("aggressive", "aggressive"),
 				huh.NewOption("conservative", "conservative"),
 			).Value(&bbrProfile),
+			huh.NewInput().Title("Brutal 上行 Mbps (0 关闭，勿超实测瓶颈带宽)").Value(&upMbpsStr).Validate(validateOptionalInt("up_mbps", 0)),
+			huh.NewInput().Title("Brutal 下行 Mbps (0 关闭，高丢包按 1/(1-p) 耗流量)").Value(&downMbpsStr).Validate(validateOptionalInt("down_mbps", 0)),
+			ipModeField(),
 		)
 	case "anytls":
 		fields = append(fields,
 			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&password),
 			huh.NewInput().Title("证书引用 (self_signed / tag)").Value(&certRef),
+			ipModeField(),
 		)
 	case "tuic_v5":
 		fields = append(fields,
 			huh.NewInput().Title("UUID").Value(&uuid),
 			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&password),
 			huh.NewInput().Title("证书引用 (self_signed / tag)").Value(&certRef),
+			ipModeField(),
 		)
 	case "vmess_ws":
 		fields = append(fields,
@@ -197,7 +225,8 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 			huh.NewConfirm().Title("启用 TLS").Value(&tlsOn),
 			huh.NewInput().Title("证书引用").Value(&certRef),
 			huh.NewInput().Title("CDN Host").Value(&cdnHost),
-			huh.NewInput().Title("CDN 优选地址").Value(&cdnAddr),
+			huh.NewInput().Title("CDN 优选地址 (兼容旧字段)").Value(&cdnAddr),
+			huh.NewInput().Title("CDN 多优选地址 (逗号分隔，留空清空)").Value(&cdnAddrs),
 		)
 	case "naive":
 		fields = append(fields,
@@ -212,6 +241,7 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 			huh.NewInput().Title("ShadowTLS 密码").EchoMode(huh.EchoModePassword).Value(&stlsPassword),
 			huh.NewInput().Title("SS-2022 加密方法").Value(&ssMethod),
 			huh.NewInput().Title("SS-2022 密码").EchoMode(huh.EchoModePassword).Value(&ssPassword),
+			ipModeField(),
 		)
 	case "vless_httpupgrade_ech":
 		fields = append(fields,
@@ -220,7 +250,8 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 			huh.NewInput().Title("证书引用").Value(&certRef),
 			huh.NewConfirm().Title("启用 ECH").Value(&echOn),
 			huh.NewInput().Title("CDN Host").Value(&cdnHost),
-			huh.NewInput().Title("CDN 优选地址").Value(&cdnAddr),
+			huh.NewInput().Title("CDN 优选地址 (兼容旧字段)").Value(&cdnAddr),
+			huh.NewInput().Title("CDN 多优选地址 (逗号分隔，留空清空)").Value(&cdnAddrs),
 		)
 	}
 
@@ -237,27 +268,37 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 			case "vless_reality":
 				opts.SNI = &sni
 				opts.UUID = &uuid
+				opts.IPMode = &ipMode
 			case "hysteria2":
+				upVal, _ := strconv.Atoi(strings.TrimSpace(upMbpsStr))
+				downVal, _ := strconv.Atoi(strings.TrimSpace(downMbpsStr))
 				opts.Password = &password
 				opts.CertRef = &certRef
 				opts.ObfsType = &obfsType
 				opts.ObfsPassword = &obfsPass
 				opts.HopIntervalMax = &hopMax
 				opts.BBRProfile = &bbrProfile
+				opts.UpMbps = &upVal
+				opts.DownMbps = &downVal
+				opts.IPMode = &ipMode
 			case "anytls":
 				opts.Password = &password
 				opts.CertRef = &certRef
+				opts.IPMode = &ipMode
 			case "tuic_v5":
 				opts.UUID = &uuid
 				opts.Password = &password
 				opts.CertRef = &certRef
+				opts.IPMode = &ipMode
 			case "vmess_ws":
+				addrList := splitCSV(cdnAddrs)
 				opts.UUID = &uuid
 				opts.Path = &path
 				opts.TLS = &tlsOn
 				opts.CertRef = &certRef
 				opts.CDNHost = &cdnHost
 				opts.CDNAddress = &cdnAddr
+				opts.CDNAddresses = &addrList
 			case "naive":
 				opts.Username = &username
 				opts.Password = &password
@@ -268,13 +309,16 @@ func (m *Model) openProtoEditForm(p service.ProtocolSummary) tea.Cmd {
 				opts.STLSPassword = &stlsPassword
 				opts.SSMethod = &ssMethod
 				opts.SSPassword = &ssPassword
+				opts.IPMode = &ipMode
 			case "vless_httpupgrade_ech":
+				addrList := splitCSV(cdnAddrs)
 				opts.UUID = &uuid
 				opts.Path = &path
 				opts.CertRef = &certRef
 				opts.ECHEnabled = &echOn
 				opts.CDNHost = &cdnHost
 				opts.CDNAddress = &cdnAddr
+				opts.CDNAddresses = &addrList
 			}
 			return m.runActionMsg("正在更新 "+p.Name+"...", true, func(ctx context.Context) (string, noticeKind, error) {
 				res, err := m.svc.ProtoSetExtended(ctx, p.Name, opts)
@@ -394,17 +438,29 @@ func (m Model) renderProtocols(w int) string {
 			detailLines = append(detailLines,
 				m.theme.kv("伪装 SNI", orDash(pr.VLESSReality.SNI)),
 				m.theme.kv("ShortID", orDash(pr.VLESSReality.ShortID)),
+				m.theme.kv("IP 栈覆写", orDash(pr.VLESSReality.IPMode)),
 			)
 		case "hysteria2":
+			brutal := "关闭 (使用 bbr_profile)"
+			if pr.Hysteria2.UpMbps > 0 && pr.Hysteria2.DownMbps > 0 {
+				brutal = fmt.Sprintf("up=%dMbps / down=%dMbps", pr.Hysteria2.UpMbps, pr.Hysteria2.DownMbps)
+			}
 			detailLines = append(detailLines,
 				m.theme.kv("混淆", fmt.Sprintf("%s", orDash(pr.Hysteria2.Obfs.Type))),
 				m.theme.kv("跳跃间隔", orDash(pr.Hysteria2.HopIntervalMax)),
 				m.theme.kv("BBR Profile", orDash(pr.Hysteria2.BBRProfile)),
+				m.theme.kv("Brutal 带宽", brutal),
+				m.theme.kv("IP 栈覆写", orDash(pr.Hysteria2.IPMode)),
 			)
+		case "anytls":
+			detailLines = append(detailLines, m.theme.kv("IP 栈覆写", orDash(pr.AnyTLS.IPMode)))
+		case "tuic_v5":
+			detailLines = append(detailLines, m.theme.kv("IP 栈覆写", orDash(pr.TUICv5.IPMode)))
 		case "vmess_ws":
 			detailLines = append(detailLines,
 				m.theme.kv("路径/TLS", fmt.Sprintf("%s / %v", orDash(pr.VMessWS.Path), pr.VMessWS.TLS)),
 				m.theme.kv("CDN", fmt.Sprintf("host=%s addr=%s", orDash(pr.VMessWS.CDNHost), orDash(pr.VMessWS.CDNAddress))),
+				m.theme.kv("CDN 多优选", orDash(strings.Join(pr.VMessWS.CDNAddresses, ", "))),
 			)
 		case "naive":
 			detailLines = append(detailLines, m.theme.kv("QUIC (H3)", boolText(m.theme, pr.Naive.QUIC, "开启", "关闭")))
@@ -412,11 +468,13 @@ func (m Model) renderProtocols(w int) string {
 			detailLines = append(detailLines,
 				m.theme.kv("伪装 SNI", orDash(pr.ShadowTLSSS2022.SNI)),
 				m.theme.kv("加密方法", orDash(pr.ShadowTLSSS2022.SSMethod)),
+				m.theme.kv("IP 栈覆写", orDash(pr.ShadowTLSSS2022.IPMode)),
 			)
 		case "vless_httpupgrade_ech":
 			detailLines = append(detailLines,
 				m.theme.kv("路径/ECH", fmt.Sprintf("%s / %v", orDash(pr.VLESSHTTPUpgradeECH.Path), pr.VLESSHTTPUpgradeECH.ECHEnabled)),
 				m.theme.kv("CDN", fmt.Sprintf("host=%s addr=%s", orDash(pr.VLESSHTTPUpgradeECH.CDNHost), orDash(pr.VLESSHTTPUpgradeECH.CDNAddress))),
+				m.theme.kv("CDN 多优选", orDash(strings.Join(pr.VLESSHTTPUpgradeECH.CDNAddresses, ", "))),
 			)
 		}
 	}
@@ -433,7 +491,8 @@ func (m Model) isCDNProtocol(name string) bool {
 			return false
 		}
 		return strings.TrimSpace(m.rawState.Protocols.VMessWS.CDNHost) != "" ||
-			strings.TrimSpace(m.rawState.Protocols.VMessWS.CDNAddress) != ""
+			strings.TrimSpace(m.rawState.Protocols.VMessWS.CDNAddress) != "" ||
+			len(m.rawState.Protocols.VMessWS.CDNAddresses) > 0
 	default:
 		return false
 	}

@@ -601,3 +601,146 @@ func TestBatch7BTUIGeoNAT64RandomPortAndGitLabLinks(t *testing.T) {
 		t.Fatalf("subscription view missing GitLab direct links:\n%s", subView)
 	}
 }
+
+func TestBatch9BTUIDoctorAndPoorNetWiring(t *testing.T) {
+	statePath, svc, _, _ := newTestFixture(t, true)
+	st, err := state.NewStore(statePath).Load()
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	st.Server.OutputIPMode = "both"
+	ipv6False := false
+	st.Server.ClientIPv6 = &ipv6False
+	st.Protocols.Hysteria2.UpMbps = 60
+	st.Protocols.Hysteria2.DownMbps = 220
+	st.Protocols.Hysteria2.IPMode = "both"
+	st.Protocols.VMessWS.CDNAddresses = []string{"edge1.example.com", "edge2.example.com"}
+	st.Tunnel.Cloudflared.CDNAddresses = []string{"cf1.example.com", "cf2.example.com"}
+	st.Routing.ExternalOutbounds = []state.ExternalOutbound{
+		{Tag: "hop-hy2", Type: "hysteria2", Server: "2.2.2.2", ServerPort: 443, Password: "pw"},
+		{Tag: "exit-vless", Type: "vless", Server: "1.1.1.1", ServerPort: 443, Detour: "hop-hy2", Options: map[string]any{"uuid": "u-1"}},
+	}
+	if err := state.NewStore(statePath).Save(st); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+
+	m := NewModel(Options{StatePath: statePath, Service: svc})
+	m.width = 120
+	m.height = 44
+	m = loadSnapshot(t, m)
+
+	ansiRe := regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+	clean := func(s string) string { return ansiRe.ReplaceAllString(s, "") }
+
+	// 1. 仪表盘 d 一键只读体检 + 渲染摘要卡片 + D 打开自定义体检表单
+	m.activeTab = viewDashboard
+	m2, cmd := m.updateDashboard("d")
+	m = m2.(Model)
+	if cmd == nil {
+		t.Fatalf("expected d hotkey on dashboard to trigger doctor cmd")
+	}
+	m, _ = updateWithCmd(m, cmd())
+	if m.doctorReport == nil {
+		t.Fatalf("expected doctorReport populated after d hotkey")
+	}
+	dashView := clean(m.renderDashboard(120))
+	if !strings.Contains(dashView, "网络诊断体检") || !strings.Contains(dashView, "bbr=") {
+		t.Fatalf("dashboard missing doctor summary card:\n%s", dashView)
+	}
+	m2, cmd = m.updateDashboard("D")
+	m = m2.(Model)
+	if m.form == nil || cmd == nil || !strings.Contains(m.form.title, "Doctor") {
+		t.Fatalf("expected D hotkey to open Doctor form")
+	}
+	m.form = nil
+
+	// 2. 协议详情与编辑表单覆盖 Hy2 Brutal / ip_mode / cdn_addresses
+	m.activeTab = viewProtocols
+	hy2Idx := -1
+	vmessIdx := -1
+	for i, p := range m.protocols {
+		if p.Name == "hysteria2" {
+			hy2Idx = i
+		}
+		if p.Name == "vmess_ws" {
+			vmessIdx = i
+		}
+	}
+	if hy2Idx < 0 || vmessIdx < 0 {
+		t.Fatalf("expected hysteria2 and vmess_ws in protocol list")
+	}
+	m.protoCursor = hy2Idx
+	protoView := clean(m.renderProtocols(120))
+	for _, want := range []string{"60Mbps", "220Mbps", "both"} {
+		if !strings.Contains(protoView, want) {
+			t.Fatalf("hysteria2 detail missing %q:\n%s", want, protoView)
+		}
+	}
+	m2, _ = m.updateProtocols("e")
+	m = m2.(Model)
+	if m.form == nil || !strings.Contains(m.form.form.View(), "Brutal") {
+		t.Fatalf("expected hysteria2 edit form to expose Brutal fields")
+	}
+	m.form = nil
+
+	m.protoCursor = vmessIdx
+	protoView = clean(m.renderProtocols(120))
+	if !strings.Contains(protoView, "edge1.example.com") {
+		t.Fatalf("vmess_ws detail missing cdn_addresses:\n%s", protoView)
+	}
+	m2, _ = m.updateProtocols("e")
+	m = m2.(Model)
+	if m.form == nil || !strings.Contains(m.form.form.View(), "多优选") {
+		t.Fatalf("expected vmess_ws edit form to expose cdn_addresses field")
+	}
+	m.form = nil
+
+	// 3. 分流档案显示 output_ip_mode/client_ipv6，v 快速切换，V 打开双栈配置表单
+	m.activeTab = viewRouting
+	m.routeSub = routeSubProfile
+	routeView := clean(m.renderRouting(120))
+	if !strings.Contains(routeView, "output_ip_mode") || !strings.Contains(routeView, "client_ipv6") {
+		t.Fatalf("routing profile missing dual-stack fields:\n%s", routeView)
+	}
+	m2, cmd = m.updateRouting("v")
+	m = m2.(Model)
+	if cmd == nil {
+		t.Fatalf("expected v hotkey to toggle client_ipv6")
+	}
+	m, _ = updateWithCmd(m, cmd())
+	reloaded, _ := state.NewStore(statePath).Load()
+	if reloaded.Server.ClientIPv6 == nil || !*reloaded.Server.ClientIPv6 {
+		t.Fatalf("expected client_ipv6 toggled to true, got %v", reloaded.Server.ClientIPv6)
+	}
+	m2, _ = m.updateRouting("V")
+	m = m2.(Model)
+	if m.form == nil || !strings.Contains(m.form.form.View(), "output_ip_mode") {
+		t.Fatalf("expected V hotkey to open dual-stack output form")
+	}
+	m.form = nil
+
+	// 4. 外部出口列表展示 Detour 且新增表单支持扩展类型与 detour
+	m.routeSub = routeSubOutbounds
+	obView := clean(m.renderRouting(120))
+	if !strings.Contains(obView, "Detour") || !strings.Contains(obView, "hop-hy2") {
+		t.Fatalf("outbounds table missing Detour column:\n%s", obView)
+	}
+	m2, _ = m.updateRouting("n")
+	m = m2.(Model)
+	if m.form == nil || !strings.Contains(m.form.form.View(), "Detour") {
+		t.Fatalf("expected outbound add form to expose Detour field")
+	}
+	m.form = nil
+
+	// 5. Cloudflared 详情与表单展示 cdn_addresses
+	m.routeSub = routeSubTunnelWARP
+	cfView := clean(m.renderRouting(120))
+	if !strings.Contains(cfView, "cf1.example.com") {
+		t.Fatalf("cloudflared card missing cdn_addresses:\n%s", cfView)
+	}
+	m2, _ = m.updateRouting("c")
+	m = m2.(Model)
+	if m.form == nil || !strings.Contains(m.form.form.View(), "多优选") {
+		t.Fatalf("expected cloudflared form to expose cdn_addresses field")
+	}
+}

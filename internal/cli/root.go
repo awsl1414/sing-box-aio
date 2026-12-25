@@ -69,6 +69,7 @@ func NewRootCommand(opts *Options) *cobra.Command {
 
 	cmd.AddCommand(newInitCommand(opts))
 	cmd.AddCommand(newStatusCommand(opts))
+	cmd.AddCommand(newDoctorCommand(opts))
 	cmd.AddCommand(newProtoCommand(opts))
 	cmd.AddCommand(newPortCommand(opts))
 	cmd.AddCommand(newCertCommand(opts))
