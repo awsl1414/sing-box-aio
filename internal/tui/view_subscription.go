@@ -297,7 +297,7 @@ func (m *Model) openSubPortForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(huh.NewInput().Title("监听端口").Value(&portStr).Validate(validateRequiredPort)),
+		newFormGroup(huh.NewInput().Title("监听端口").Value(&portStr).Validate(validateRequiredPort)),
 	)
 	return m.openForm(af)
 }
@@ -327,7 +327,7 @@ func (m *Model) openSubTLSForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewSelect[string]().Title("安全连接模式").Options(
 				huh.NewOption("明文 HTTP (none)", "none"),
 				huh.NewOption("内置安全证书 HTTPS (self_signed)", "self_signed"),
@@ -336,7 +336,7 @@ func (m *Model) openSubTLSForm() tea.Cmd {
 			).Value(&mode),
 			huh.NewInput().Title("对外公网地址（选填）").Placeholder("https://sub.example.com").Value(&publicURL),
 		),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("要绑定的证书标签").Placeholder("例如 acme-main 或托管证书标签").Value(&certRef),
 		).WithHideFunc(func() bool {
 			return mode != "cert_ref"
@@ -393,10 +393,10 @@ func (m *Model) openGitLabForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			newConfirmField("启用 GitLab 自动推送", "启用", "不启用", &enabled),
 		),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("GitLab 服务地址").Value(&baseURL),
 			huh.NewInput().Title("项目 ID (Project ID)").Value(&projectID),
 			huh.NewInput().Title("目标分支").Value(&branch),
@@ -445,10 +445,10 @@ func (m *Model) openTelegramForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			newConfirmField("启用 Telegram 推送", "启用", "不启用", &enabled),
 		),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title(tokenTitle).EchoMode(huh.EchoModePassword).Value(&botToken),
 			huh.NewInput().Title("接收会话 ID (Chat ID)").Value(&chatID),
 		).WithHideFunc(func() bool {

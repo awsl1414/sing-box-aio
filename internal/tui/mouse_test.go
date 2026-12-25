@@ -165,7 +165,7 @@ func TestMouseModeToggleAndFormDraftPreservation(t *testing.T) {
 	af := newActiveFormWithOptions(activeFormOptions{
 		title: "鼠标模式切换测试",
 		width: 100,
-	}, huh.NewGroup(huh.NewInput().Title("名称").Value(&draft)))
+	}, newFormGroup(huh.NewInput().Title("名称").Value(&draft)))
 	m.openFormFromKey(af, "e")
 	m, _ = updateWithCmd(m, tea.KeyPressMsg{Code: 'a', Text: "a"})
 	m, _ = updateWithCmd(m, tea.KeyPressMsg{Code: 'b', Text: "b"})
@@ -492,7 +492,7 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 			submitted = true
 			return nil
 		},
-	}, huh.NewGroup(huh.NewInput().Title("值").Value(&fieldVal)))
+	}, newFormGroup(huh.NewInput().Title("值").Value(&fieldVal)))
 	m.openForm(af)
 	m, _ = clickZoneCenter(t, m, "modal:box")
 	if m.form == nil {

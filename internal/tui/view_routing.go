@@ -364,7 +364,7 @@ func (m *Model) openRoutePresetForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewSelect[string]().Title("分流预设").Options(
 				huh.NewOption("极简（minimal）", routing.PresetMinimal),
 				huh.NewOption("标准平衡（balanced · 含 AI / 流媒体）", routing.PresetBalanced),
@@ -413,7 +413,7 @@ func (m *Model) openRulesetProviderForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewSelect[string]().Title("规则集源").Options(
 				huh.NewOption("dustinwin（精选聚合）", "dustinwin"),
 				huh.NewOption("metacubex（细粒度全量）", "metacubex"),
@@ -426,12 +426,12 @@ func (m *Model) openRulesetProviderForm() tea.Cmd {
 				huh.NewOption("自定义镜像前缀", "custom_url"),
 			).Value(&mirror),
 		),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("自定义镜像前缀").Value(&customPrefix),
 		).WithHideFunc(func() bool {
 			return mirror != "custom_url"
 		}),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("自定义 SRS 模板 ({tag})").Value(&srsTpl),
 			huh.NewInput().Title("自定义 MRS 模板 ({tag})").Value(&mrsTpl),
 		).WithHideFunc(func() bool {
@@ -471,10 +471,10 @@ func (m *Model) openRulesetScheduleForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			newConfirmField("启用规则集自动刷新", "开启", "禁用", &enabled),
 		),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("刷新周期（如 12h / 24h / 7d）").Value(&interval).Validate(validateInterval),
 		).WithHideFunc(func() bool {
 			return !enabled
@@ -502,7 +502,7 @@ func (m *Model) openIPStrategyForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewSelect[string]().Title("出站 IP 偏好").Options(
 				huh.NewOption("优先 IPv4", "prefer_ipv4"),
 				huh.NewOption("优先 IPv6", "prefer_ipv6"),
@@ -542,10 +542,10 @@ func (m *Model) openNAT64Form() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			newConfirmField("开启纯 IPv6 兼容模式 (NAT64)", "开启", "关闭", &enabled),
 		),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("自定义 DNS64 地址（留空使用默认 2a00:1098:2b::1）").Value(&dns),
 		).WithHideFunc(func() bool {
 			return !enabled
@@ -584,7 +584,7 @@ func (m *Model) openServerRuleAddForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("规则 ID").Value(&id).Validate(validateNonEmpty("规则 ID")),
 			huh.NewInput().Title("规则名称（选填）").Value(&name),
 			huh.NewInput().Title("目标出口（direct / warp / block / 外部出口标签）").Value(&outbound).Validate(validateNonEmpty("目标出口")),
@@ -628,7 +628,7 @@ func (m *Model) openCustomRuleAddForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("规则 ID").Value(&id).Validate(validateNonEmpty("规则 ID")),
 			huh.NewInput().Title("规则名称（选填）").Value(&name),
 			huh.NewSelect[string]().Title("生效范围").Options(
@@ -673,7 +673,7 @@ func (m *Model) openServerNetworkForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewSelect[string]().Title("节点 IP 输出方式").Options(
 				huh.NewOption("跟随系统默认偏好", ""),
 				huh.NewOption("仅 IPv4", "v4"),
@@ -810,7 +810,7 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("出口名称标签").Value(&tag).Validate(validateNonEmpty("出口标签")),
 			huh.NewSelect[string]().Title("出口协议类型").Options(
 				huh.NewOption("SOCKS5", "socks"),
@@ -825,13 +825,13 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 			huh.NewInput().Title("端口").Value(&portStr).Validate(validateRequiredPort),
 			huh.NewInput().Title("前置出口标签（选填，用于链式转发）").Value(&detour),
 		).Title("第 1 步 · 基础连接信息"),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("用户名（选填）").Value(&user),
 			huh.NewInput().Title("密码（选填）").EchoMode(huh.EchoModePassword).Value(&pass),
 		).Title("第 2 步 · SOCKS/HTTP 认证").WithHideFunc(func() bool {
 			return obType != "socks" && obType != "http"
 		}),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("私钥 (Private Key)").EchoMode(huh.EchoModePassword).Value(&wgPrivKey),
 			huh.NewInput().Title("对端公钥 (Peer Public Key)").Value(&wgPeerPubKey),
 			huh.NewInput().Title("本地内网地址（CIDR 逗号分隔）").Placeholder("172.16.0.2/32,fd00::2/128").Value(&wgLocalAddrs),
@@ -842,7 +842,7 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 		).Title("第 2 步 · WireGuard 参数").WithHideFunc(func() bool {
 			return obType != "wireguard"
 		}),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("用户 ID (UUID)").Value(&uuid),
 			huh.NewInput().Title("流控 Flow（选填，如 xtls-rprx-vision）").Value(&flow),
 			huh.NewInput().Title("TLS 域名 (SNI)").Value(&sni),
@@ -852,7 +852,7 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 		).Title("第 2 步 · VLESS 参数").WithHideFunc(func() bool {
 			return obType != "vless"
 		}),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&pass),
 			huh.NewInput().Title("TLS 域名 (SNI)").Value(&sni),
 			newConfirmField("验证 TLS 证书", "验证", "跳过校验", &verifyTLS),
@@ -861,14 +861,14 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 		).Title("第 2 步 · Hysteria-2 参数").WithHideFunc(func() bool {
 			return obType != "hysteria2"
 		}),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&pass),
 			huh.NewInput().Title("TLS 域名 (SNI)").Value(&sni),
 			newConfirmField("验证 TLS 证书", "验证", "跳过校验", &verifyTLS),
 		).Title("第 2 步 · AnyTLS 参数").WithHideFunc(func() bool {
 			return obType != "anytls"
 		}),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("加密方法").Value(&method),
 			huh.NewInput().Title("连接密码").EchoMode(huh.EchoModePassword).Value(&pass),
 		).Title("第 2 步 · Shadowsocks 参数").WithHideFunc(func() bool {
@@ -917,13 +917,13 @@ func (m *Model) openWARPForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewSelect[string]().Title("操作方式").Options(
 				huh.NewOption("自动注册新设备（推荐）", "register"),
 				huh.NewOption("手动导入自有凭据", "import"),
 			).Value(&mode),
 		),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("私钥 (Private Key)").EchoMode(huh.EchoModePassword).Value(&privKey),
 			huh.NewInput().Title("本地 IPv4 地址").Value(&localV4),
 			huh.NewInput().Title("本地 IPv6 地址").Value(&localV6),
@@ -997,10 +997,10 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			newConfirmField("启用 Cloudflare 固定隧道", "开启", "关闭", &enabled),
 		),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("隧道令牌 (Tunnel Token)").EchoMode(huh.EchoModePassword).Value(&token),
 			huh.NewInput().Title("绑定域名").Value(&domain),
 			huh.NewSelect[string]().Title("传输协议").Options(

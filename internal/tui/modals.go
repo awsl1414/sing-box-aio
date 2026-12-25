@@ -161,11 +161,39 @@ func (a *activeForm) viewConfirm(theme uiTheme, zones *hitRegistry, innerWidth i
 }
 
 func (a *activeForm) viewStandard(theme uiTheme, zones *hitRegistry, innerWidth int) string {
+	if a.form != nil {
+		a.form.UpdateFieldPositions()
+		if a.mouse != nil && a.mouse.getZones() != zones {
+			a.mouse.setZones(zones)
+			a.form.Update(nil)
+		}
+	}
 	body := ""
 	if a.form != nil {
 		body = a.form.View()
 	}
-	return body + "\n\n" + theme.renderDivider(innerWidth) + "\n" + a.modalChromeButtons(theme, zones)
+	return body + "\n\n" + theme.renderDivider(innerWidth) + "\n" + a.standardFormChromeButtons(theme, zones, innerWidth)
+}
+
+func (a *activeForm) standardFormChromeButtons(theme uiTheme, zones *hitRegistry, innerWidth int) string {
+	submitLabel := "确认提交 Enter"
+	showPrev := false
+	if pos, ok := focusedFormPosition(a.form); ok {
+		if pos.Group < pos.LastGroup {
+			submitLabel = "下一步 Enter"
+		}
+		showPrev = pos.Group > pos.FirstGroup
+	}
+	btns := make([]string, 0, 4)
+	btns = append(btns, zones.mark("modal:submit", theme.btnPrimary(submitLabel)))
+	if showPrev {
+		btns = append(btns, zones.mark("modal:prev", theme.btnSecondary("← 上一步")))
+	}
+	btns = append(btns,
+		zones.mark("modal:help", theme.btnSecondary("帮助 F1")),
+		zones.mark("modal:cancel", theme.btnSecondary("取消 Esc")),
+	)
+	return renderToolbarWrap(innerWidth, btns...)
 }
 
 // invokeModalCallback 解决 Bubble Tea 值接收者 Update 复制 Model 后，菜单/表单闭包捕获旧指针
@@ -337,6 +365,15 @@ func (m Model) handleFormMouseClick(zone string, hit bool) (tea.Model, tea.Cmd) 
 			return m, nil
 		}
 	default:
+		switch zone {
+		case "modal:submit":
+			return m, m.submitStandardForm()
+		case "modal:prev":
+			return m, m.prevStandardFormGroup()
+		}
+		if cmd, handled := m.handleStandardFormZoneClick(zone); handled {
+			return m, cmd
+		}
 		// 标准表单仅在点击弹窗外部空白遮罩时取消；点击弹窗内部或被屏蔽的顶栏 tab 不误关。
 		if !hit {
 			m.form = nil

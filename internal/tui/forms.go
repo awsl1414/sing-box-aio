@@ -66,6 +66,9 @@ type activeForm struct {
 	// 共享极性指针供 huh.ThemeFunc 动态读取，规避 Confirm.WithTheme 仅首次生效限制。
 	themeDark *bool
 
+	// 共享表单鼠标热区状态，通过 formMouseTheme 注入全部分组与字段。
+	mouse *formMouseState
+
 	// 打开该弹窗时的 Model 指针，用于在值接收者 Update 复制后回收闭包内写入的新弹窗与 busy 状态。
 	owner *Model
 
@@ -95,14 +98,18 @@ func newActiveFormWithOptions(opts activeFormOptions, groups ...*huh.Group) *act
 	fw := formWidthForWindow(opts.width)
 	themeDark := new(bool)
 	*themeDark = opts.isDark
+	mouse := newFormMouseState()
 
 	f := huh.NewForm(groups...).
 		WithWidth(fw).
 		WithShowHelp(false).
 		WithShowErrors(true).
-		WithTheme(huh.ThemeFunc(func(bool) *huh.Styles {
-			return newHuhTheme(*themeDark)
-		}))
+		WithTheme(formMouseTheme{
+			inner: huh.ThemeFunc(func(bool) *huh.Styles {
+				return newHuhTheme(*themeDark)
+			}),
+			mouse: mouse,
+		})
 
 	helpID := opts.helpID
 	if helpID == "" {
@@ -124,6 +131,7 @@ func newActiveFormWithOptions(opts activeFormOptions, groups ...*huh.Group) *act
 		form:      f,
 		onSubmit:  opts.onSubmit,
 		themeDark: themeDark,
+		mouse:     mouse,
 	}
 }
 
@@ -169,6 +177,9 @@ func (m *Model) openFormFromKey(af *activeForm, triggerKey string) tea.Cmd {
 	af.setDarkBg(m.hasDarkBg)
 	af.setWidth(m.width)
 	af.setHeight(m.height)
+	if af.mouse != nil {
+		af.mouse.setZones(m.zones)
+	}
 	af.owner = m
 	af.triggerKey = triggerKey
 	af.openedAt = time.Now()
@@ -335,10 +346,9 @@ func (m Model) formFooterHint() string {
 	}
 
 	if m.form.form != nil {
-		switch m.form.form.GetFocusedField().(type) {
+		switch unwrapField(m.form.form.GetFocusedField()).(type) {
 		case *huh.Confirm:
-			return m.theme.hint("←/→", "切换选项") + " · " +
-				m.theme.hint("y/n", "快选") + " · " +
+			return m.theme.hint("←/→/点击", "切换选项") + " · " +
 				m.theme.hint("Enter", "下一项/提交") + " · " +
 				m.theme.hint("Shift+Tab", "上一项") + " · " +
 				m.theme.hint("F1", "帮助") + " · " +
@@ -346,11 +356,12 @@ func (m Model) formFooterHint() string {
 		case *huh.Input, *huh.Text:
 			return m.theme.hint("Tab/Enter", "下一项/提交") + " · " +
 				m.theme.hint("Shift+Tab", "上一项") + " · " +
+				m.theme.hint("点击", "聚焦") + " · " +
 				m.theme.hint("F1", "帮助") + " · " +
 				m.theme.hint("Esc", "取消")
 		}
 	}
-	return m.theme.hint("↑/↓", "选择") + " · " +
+	return m.theme.hint("↑/↓/点击", "选择") + " · " +
 		m.theme.hint("Enter", "下一项/提交") + " · " +
 		m.theme.hint("Shift+Tab", "上一项") + " · " +
 		m.theme.hint("F1", "帮助") + " · " +

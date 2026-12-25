@@ -413,6 +413,13 @@ func (m Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 
 	// 1. 帮助浮层优先。
 	if m.showHelp {
+		if idx, isHelpTab := parseIndexedZone(zone, "help:tab:"); isHelpTab {
+			order := m.helpBrowseOrder()
+			if idx >= 0 && idx < len(order) {
+				m.helpID = order[idx]
+			}
+			return m, nil
+		}
 		switch zone {
 		case "help:prev":
 			m.stepHelpPage(-1)
@@ -621,6 +628,9 @@ func (m Model) handleDashboardClick(zone string) (tea.Model, tea.Cmd) {
 			return m, m.runDoctorCmd(sys.DoctorOptions{})
 		case "welcome:menu":
 			return m, m.openWelcomeActionMenu()
+		case "welcome:help":
+			m.toggleHelp()
+			return m, nil
 		}
 		return m, nil
 	}

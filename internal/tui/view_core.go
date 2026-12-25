@@ -196,7 +196,7 @@ func (m *Model) openCoreInstallForm() tea.Cmd {
 				)
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewSelect[string]().Title("操作类型").Options(
 				huh.NewOption("升级内核（运行中自动重启探活）", "upgrade"),
 				huh.NewOption("安装 / 切换指定版本", "install"),
@@ -244,10 +244,10 @@ func (m *Model) openCoreAPIForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			newConfirmField("启用管理接口 (Control API)", "启用", "关闭", &enabled),
 		),
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("监听地址").Value(&listen),
 			huh.NewInput().Title("访问密钥（留空保留或自动生成）").EchoMode(huh.EchoModePassword).Value(&secret),
 			newConfirmField("启用 Web 面板 (/ui/)", "启用", "关闭", &dashOn),
@@ -290,7 +290,7 @@ func (m *Model) openStateExportForm() tea.Cmd {
 				return tea.Batch(m.spinner.Tick, work)
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("导出文件路径").Value(&target).Validate(validateNonEmpty("导出路径")),
 			newConfirmField("是否对敏感凭据脱敏？", "脱敏导出", "完整明文", &redact),
 		),
@@ -333,7 +333,7 @@ func (m *Model) openStateImportForm() tea.Cmd {
 				)
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewInput().Title("导入 JSON 文件路径").Value(&srcPath).Validate(validateNonEmpty("文件路径")),
 		),
 	)
@@ -386,7 +386,7 @@ func (m *Model) openOverrideEditForm() tea.Cmd {
 				})
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewText().Title("JSON 覆写内容").Value(&rawJSON).Validate(validateJSONObject),
 		),
 	)
@@ -435,7 +435,7 @@ func (m *Model) openUninstallForm() tea.Cmd {
 				)
 			},
 		},
-		huh.NewGroup(
+		newFormGroup(
 			huh.NewSelect[string]().Title("请选择卸载方式").Options(
 				huh.NewOption("取消卸载", "cancel"),
 				huh.NewOption("仅卸载服务（保留配置与证书）", "keep"),
