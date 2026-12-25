@@ -1,0 +1,79 @@
+# poor-network-optimization Specification
+
+## Purpose
+
+定义 `sing-box-aio` 在 `sing-box 1.14.11` 实测 WireGuard/WARP Schema 合规修复、CDN 多优选地址展开、双栈独立节点与防误选策略编排、客户端 IPv6 黑洞防护开关、Hysteria-2 可选 Brutal 带宽参数，以及支持无环 `detour` 链式落地的通用外部出口等方面的状态模型、校验与双端渲染契约，确保零弃用警告与向后兼容。
+
+## Requirements
+
+### Requirement: WireGuard 1.14.11 peer schema compliance
+The server renderer SHALL render `endpoints` of type `wireguard` (both WARP and custom external WireGuard outbounds) with non-empty `peers[].allowed_ips` and SHALL NOT emit `peers[].tag`, matching real `sing-box 1.14.11 check` validation.
+
+#### Scenario: WARP endpoint uses allowed_ips without peers.tag
+- **WHEN** `routing.warp.enabled` is true with valid credentials
+- **THEN** the rendered `warp` endpoint peer SHALL include `allowed_ips: ["0.0.0.0/0", "::/0"]` and SHALL omit `tag`.
+
+#### Scenario: Custom external WireGuard supports custom allowed_ips and detour
+- **WHEN** a `wireguard` entry in `routing.external_outbounds` specifies optional `options.allowed_ips` CIDRs and optional `detour`
+- **THEN** the rendered endpoint peer SHALL use those normalized CIDRs (defaulting to `["0.0.0.0/0", "::/0"]` when omitted), SHALL omit `peers[].tag`, and SHALL set `endpoint.detour` when `detour` is non-empty.
+
+### Requirement: CDN multi-address expansion
+`VMessWSConfig`, `VLESSHTTPUpgradeECHEntry`, and `CloudflaredConfig` SHALL accept an optional `cdn_addresses` list while remaining backward compatible with legacy `cdn_address`.
+
+#### Scenario: Validation rejects empty or whitespace-containing CDN addresses
+- **WHEN** `cdn_addresses` contains an empty entry or an entry with whitespace characters
+- **THEN** `state.Validate()` SHALL return a validation error.
+
+#### Scenario: Multiple unique CDN addresses expand into separate nodes
+- **WHEN** `cdn_addresses` contains multiple distinct entries (deduplicated preserving order)
+- **THEN** Sing-box, Mihomo, and share-link renderers SHALL emit independent nodes named `<tag>-cdn-1`, `<tag>-cdn-2`, etc., and include all expanded nodes in proxy selection groups.
+- **WHEN** `cdn_addresses` resolves to a single address or falls back to legacy `cdn_address`
+- **THEN** the renderer SHALL preserve the original `<tag>` without a `-cdn-N` suffix.
+
+### Requirement: Dual-stack output split, anti-misselection groups, and client IPv6 switch
+The system SHALL support `server.output_ip_mode` (`""`, `"v4"`, `"v6"`, `"both"`), per-protocol `ip_mode`, and `server.client_ipv6 *bool` (`nil` defaults to `true`) across Sing-box and Mihomo client rendering.
+
+#### Scenario: Invalid output_ip_mode or protocol ip_mode is rejected
+- **WHEN** `server.output_ip_mode` or any direct protocol `ip_mode` is set to a value outside `""`, `"v4"`, `"v6"`, `"both"`
+- **THEN** `state.Validate()` SHALL reject the configuration.
+
+#### Scenario: Dual-stack both mode isolates Auto-v4 and Auto-v6 without fallback outbound
+- **WHEN** the server has both IPv4 and IPv6 addresses and effective mode is `"both"`
+- **THEN** direct protocols SHALL render `<tag>-v4` and `<tag>-v6` nodes (degrading automatically on single-stack servers).
+- **THEN** Sing-box SHALL NOT emit any `"type": "fallback"` outbound, SHALL set `idle_timeout: "30m"` and `tolerance: 150` on all `urltest` outbounds, and SHALL create separate `Auto-v4` and `Auto-v6` `urltest` groups (plus `Auto-CDN` when CDN preferred nodes are present) listed before individual nodes in the main `proxy` selector.
+- **THEN** Mihomo `Fallback` group SHALL place IPv4 and CDN nodes strictly before IPv6 nodes.
+
+#### Scenario: Client IPv6 switch disables client IPv6 dataplane
+- **WHEN** `server.client_ipv6` is explicitly set to `false`
+- **THEN** Sing-box TUN inbound SHALL only include the IPv4 address (`172.19.0.1/30`), FakeIP DNS server SHALL omit `inet6_range`, and DNS fakeip rule SHALL match `A` queries only.
+- **THEN** Mihomo SHALL emit `ipv6: false` and `dns.ipv6: false`.
+
+### Requirement: Hysteria-2 optional Brutal bandwidth parameters
+`Hysteria2Config` SHALL support optional `up_mbps` and `down_mbps` integers (default `0` preserving existing `bbr_profile` behavior).
+
+#### Scenario: Half-configured or negative Brutal bandwidth is rejected
+- **WHEN** either `up_mbps` or `down_mbps` is negative, or only one of them is greater than zero
+- **THEN** `state.Validate()` and protocol validation SHALL return a validation error.
+
+#### Scenario: Symmetric positive Brutal bandwidth renders on server and clients
+- **WHEN** `up_mbps > 0` and `down_mbps > 0`
+- **THEN** Sing-box server and client SHALL emit integer `up_mbps` and `down_mbps` without setting `ignore_client_bandwidth: true`, and Mihomo SHALL emit `up: "<N> Mbps"` and `down: "<N> Mbps"`.
+- **WHEN** both `up_mbps` and `down_mbps` are `0`
+- **THEN** existing `bbr_profile` rendering SHALL remain unchanged.
+
+### Requirement: Generalized external outbounds with acyclic detour chains
+`ExternalOutbound` SHALL support `socks`, `http`, `wireguard`, `vless`, `hysteria2`, `anytls`, and `shadowsocks` with an optional `detour` field validated against missing targets, self-references, and cycles of any length.
+
+#### Scenario: Type-specific required fields and detour graph invariants are enforced
+- **WHEN** an external outbound is `vless` without `uuid`, `hysteria2`/`anytls` without `password`, or `shadowsocks` without `method`/`password`
+- **THEN** validation SHALL fail.
+- **WHEN** `detour` references an undefined tag, a disabled `warp`, itself, or forms a cycle of length >= 2
+- **THEN** `state.Validate()` and `routing.AddExternalOutbound` SHALL reject the configuration.
+- **WHEN** `routing.DeleteExternalOutbound` targets a tag still referenced by another outbound's `detour`
+- **THEN** deletion SHALL be rejected.
+
+#### Scenario: Sensitive option keys are redacted and deprecated keys omitted
+- **WHEN** `state.RedactedCopy()` executes on a state containing external outbound `options`
+- **THEN** `uuid`, `password`, `private_key`, `preshared_key`, `pre_shared_key`, `obfs_password`, `secret`, and `token` SHALL be masked while non-secret fields remain intact.
+- **WHEN** `RenderServerConfig` builds external outbounds
+- **THEN** `wireguard` SHALL remain in top-level `endpoints`, all other supported types SHALL render in `outbounds` with compliant `sing-box 1.14+` fields and optional `detour`, and deprecated fields such as `domain_strategy` SHALL be stripped.
