@@ -172,9 +172,10 @@ func newCertProviderCommand(opts *Options) *cobra.Command {
 
 	var forceDel bool
 	delCmd := &cobra.Command{
-		Use:   "del <tag>",
-		Short: "移除指定原生 certificate_provider",
-		Args:  exactArgs(1),
+		Use:     "del <tag>",
+		Aliases: []string{"rm", "delete"},
+		Short:   "移除指定原生 certificate_provider",
+		Args:    exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res, err := opts.service().CertProviderDel(cmd.Context(), args[0], forceDel)
 			if err != nil {
@@ -448,9 +449,10 @@ func newCertBindCommand(opts *Options) *cobra.Command {
 func newCertRmCommand(opts *Options) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
-		Use:   "rm <tag>",
-		Short: "安全移除托管证书或原生 provider",
-		Args:  exactArgs(1),
+		Use:     "rm <tag>",
+		Aliases: []string{"del", "delete", "remove"},
+		Short:   "安全移除托管证书或原生 provider",
+		Args:    exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res, err := opts.service().CertRemove(cmd.Context(), args[0], force)
 			if err != nil {

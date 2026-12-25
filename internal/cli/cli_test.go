@@ -74,8 +74,11 @@ func TestRootNoArgTTYAndNonTTY(t *testing.T) {
 		if code != app.ExitOK {
 			t.Fatalf("exit code = %d, want %d", code, app.ExitOK)
 		}
-		if !strings.Contains(out.String(), "M5") {
-			t.Fatalf("expected M5 TUI notice in output, got %q", out.String())
+		if strings.Contains(out.String(), "M5") {
+			t.Fatalf("unexpected outdated M5 notice in output: %q", out.String())
+		}
+		if !strings.Contains(out.String(), "未挂载交互界面") || !strings.Contains(out.String(), "sbaio --help") {
+			t.Fatalf("expected updated TTY notice in output, got %q", out.String())
 		}
 	})
 

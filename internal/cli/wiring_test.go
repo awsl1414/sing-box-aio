@@ -89,7 +89,7 @@ func TestBatch7BCLIGeoNAT64WireGuardAndGitLabLinks(t *testing.T) {
 
 	code, out, errOut = env.exec("status")
 	mustOK(t, code, out, errOut, "status human")
-	if !strings.Contains(out, "JP") || !strings.Contains(out, "NAT64 DNS64:   enabled=true dns=2a01:4f8:c2c:123f::1") {
+	if !strings.Contains(out, "JP") || !strings.Contains(out, "纯 IPv6 兼容 (NAT64):   已启用（DNS64: 2a01:4f8:c2c:123f::1）") {
 		t.Fatalf("expected geo and NAT64 in status human output:\n%s", out)
 	}
 
