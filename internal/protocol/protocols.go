@@ -209,6 +209,12 @@ func hysteria2Descriptor() Descriptor {
 			default:
 				return app.ValidationError("protocol_invalid_bbr", fmt.Sprintf("unsupported hysteria2 bbr_profile %q", cfg.BBRProfile), nil)
 			}
+			if cfg.UpMbps < 0 || cfg.DownMbps < 0 {
+				return app.ValidationError("protocol_invalid_bandwidth", "hysteria2 up_mbps and down_mbps must be non-negative", nil)
+			}
+			if (cfg.UpMbps > 0) != (cfg.DownMbps > 0) {
+				return app.ValidationError("protocol_invalid_bandwidth", "hysteria2 up_mbps and down_mbps must both be 0 or both be > 0", nil)
+			}
 			return nil
 		},
 		BuildServerInbounds: func(st *state.State, resolver CertResolver) ([]map[string]any, error) {
@@ -248,7 +254,10 @@ func hysteria2Descriptor() Descriptor {
 				}
 				inbound["obfs"] = obfs
 			}
-			if cfg.BBRProfile != "" {
+			if cfg.UpMbps > 0 && cfg.DownMbps > 0 {
+				inbound["up_mbps"] = cfg.UpMbps
+				inbound["down_mbps"] = cfg.DownMbps
+			} else if cfg.BBRProfile != "" {
 				inbound["bbr_profile"] = cfg.BBRProfile
 			}
 			return []map[string]any{inbound}, nil

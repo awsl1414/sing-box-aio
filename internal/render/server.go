@@ -378,10 +378,10 @@ func buildEndpoints(st *state.State, opts ServerRenderOptions) ([]map[string]any
 		}
 
 		peer := map[string]any{
-			"tag":        "warp-peer",
-			"address":    host,
-			"port":       port,
-			"public_key": peerPub,
+			"address":     host,
+			"port":        port,
+			"public_key":  peerPub,
+			"allowed_ips": []string{"0.0.0.0/0", "::/0"},
 		}
 		if warp.Reserved != [3]int{0, 0, 0} {
 			peer["reserved"] = []int{warp.Reserved[0], warp.Reserved[1], warp.Reserved[2]}
@@ -416,6 +416,14 @@ func buildEndpoints(st *state.State, opts ServerRenderOptions) ([]map[string]any
 		if err != nil {
 			return nil, app.ValidationError("external_wireguard_invalid", fmt.Sprintf("routing.external_outbounds[%d] local_address: %v", i, err), err)
 		}
+		allowedIPs := []string{"0.0.0.0/0", "::/0"}
+		if rawAllowed, ok := ext.Options["allowed_ips"]; ok && rawAllowed != nil {
+			parsedAllowed, err := state.ParseWireGuardLocalAddresses(rawAllowed)
+			if err != nil {
+				return nil, app.ValidationError("external_wireguard_invalid", fmt.Sprintf("routing.external_outbounds[%d] allowed_ips: %v", i, err), err)
+			}
+			allowedIPs = parsedAllowed
+		}
 		privKey := strings.TrimSpace(ext.Options["private_key"].(string))
 		peerPubKey := strings.TrimSpace(ext.Options["peer_public_key"].(string))
 
@@ -429,10 +437,10 @@ func buildEndpoints(st *state.State, opts ServerRenderOptions) ([]map[string]any
 		}
 
 		peer := map[string]any{
-			"tag":        tag + "-peer",
-			"address":    strings.TrimSpace(ext.Server),
-			"port":       ext.ServerPort,
-			"public_key": peerPubKey,
+			"address":     strings.TrimSpace(ext.Server),
+			"port":        ext.ServerPort,
+			"public_key":  peerPubKey,
+			"allowed_ips": allowedIPs,
 		}
 		if psk := readOptionalPresharedKey(ext.Options); psk != "" {
 			peer["pre_shared_key"] = psk
@@ -443,14 +451,18 @@ func buildEndpoints(st *state.State, opts ServerRenderOptions) ([]map[string]any
 			peer["reserved"] = reserved
 		}
 
-		endpoints = append(endpoints, map[string]any{
+		ep := map[string]any{
 			"type":        "wireguard",
 			"tag":         tag,
 			"address":     localAddrs,
 			"private_key": privKey,
 			"mtu":         mtu,
 			"peers":       []map[string]any{peer},
-		})
+		}
+		if detour := strings.TrimSpace(ext.Detour); detour != "" {
+			ep["detour"] = detour
+		}
+		endpoints = append(endpoints, ep)
 		seenTags[tag] = struct{}{}
 	}
 
@@ -569,34 +581,209 @@ func buildOutbounds(st *state.State) ([]map[string]any, error) {
 			// sing-box 1.14+ 要求 WireGuard 必须放在顶层 endpoints，绝不写入 outbounds。
 			continue
 		}
-		if obType != "socks" && obType != "http" {
-			return nil, app.ValidationError("external_outbound_invalid", fmt.Sprintf("routing.external_outbounds[%d] unsupported type %q (allowed: socks, http, wireguard)", i, ext.Type), nil)
+		if err := state.ValidateExternalOutbound(ext); err != nil {
+			return nil, app.ValidationError("external_outbound_invalid", fmt.Sprintf("routing.external_outbounds[%d]: %v", i, err), err)
 		}
+
 		ob := map[string]any{
 			"type": obType,
-			"tag":  ext.Tag,
+			"tag":  strings.TrimSpace(ext.Tag),
 		}
-		if ext.Server != "" {
-			ob["server"] = ext.Server
+		if server := strings.TrimSpace(ext.Server); server != "" {
+			ob["server"] = server
 		}
 		if ext.ServerPort > 0 {
 			ob["server_port"] = ext.ServerPort
 		}
-		if ext.Username != "" {
-			ob["username"] = ext.Username
+		if detour := strings.TrimSpace(ext.Detour); detour != "" {
+			ob["detour"] = detour
 		}
-		if ext.Password != "" {
-			ob["password"] = ext.Password
-		}
-		for k, v := range ext.Options {
-			if k == "domain_strategy" {
-				continue
+
+		switch obType {
+		case "socks", "http":
+			if ext.Username != "" {
+				ob["username"] = ext.Username
 			}
-			ob[k] = v
+			if ext.Password != "" {
+				ob["password"] = ext.Password
+			}
+			for k, v := range ext.Options {
+				if isDeprecatedOutboundOptionKey(k) {
+					continue
+				}
+				ob[k] = sanitizeOutboundValue(v)
+			}
+		case "vless":
+			ob["uuid"] = readOptionString(ext.Options, "uuid")
+			if flow := readOptionString(ext.Options, "flow"); flow != "" {
+				ob["flow"] = flow
+			}
+			if pe := readOptionString(ext.Options, "packet_encoding"); pe != "" {
+				ob["packet_encoding"] = pe
+			}
+			if tr, ok := ext.Options["transport"].(map[string]any); ok {
+				ob["transport"] = sanitizeOutboundMap(tr)
+			}
+			if tlsObj, ok := buildExternalOutboundTLS(ext.Options, false); ok {
+				ob["tls"] = tlsObj
+			}
+		case "hysteria2":
+			pw := strings.TrimSpace(ext.Password)
+			if pw == "" {
+				pw = readOptionString(ext.Options, "password")
+			}
+			ob["password"] = pw
+			if up, ok := parseOptionInt(ext.Options["up_mbps"]); ok && up > 0 {
+				ob["up_mbps"] = up
+			}
+			if down, ok := parseOptionInt(ext.Options["down_mbps"]); ok && down > 0 {
+				ob["down_mbps"] = down
+			}
+			if obfsMap, ok := ext.Options["obfs"].(map[string]any); ok {
+				ob["obfs"] = sanitizeOutboundMap(obfsMap)
+			} else if obfsType := readOptionString(ext.Options, "obfs_type"); obfsType != "" {
+				obfsObj := map[string]any{"type": obfsType}
+				if obfsPW := readOptionString(ext.Options, "obfs_password"); obfsPW != "" {
+					obfsObj["password"] = obfsPW
+				}
+				ob["obfs"] = obfsObj
+			}
+			if tlsObj, ok := buildExternalOutboundTLS(ext.Options, true); ok {
+				ob["tls"] = tlsObj
+			}
+		case "anytls":
+			pw := strings.TrimSpace(ext.Password)
+			if pw == "" {
+				pw = readOptionString(ext.Options, "password")
+			}
+			ob["password"] = pw
+			if tlsObj, ok := buildExternalOutboundTLS(ext.Options, true); ok {
+				ob["tls"] = tlsObj
+			}
+		case "shadowsocks":
+			pw := strings.TrimSpace(ext.Password)
+			if pw == "" {
+				pw = readOptionString(ext.Options, "password")
+			}
+			ob["method"] = readOptionString(ext.Options, "method")
+			ob["password"] = pw
+			if plugin := readOptionString(ext.Options, "plugin"); plugin != "" {
+				ob["plugin"] = plugin
+			}
+			if pluginOpts := readOptionString(ext.Options, "plugin_opts"); pluginOpts != "" {
+				ob["plugin_opts"] = pluginOpts
+			}
 		}
+
 		outbounds = append(outbounds, ob)
 	}
 	return outbounds, nil
+}
+
+func isDeprecatedOutboundOptionKey(key string) bool {
+	switch key {
+	case "domain_strategy", "certificate_sha256":
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizeOutboundMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		if isDeprecatedOutboundOptionKey(k) {
+			continue
+		}
+		out[k] = sanitizeOutboundValue(v)
+	}
+	return out
+}
+
+func sanitizeOutboundValue(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		return sanitizeOutboundMap(tv)
+	case []any:
+		out := make([]any, len(tv))
+		for i, item := range tv {
+			out[i] = sanitizeOutboundValue(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func readOptionString(opts map[string]any, key string) string {
+	if len(opts) == 0 {
+		return ""
+	}
+	raw, ok := opts[key]
+	if !ok {
+		return ""
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+func buildExternalOutboundTLS(opts map[string]any, defaultEnabled bool) (map[string]any, bool) {
+	if rawTLS, ok := opts["tls"].(map[string]any); ok {
+		return sanitizeOutboundMap(rawTLS), true
+	}
+	tlsEnabled := defaultEnabled
+	if rawFlag, ok := opts["tls"].(bool); ok {
+		tlsEnabled = rawFlag
+	} else if rawFlag, ok := opts["tls_enabled"].(bool); ok {
+		tlsEnabled = rawFlag
+	}
+
+	sni := readOptionString(opts, "server_name")
+	if sni == "" {
+		sni = readOptionString(opts, "sni")
+	}
+	fp := readOptionString(opts, "utls_fingerprint")
+	if fp == "" {
+		fp = readOptionString(opts, "fingerprint")
+	}
+	realityPub := readOptionString(opts, "reality_public_key")
+	realitySID := readOptionString(opts, "reality_short_id")
+	insecure, hasInsecure := opts["insecure"].(bool)
+
+	if sni != "" || fp != "" || realityPub != "" || hasInsecure {
+		tlsEnabled = true
+	}
+	if !tlsEnabled {
+		return nil, false
+	}
+
+	tlsObj := map[string]any{"enabled": true}
+	if sni != "" {
+		tlsObj["server_name"] = sni
+	}
+	if hasInsecure && insecure {
+		tlsObj["insecure"] = true
+	}
+	if fp != "" {
+		tlsObj["utls"] = map[string]any{
+			"enabled":     true,
+			"fingerprint": fp,
+		}
+	}
+	if realityPub != "" {
+		reality := map[string]any{
+			"enabled":    true,
+			"public_key": realityPub,
+		}
+		if realitySID != "" {
+			reality["short_id"] = realitySID
+		}
+		tlsObj["reality"] = reality
+	}
+	return tlsObj, true
 }
 
 func buildRoute(st *state.State, opts ServerRenderOptions, defaultResolver string) (map[string]any, error) {

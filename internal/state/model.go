@@ -29,6 +29,8 @@ type ServerConfig struct {
 	IPv4           string `json:"ipv4"`
 	IPv6           string `json:"ipv6"`
 	PreferOutputIP string `json:"prefer_output_ip"`
+	OutputIPMode   string `json:"output_ip_mode,omitempty"`
+	ClientIPv6     *bool  `json:"client_ipv6,omitempty"`
 	HostnameTag    string `json:"hostname_tag"`
 	KTLSEnabled    bool   `json:"ktls_enabled"`
 	GeoCountry     string `json:"geo_country,omitempty"`
@@ -141,9 +143,10 @@ type VLESSRealityConfig struct {
 	PrivateKey string `json:"private_key"`
 	PublicKey  string `json:"public_key"`
 	ShortID    string `json:"short_id"`
+	IPMode     string `json:"ip_mode,omitempty"`
 }
 
-// Hysteria2Config 描述 Hysteria-2 入站配置（含 gecko 混淆、端口跳跃与 BBR profile）。
+// Hysteria2Config 描述 Hysteria-2 入站配置（含 gecko 混淆、端口跳跃、BBR profile 与可选 Brutal 带宽）。
 type Hysteria2Config struct {
 	Enabled        bool          `json:"enabled"`
 	Port           int           `json:"port"`
@@ -153,6 +156,9 @@ type Hysteria2Config struct {
 	HopPorts       []string      `json:"hop_ports"`
 	HopIntervalMax string        `json:"hop_interval_max"`
 	BBRProfile     string        `json:"bbr_profile"`
+	UpMbps         int           `json:"up_mbps,omitempty"`
+	DownMbps       int           `json:"down_mbps,omitempty"`
+	IPMode         string        `json:"ip_mode,omitempty"`
 }
 
 // Hysteria2Obfs 描述 Hysteria-2 混淆参数。
@@ -169,6 +175,7 @@ type AnyTLSConfig struct {
 	Port     int    `json:"port"`
 	Password string `json:"password"`
 	CertRef  string `json:"cert_ref"`
+	IPMode   string `json:"ip_mode,omitempty"`
 }
 
 // TUICv5Config 描述 TUIC-v5 入站配置。
@@ -179,18 +186,20 @@ type TUICv5Config struct {
 	Password   string `json:"password"`
 	CertRef    string `json:"cert_ref"`
 	ExtraPorts []int  `json:"extra_ports"`
+	IPMode     string `json:"ip_mode,omitempty"`
 }
 
 // VMessWSConfig 描述 VMess-WS(TLS) 入站配置。
 type VMessWSConfig struct {
-	Enabled    bool   `json:"enabled"`
-	Port       int    `json:"port"`
-	UUID       string `json:"uuid"`
-	Path       string `json:"path"`
-	TLS        bool   `json:"tls"`
-	CertRef    string `json:"cert_ref"`
-	CDNHost    string `json:"cdn_host"`
-	CDNAddress string `json:"cdn_address"`
+	Enabled      bool     `json:"enabled"`
+	Port         int      `json:"port"`
+	UUID         string   `json:"uuid"`
+	Path         string   `json:"path"`
+	TLS          bool     `json:"tls"`
+	CertRef      string   `json:"cert_ref"`
+	CDNHost      string   `json:"cdn_host"`
+	CDNAddress   string   `json:"cdn_address"`
+	CDNAddresses []string `json:"cdn_addresses,omitempty"`
 }
 
 // NaiveConfig 描述 NaiveProxy 入站配置。
@@ -211,20 +220,22 @@ type ShadowTLSSS2022Config struct {
 	STLSPassword string `json:"stls_password"`
 	SSMethod     string `json:"ss_method"`
 	SSPassword   string `json:"ss_password"`
+	IPMode       string `json:"ip_mode,omitempty"`
 }
 
 // VLESSHTTPUpgradeECHEntry 描述 VLESS-HTTPUpgrade + ECH 入站配置。
 type VLESSHTTPUpgradeECHEntry struct {
-	Enabled    bool   `json:"enabled"`
-	Port       int    `json:"port"`
-	UUID       string `json:"uuid"`
-	Path       string `json:"path"`
-	CertRef    string `json:"cert_ref"`
-	ECHEnabled bool   `json:"ech_enabled"`
-	ECHKey     string `json:"ech_key,omitempty"`
-	ECHConfig  string `json:"ech_config,omitempty"`
-	CDNHost    string `json:"cdn_host"`
-	CDNAddress string `json:"cdn_address"`
+	Enabled      bool     `json:"enabled"`
+	Port         int      `json:"port"`
+	UUID         string   `json:"uuid"`
+	Path         string   `json:"path"`
+	CertRef      string   `json:"cert_ref"`
+	ECHEnabled   bool     `json:"ech_enabled"`
+	ECHKey       string   `json:"ech_key,omitempty"`
+	ECHConfig    string   `json:"ech_config,omitempty"`
+	CDNHost      string   `json:"cdn_host"`
+	CDNAddress   string   `json:"cdn_address"`
+	CDNAddresses []string `json:"cdn_addresses,omitempty"`
 }
 
 // TunnelConfig 描述内建隧道配置。
@@ -234,12 +245,13 @@ type TunnelConfig struct {
 
 // CloudflaredConfig 描述 sing-box 原生 cloudflared 固定隧道配置。
 type CloudflaredConfig struct {
-	Enabled     bool   `json:"enabled"`
-	Token       string `json:"token"`
-	Domain      string `json:"domain"`
-	Protocol    string `json:"protocol"`
-	PostQuantum bool   `json:"post_quantum"`
-	CDNAddress  string `json:"cdn_address"`
+	Enabled      bool     `json:"enabled"`
+	Token        string   `json:"token"`
+	Domain       string   `json:"domain"`
+	Protocol     string   `json:"protocol"`
+	PostQuantum  bool     `json:"post_quantum"`
+	CDNAddress   string   `json:"cdn_address"`
+	CDNAddresses []string `json:"cdn_addresses,omitempty"`
 }
 
 // RoutingConfig 描述双端分流、规则集、WARP 与外部出口配置。
@@ -292,7 +304,7 @@ type WARPConfig struct {
 	Endpoint   string `json:"endpoint"`
 }
 
-// ExternalOutbound 描述用户接入的自定义外部出口（SOCKS5/HTTP，或渲染至顶层 endpoints 的 WireGuard）。
+// ExternalOutbound 描述用户接入的自定义外部出口（支持 socks/http/vless/hysteria2/anytls/shadowsocks，以及渲染至顶层 endpoints 的 wireguard）。
 type ExternalOutbound struct {
 	Tag        string         `json:"tag"`
 	Type       string         `json:"type"`
@@ -300,6 +312,7 @@ type ExternalOutbound struct {
 	ServerPort int            `json:"server_port"`
 	Username   string         `json:"username,omitempty"`
 	Password   string         `json:"password,omitempty"`
+	Detour     string         `json:"detour,omitempty"`
 	Options    map[string]any `json:"options,omitempty"`
 }
 

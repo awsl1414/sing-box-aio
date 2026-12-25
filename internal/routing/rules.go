@@ -85,6 +85,7 @@ func AddExternalOutbound(st *state.State, ob state.ExternalOutbound) error {
 	ob.Tag = strings.TrimSpace(ob.Tag)
 	ob.Type = strings.ToLower(strings.TrimSpace(ob.Type))
 	ob.Server = strings.TrimSpace(ob.Server)
+	ob.Detour = strings.TrimSpace(ob.Detour)
 	if ob.Tag == "" {
 		return fmt.Errorf("%w: external outbound tag must not be empty", ErrInvalidRule)
 	}
@@ -102,21 +103,31 @@ func AddExternalOutbound(st *state.State, ob state.ExternalOutbound) error {
 		if ob.Server == "" || ob.ServerPort == 0 {
 			return fmt.Errorf("%w: %s outbound %q requires server and server_port", ErrInvalidRule, ob.Type, ob.Tag)
 		}
-	case "wireguard":
-		if err := state.ValidateExternalOutboundWireGuard(ob); err != nil {
+	case "wireguard", "vless", "hysteria2", "anytls", "shadowsocks":
+		if err := state.ValidateExternalOutbound(ob); err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidRule, err)
 		}
 	default:
-		return fmt.Errorf("%w: unsupported external outbound type %q (allowed: socks, http, wireguard)", ErrInvalidRule, ob.Type)
+		return fmt.Errorf("%w: unsupported external outbound type %q (allowed: socks, http, wireguard, vless, hysteria2, anytls, shadowsocks)", ErrInvalidRule, ob.Type)
 	}
 
-	for i, existing := range st.Routing.ExternalOutbounds {
+	candidate := make([]state.ExternalOutbound, len(st.Routing.ExternalOutbounds))
+	copy(candidate, st.Routing.ExternalOutbounds)
+	replaced := false
+	for i, existing := range candidate {
 		if existing.Tag == ob.Tag {
-			st.Routing.ExternalOutbounds[i] = ob
-			return nil
+			candidate[i] = ob
+			replaced = true
+			break
 		}
 	}
-	st.Routing.ExternalOutbounds = append(st.Routing.ExternalOutbounds, ob)
+	if !replaced {
+		candidate = append(candidate, ob)
+	}
+	if err := state.ValidateExternalOutboundDetours(candidate, st.Routing.WARP.Enabled); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRule, err)
+	}
+	st.Routing.ExternalOutbounds = candidate
 	return nil
 }
 
@@ -137,6 +148,11 @@ func DeleteExternalOutbound(st *state.State, tag string) error {
 	for _, r := range st.Routing.CustomRules {
 		if r.Outbound == t {
 			return fmt.Errorf("%w: external outbound %q is referenced by custom rule %q", ErrInvalidRule, t, r.ID)
+		}
+	}
+	for _, ob := range st.Routing.ExternalOutbounds {
+		if strings.TrimSpace(ob.Detour) == t {
+			return fmt.Errorf("%w: external outbound %q is referenced as detour by %q", ErrInvalidRule, t, ob.Tag)
 		}
 	}
 	for i, existing := range st.Routing.ExternalOutbounds {

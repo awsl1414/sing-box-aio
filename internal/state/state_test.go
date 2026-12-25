@@ -688,3 +688,233 @@ func TestServerConfigGeoAndNAT64JSONRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip mismatch: got %+v, want %+v", decoded, st.Server)
 	}
 }
+
+func TestPoorNetworkValidationAndDetours(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(*State)
+		wantErr bool
+		errSub  string
+	}{
+		{
+			name:   "valid output_ip_mode both",
+			mutate: func(s *State) { s.Server.OutputIPMode = "both" },
+		},
+		{
+			name:    "invalid output_ip_mode rejected",
+			mutate:  func(s *State) { s.Server.OutputIPMode = "dual" },
+			wantErr: true,
+			errSub:  "output_ip_mode",
+		},
+		{
+			name:    "invalid protocol ip_mode rejected",
+			mutate:  func(s *State) { s.Protocols.Hysteria2.IPMode = "ipv4" },
+			wantErr: true,
+			errSub:  "hysteria2.ip_mode",
+		},
+		{
+			name:    "empty cdn_addresses element rejected",
+			mutate:  func(s *State) { s.Protocols.VMessWS.CDNAddresses = []string{"edge1.example.com", " "} },
+			wantErr: true,
+			errSub:  "cdn_addresses",
+		},
+		{
+			name:    "whitespace cdn_addresses element rejected",
+			mutate:  func(s *State) { s.Tunnel.Cloudflared.CDNAddresses = []string{"bad host.com"} },
+			wantErr: true,
+			errSub:  "cdn_addresses",
+		},
+		{
+			name: "valid cdn_addresses allowed",
+			mutate: func(s *State) {
+				s.Protocols.VMessWS.CDNAddresses = []string{"edge1.example.com", "edge2.example.com"}
+				s.Protocols.VLESSHTTPUpgradeECH.CDNAddresses = []string{"hu.example.com"}
+				s.Tunnel.Cloudflared.CDNAddresses = []string{"cf.example.com"}
+			},
+		},
+		{
+			name: "hysteria2 half-configured bandwidth rejected",
+			mutate: func(s *State) {
+				s.Protocols.Hysteria2.UpMbps = 50
+				s.Protocols.Hysteria2.DownMbps = 0
+			},
+			wantErr: true,
+			errSub:  "up_mbps",
+		},
+		{
+			name: "hysteria2 negative bandwidth rejected",
+			mutate: func(s *State) {
+				s.Protocols.Hysteria2.UpMbps = -10
+				s.Protocols.Hysteria2.DownMbps = 100
+			},
+			wantErr: true,
+			errSub:  "non-negative",
+		},
+		{
+			name: "hysteria2 symmetric brutal bandwidth allowed",
+			mutate: func(s *State) {
+				s.Protocols.Hysteria2.UpMbps = 50
+				s.Protocols.Hysteria2.DownMbps = 200
+			},
+		},
+		{
+			name: "wireguard invalid allowed_ips rejected",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{
+					{
+						Tag:        "wg-bad-allowed",
+						Type:       "wireguard",
+						Server:     "198.51.100.1",
+						ServerPort: 51820,
+						Options: map[string]any{
+							"private_key":     "priv",
+							"peer_public_key": "pub",
+							"local_address":   []string{"10.0.0.2/32"},
+							"allowed_ips":     []string{"not-a-cidr"},
+						},
+					},
+				}
+			},
+			wantErr: true,
+			errSub:  "allowed_ips",
+		},
+		{
+			name: "vless external outbound missing uuid rejected",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{
+					{Tag: "ext-vless", Type: "vless", Server: "198.51.100.2", ServerPort: 443},
+				}
+			},
+			wantErr: true,
+			errSub:  "uuid",
+		},
+		{
+			name: "hysteria2 external outbound missing password rejected",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{
+					{Tag: "ext-hy2", Type: "hysteria2", Server: "198.51.100.2", ServerPort: 443},
+				}
+			},
+			wantErr: true,
+			errSub:  "password",
+		},
+		{
+			name: "shadowsocks external outbound missing method rejected",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{
+					{Tag: "ext-ss", Type: "shadowsocks", Server: "198.51.100.2", ServerPort: 8388, Password: "pw"},
+				}
+			},
+			wantErr: true,
+			errSub:  "method",
+		},
+		{
+			name: "detour self reference rejected",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{
+					{Tag: "a", Type: "socks", Server: "10.0.0.1", ServerPort: 1080, Detour: "a"},
+				}
+			},
+			wantErr: true,
+			errSub:  "itself",
+		},
+		{
+			name: "detour missing target rejected",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{
+					{Tag: "a", Type: "socks", Server: "10.0.0.1", ServerPort: 1080, Detour: "missing"},
+				}
+			},
+			wantErr: true,
+			errSub:  "does not exist",
+		},
+		{
+			name: "detour targeting disabled warp rejected",
+			mutate: func(s *State) {
+				s.Routing.WARP.Enabled = false
+				s.Routing.ExternalOutbounds = []ExternalOutbound{
+					{Tag: "a", Type: "socks", Server: "10.0.0.1", ServerPort: 1080, Detour: "warp"},
+				}
+			},
+			wantErr: true,
+			errSub:  "WARP is disabled",
+		},
+		{
+			name: "detour 3-node cycle rejected",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{
+					{Tag: "a", Type: "socks", Server: "10.0.0.1", ServerPort: 1080, Detour: "b"},
+					{Tag: "b", Type: "http", Server: "10.0.0.2", ServerPort: 8080, Detour: "c"},
+					{Tag: "c", Type: "anytls", Server: "10.0.0.3", ServerPort: 443, Password: "pw", Detour: "a"},
+				}
+			},
+			wantErr: true,
+			errSub:  "cycle",
+		},
+		{
+			name: "detour linear chain ending at enabled warp allowed",
+			mutate: func(s *State) {
+				s.Routing.WARP.Enabled = true
+				s.Routing.ExternalOutbounds = []ExternalOutbound{
+					{Tag: "a", Type: "socks", Server: "10.0.0.1", ServerPort: 1080, Detour: "b"},
+					{Tag: "b", Type: "vless", Server: "10.0.0.2", ServerPort: 443, Options: map[string]any{"uuid": "11111111-1111-1111-1111-111111111111"}, Detour: "warp"},
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := DefaultState()
+			if err != nil {
+				t.Fatalf("DefaultState: %v", err)
+			}
+			tc.mutate(st)
+			err = st.Validate()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error containing %q, got nil", tc.errSub)
+				}
+				if tc.errSub != "" && !strings.Contains(err.Error(), tc.errSub) {
+					t.Fatalf("error %q does not contain %q", err.Error(), tc.errSub)
+				}
+			} else if err != nil {
+				t.Fatalf("unexpected validation error: %v", err)
+			}
+		})
+	}
+}
+
+func TestRedactedCopyMasksUUIDAndObfsPassword(t *testing.T) {
+	st, err := DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Routing.ExternalOutbounds = []ExternalOutbound{
+		{
+			Tag:        "ext-vless",
+			Type:       "vless",
+			Server:     "198.51.100.1",
+			ServerPort: 443,
+			Options: map[string]any{
+				"uuid":          "secret-uuid",
+				"obfs_password": "secret-obfs-password",
+				"sni":           "public.example.com",
+			},
+		},
+	}
+	cp, err := st.RedactedCopy()
+	if err != nil {
+		t.Fatalf("RedactedCopy: %v", err)
+	}
+	opts := cp.Routing.ExternalOutbounds[0].Options
+	if opts["uuid"] != RedactedValue || opts["obfs_password"] != RedactedValue {
+		t.Fatalf("expected uuid and obfs_password redacted, got %+v", opts)
+	}
+	if opts["sni"] != "public.example.com" {
+		t.Fatalf("non-sensitive sni should remain unredacted, got %v", opts["sni"])
+	}
+	if st.Routing.ExternalOutbounds[0].Options["uuid"] != "secret-uuid" {
+		t.Fatalf("original state mutated")
+	}
+}

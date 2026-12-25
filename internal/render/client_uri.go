@@ -19,107 +19,110 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 		return nil, err
 	}
 
-	serverAddr := resolveClientServerAddr(st, opts)
 	filter := buildProtocolFilter(opts)
 	var links []string
 
 	if cfg := st.Protocols.VLESSReality; cfg.Enabled && allowsProto(filter, "vless_reality") {
-		q := url.Values{}
-		q.Set("encryption", "none")
-		q.Set("security", "reality")
-		q.Set("type", "tcp")
-		q.Set("flow", "xtls-rprx-vision")
-		q.Set("sni", cfg.SNI)
-		q.Set("fp", "chrome")
-		q.Set("pbk", cfg.PublicKey)
-		if cfg.ShortID != "" {
-			q.Set("sid", cfg.ShortID)
+		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
+			q := url.Values{}
+			q.Set("encryption", "none")
+			q.Set("security", "reality")
+			q.Set("type", "tcp")
+			q.Set("flow", "xtls-rprx-vision")
+			q.Set("sni", cfg.SNI)
+			q.Set("fp", "chrome")
+			q.Set("pbk", cfg.PublicKey)
+			if cfg.ShortID != "" {
+				q.Set("sid", cfg.ShortID)
+			}
+			u := url.URL{
+				Scheme:   "vless",
+				User:     url.User(cfg.UUID),
+				Host:     formatHostPort(target.addr, cfg.Port),
+				RawQuery: q.Encode(),
+				Fragment: nodeLabel(st, opts, "vless-reality"+target.suffix),
+			}
+			links = append(links, u.String())
 		}
-		u := url.URL{
-			Scheme:   "vless",
-			User:     url.User(cfg.UUID),
-			Host:     formatHostPort(serverAddr, cfg.Port),
-			RawQuery: q.Encode(),
-			Fragment: nodeLabel(st, opts, "vless-reality"),
-		}
-		links = append(links, u.String())
 	}
 
 	if cfg := st.Protocols.Hysteria2; cfg.Enabled && allowsProto(filter, "hysteria2") {
 		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
-		q := url.Values{}
-		if sni != "" {
-			q.Set("sni", sni)
+		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
+			q := url.Values{}
+			if sni != "" {
+				q.Set("sni", sni)
+			}
+			if sha != "" {
+				q.Set("pinSHA256", sha)
+			}
+			if cfg.Obfs.Type != "" && cfg.Obfs.Password != "" {
+				q.Set("obfs", cfg.Obfs.Type)
+				q.Set("obfs-password", cfg.Obfs.Password)
+			}
+			if hops := normalizeHopPortsDash(cfg.HopPorts); len(hops) > 0 {
+				q.Set("mport", strings.Join(hops, ","))
+			}
+			u := url.URL{
+				Scheme:   "hysteria2",
+				User:     url.User(cfg.Password),
+				Host:     formatHostPort(target.addr, cfg.Port),
+				RawQuery: q.Encode(),
+				Fragment: nodeLabel(st, opts, "hysteria2"+target.suffix),
+			}
+			links = append(links, u.String())
 		}
-		if sha != "" {
-			q.Set("pinSHA256", sha)
-		}
-		if cfg.Obfs.Type != "" && cfg.Obfs.Password != "" {
-			q.Set("obfs", cfg.Obfs.Type)
-			q.Set("obfs-password", cfg.Obfs.Password)
-		}
-		if hops := normalizeHopPortsDash(cfg.HopPorts); len(hops) > 0 {
-			q.Set("mport", strings.Join(hops, ","))
-		}
-		u := url.URL{
-			Scheme:   "hysteria2",
-			User:     url.User(cfg.Password),
-			Host:     formatHostPort(serverAddr, cfg.Port),
-			RawQuery: q.Encode(),
-			Fragment: nodeLabel(st, opts, "hysteria2"),
-		}
-		links = append(links, u.String())
 	}
 
 	if cfg := st.Protocols.AnyTLS; cfg.Enabled && allowsProto(filter, "anytls") {
 		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
-		q := url.Values{}
-		if sni != "" {
-			q.Set("sni", sni)
+		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
+			q := url.Values{}
+			if sni != "" {
+				q.Set("sni", sni)
+			}
+			if sha != "" {
+				q.Set("pinSHA256", sha)
+			}
+			u := url.URL{
+				Scheme:   "anytls",
+				User:     url.User(cfg.Password),
+				Host:     formatHostPort(target.addr, cfg.Port),
+				RawQuery: q.Encode(),
+				Fragment: nodeLabel(st, opts, "anytls"+target.suffix),
+			}
+			links = append(links, u.String())
 		}
-		if sha != "" {
-			q.Set("pinSHA256", sha)
-		}
-		u := url.URL{
-			Scheme:   "anytls",
-			User:     url.User(cfg.Password),
-			Host:     formatHostPort(serverAddr, cfg.Port),
-			RawQuery: q.Encode(),
-			Fragment: nodeLabel(st, opts, "anytls"),
-		}
-		links = append(links, u.String())
 	}
 
 	if cfg := st.Protocols.TUICv5; cfg.Enabled && allowsProto(filter, "tuic_v5") {
 		sni, _, _ := resolveClientCertInfo(st, cfg.CertRef)
-		makeTUICLink := func(label string, port int) string {
-			q := url.Values{}
-			q.Set("congestion_control", "bbr")
-			q.Set("udp_relay_mode", "native")
-			q.Set("alpn", "h3")
-			if sni != "" {
-				q.Set("sni", sni)
+		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
+			makeTUICLink := func(label string, port int) string {
+				q := url.Values{}
+				q.Set("congestion_control", "bbr")
+				q.Set("udp_relay_mode", "native")
+				q.Set("alpn", "h3")
+				if sni != "" {
+					q.Set("sni", sni)
+				}
+				u := url.URL{
+					Scheme:   "tuic",
+					User:     url.UserPassword(cfg.UUID, cfg.Password),
+					Host:     formatHostPort(target.addr, port),
+					RawQuery: q.Encode(),
+					Fragment: label,
+				}
+				return u.String()
 			}
-			u := url.URL{
-				Scheme:   "tuic",
-				User:     url.UserPassword(cfg.UUID, cfg.Password),
-				Host:     formatHostPort(serverAddr, port),
-				RawQuery: q.Encode(),
-				Fragment: label,
+			links = append(links, makeTUICLink(nodeLabel(st, opts, "tuic-v5"+target.suffix), cfg.Port))
+			for _, ep := range cfg.ExtraPorts {
+				links = append(links, makeTUICLink(nodeLabel(st, opts, fmt.Sprintf("tuic-v5-%d%s", ep, target.suffix)), ep))
 			}
-			return u.String()
-		}
-		links = append(links, makeTUICLink(nodeLabel(st, opts, "tuic-v5"), cfg.Port))
-		for _, ep := range cfg.ExtraPorts {
-			links = append(links, makeTUICLink(nodeLabel(st, opts, fmt.Sprintf("tuic-v5-%d", ep)), ep))
 		}
 	}
 
 	if cfg := st.Protocols.VMessWS; cfg.Enabled && allowsProto(filter, "vmess_ws") {
-		addr := serverAddr
-		if h := strings.TrimSpace(cfg.CDNAddress); h != "" {
-			addr = h
-		}
 		wsPath := strings.TrimSpace(cfg.Path)
 		if wsPath == "" {
 			wsPath = "/ws"
@@ -133,69 +136,88 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 		if cfg.TLS {
 			tlsVal = "tls"
 		}
-		payload := map[string]string{
-			"v":    "2",
-			"ps":   nodeLabel(st, opts, "vmess-ws"),
-			"add":  addr,
-			"port": strconv.Itoa(cfg.Port),
-			"id":   cfg.UUID,
-			"aid":  "0",
-			"scy":  "auto",
-			"net":  "ws",
-			"type": "none",
-			"host": hostHeader,
-			"path": wsPath,
-			"tls":  tlsVal,
-			"sni":  sni,
+		makeVMessLink := func(label, addr string) (string, error) {
+			payload := map[string]string{
+				"v":    "2",
+				"ps":   label,
+				"add":  addr,
+				"port": strconv.Itoa(cfg.Port),
+				"id":   cfg.UUID,
+				"aid":  "0",
+				"scy":  "auto",
+				"net":  "ws",
+				"type": "none",
+				"host": hostHeader,
+				"path": wsPath,
+				"tls":  tlsVal,
+				"sni":  sni,
+			}
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				return "", fmt.Errorf("marshal vmess share payload: %w", err)
+			}
+			return "vmess://" + base64.StdEncoding.EncodeToString(raw), nil
 		}
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			return nil, fmt.Errorf("marshal vmess share payload: %w", err)
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNAddress, ""); len(cdnAddrs) > 0 {
+			for i, addr := range cdnAddrs {
+				link, err := makeVMessLink(nodeLabel(st, opts, cdnNodeSuffix("vmess-ws", i, len(cdnAddrs))), addr)
+				if err != nil {
+					return nil, err
+				}
+				links = append(links, link)
+			}
+		} else {
+			for _, target := range resolveClientStackTargets(st, opts, "") {
+				link, err := makeVMessLink(nodeLabel(st, opts, "vmess-ws"+target.suffix), target.addr)
+				if err != nil {
+					return nil, err
+				}
+				links = append(links, link)
+			}
 		}
-		links = append(links, "vmess://"+base64.StdEncoding.EncodeToString(raw))
 	}
 
 	if cfg := st.Protocols.Naive; cfg.Enabled && allowsProto(filter, "naive") {
 		sni, _, _ := resolveClientCertInfo(st, cfg.CertRef)
-		host := serverAddr
-		if sni != "" {
-			host = sni
+		for _, target := range resolveClientStackTargets(st, opts, "") {
+			host := target.addr
+			if sni != "" {
+				host = sni
+			}
+			q := url.Values{}
+			if cfg.QUIC {
+				q.Set("quic", "1")
+			}
+			u := url.URL{
+				Scheme:   "naive+https",
+				User:     url.UserPassword(cfg.Username, cfg.Password),
+				Host:     formatHostPort(host, cfg.Port),
+				RawQuery: q.Encode(),
+				Fragment: nodeLabel(st, opts, "naive"+target.suffix),
+			}
+			links = append(links, u.String())
 		}
-		q := url.Values{}
-		if cfg.QUIC {
-			q.Set("quic", "1")
-		}
-		u := url.URL{
-			Scheme:   "naive+https",
-			User:     url.UserPassword(cfg.Username, cfg.Password),
-			Host:     formatHostPort(host, cfg.Port),
-			RawQuery: q.Encode(),
-			Fragment: nodeLabel(st, opts, "naive"),
-		}
-		links = append(links, u.String())
 	}
 
 	if cfg := st.Protocols.ShadowTLSSS2022; cfg.Enabled && allowsProto(filter, "shadowtls_ss2022") {
 		userinfo := base64.RawURLEncoding.EncodeToString([]byte(cfg.SSMethod + ":" + cfg.SSPassword))
 		pluginOpts := fmt.Sprintf(`{"version":"3","password":%q,"host":%q}`, cfg.STLSPassword, cfg.SNI)
 		pluginStr := "shadow-tls;" + base64.RawURLEncoding.EncodeToString([]byte(pluginOpts))
-		q := url.Values{}
-		q.Set("plugin", pluginStr)
-		u := url.URL{
-			Scheme:   "ss",
-			User:     url.User(userinfo),
-			Host:     formatHostPort(serverAddr, cfg.Port),
-			RawQuery: q.Encode(),
-			Fragment: nodeLabel(st, opts, "shadowtls-ss2022"),
+		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
+			q := url.Values{}
+			q.Set("plugin", pluginStr)
+			u := url.URL{
+				Scheme:   "ss",
+				User:     url.User(userinfo),
+				Host:     formatHostPort(target.addr, cfg.Port),
+				RawQuery: q.Encode(),
+				Fragment: nodeLabel(st, opts, "shadowtls-ss2022"+target.suffix),
+			}
+			links = append(links, u.String())
 		}
-		links = append(links, u.String())
 	}
 
 	if cfg := st.Protocols.VLESSHTTPUpgradeECH; cfg.Enabled && allowsProto(filter, "vless_httpupgrade_ech") {
-		addr := serverAddr
-		if h := strings.TrimSpace(cfg.CDNAddress); h != "" {
-			addr = h
-		}
 		huPath := strings.TrimSpace(cfg.Path)
 		if huPath == "" {
 			huPath = "/hu"
@@ -205,78 +227,91 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 		if hostHeader != "" {
 			sni = hostHeader
 		}
-		q := url.Values{}
-		q.Set("encryption", "none")
-		q.Set("security", "tls")
-		q.Set("type", "httpupgrade")
-		q.Set("path", huPath)
-		if hostHeader != "" {
-			q.Set("host", hostHeader)
+		makeHULink := func(label, addr string) string {
+			q := url.Values{}
+			q.Set("encryption", "none")
+			q.Set("security", "tls")
+			q.Set("type", "httpupgrade")
+			q.Set("path", huPath)
+			if hostHeader != "" {
+				q.Set("host", hostHeader)
+			}
+			if sni != "" {
+				q.Set("sni", sni)
+			}
+			if sha != "" {
+				q.Set("pinSHA256", sha)
+			}
+			if cfg.ECHEnabled {
+				q.Set("ech", "1")
+			}
+			u := url.URL{
+				Scheme:   "vless",
+				User:     url.User(cfg.UUID),
+				Host:     formatHostPort(addr, cfg.Port),
+				RawQuery: q.Encode(),
+				Fragment: label,
+			}
+			return u.String()
 		}
-		if sni != "" {
-			q.Set("sni", sni)
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNAddress, ""); len(cdnAddrs) > 0 {
+			for i, addr := range cdnAddrs {
+				links = append(links, makeHULink(nodeLabel(st, opts, cdnNodeSuffix("vless-hu-ech", i, len(cdnAddrs))), addr))
+			}
+		} else {
+			for _, target := range resolveClientStackTargets(st, opts, "") {
+				links = append(links, makeHULink(nodeLabel(st, opts, "vless-hu-ech"+target.suffix), target.addr))
+			}
 		}
-		if sha != "" {
-			q.Set("pinSHA256", sha)
-		}
-		if cfg.ECHEnabled {
-			q.Set("ech", "1")
-		}
-		u := url.URL{
-			Scheme:   "vless",
-			User:     url.User(cfg.UUID),
-			Host:     formatHostPort(addr, cfg.Port),
-			RawQuery: q.Encode(),
-			Fragment: nodeLabel(st, opts, "vless-hu-ech"),
-		}
-		links = append(links, u.String())
 	}
 
 	if allowsProto(filter, "cloudflared") {
-		if host, edgeAddr, uuid, wsPath, kind, ok := resolveCloudflaredParams(st); ok {
-			label := nodeLabel(st, opts, "cf-tunnel")
-			switch kind {
-			case "vmess-ws":
-				payload := map[string]string{
-					"v":    "2",
-					"ps":   label,
-					"add":  edgeAddr,
-					"port": "443",
-					"id":   uuid,
-					"aid":  "0",
-					"scy":  "auto",
-					"net":  "ws",
-					"type": "none",
-					"host": host,
-					"path": wsPath,
-					"tls":  "tls",
-					"sni":  host,
+		if host, edgeAddrs, uuid, wsPath, kind, ok := resolveCloudflaredMultiParams(st); ok {
+			for i, edgeAddr := range edgeAddrs {
+				label := nodeLabel(st, opts, cdnNodeSuffix("cf-tunnel", i, len(edgeAddrs)))
+				switch kind {
+				case "vmess-ws":
+					payload := map[string]string{
+						"v":    "2",
+						"ps":   label,
+						"add":  edgeAddr,
+						"port": "443",
+						"id":   uuid,
+						"aid":  "0",
+						"scy":  "auto",
+						"net":  "ws",
+						"type": "none",
+						"host": host,
+						"path": wsPath,
+						"tls":  "tls",
+						"sni":  host,
+					}
+					raw, err := json.Marshal(payload)
+					if err != nil {
+						return nil, fmt.Errorf("marshal cloudflared vmess share payload: %w", err)
+					}
+					links = append(links, "vmess://"+base64.StdEncoding.EncodeToString(raw))
+				default:
+					netType := "ws"
+					if kind == "vless-httpupgrade" {
+						netType = "httpupgrade"
+					}
+					q := url.Values{}
+					q.Set("encryption", "none")
+					q.Set("security", "tls")
+					q.Set("type", netType)
+					q.Set("host", host)
+					q.Set("path", wsPath)
+					q.Set("sni", host)
+					u := url.URL{
+						Scheme:   "vless",
+						User:     url.User(uuid),
+						Host:     formatHostPort(edgeAddr, 443),
+						RawQuery: q.Encode(),
+						Fragment: label,
+					}
+					links = append(links, u.String())
 				}
-				raw, err := json.Marshal(payload)
-				if err != nil {
-					return nil, fmt.Errorf("marshal cloudflared vmess share payload: %w", err)
-				}
-				links = append(links, "vmess://"+base64.StdEncoding.EncodeToString(raw))
-			default:
-				netType := "ws"
-				if kind == "vless-httpupgrade" {
-					netType = "httpupgrade"
-				}
-				q := url.Values{}
-				q.Set("encryption", "none")
-				q.Set("security", "tls")
-				q.Set("type", netType)
-				q.Set("host", host)
-				q.Set("path", wsPath)
-				q.Set("sni", host)
-				u := url.URL{
-					Scheme:   "vless",
-					User:     url.User(uuid),
-					Host:     formatHostPort(edgeAddr, 443),
-					RawQuery: q.Encode(),
-					Fragment: label,
-				}
-				links = append(links, u.String())
 			}
 		}
 	}

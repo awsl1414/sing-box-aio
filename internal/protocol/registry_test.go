@@ -174,4 +174,31 @@ func TestProtocolValidationErrors(t *testing.T) {
 	if _, err := anytls.BuildServerInbounds(st, nil); err == nil {
 		t.Fatalf("expected error when CertResolver is nil for cert-requiring protocol")
 	}
+
+	stBrutal, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	stBrutal.Protocols.Hysteria2.UpMbps = 40
+	stBrutal.Protocols.Hysteria2.DownMbps = 0
+	if err := hy2.Validate(stBrutal); err == nil {
+		t.Fatalf("expected error for half-configured hysteria2 brutal bandwidth")
+	}
+	stBrutal.Protocols.Hysteria2.DownMbps = 200
+	if err := hy2.Validate(stBrutal); err != nil {
+		t.Fatalf("expected valid brutal bandwidth, got %v", err)
+	}
+	inbounds, err := hy2.BuildServerInbounds(stBrutal, stubCertResolver{})
+	if err != nil {
+		t.Fatalf("BuildServerInbounds(hysteria2 brutal): %v", err)
+	}
+	if inbounds[0]["up_mbps"] != 40 || inbounds[0]["down_mbps"] != 200 {
+		t.Fatalf("expected up_mbps=40 down_mbps=200, got %+v", inbounds[0])
+	}
+	if _, hasIgnore := inbounds[0]["ignore_client_bandwidth"]; hasIgnore {
+		t.Fatalf("hysteria2 must never set ignore_client_bandwidth")
+	}
+	if _, hasBBR := inbounds[0]["bbr_profile"]; hasBBR {
+		t.Fatalf("hysteria2 with brutal should omit bbr_profile")
+	}
 }

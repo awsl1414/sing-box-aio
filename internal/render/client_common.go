@@ -54,21 +54,129 @@ func validateClientState(st *state.State) error {
 }
 
 func resolveClientServerAddr(st *state.State, opts ClientRenderOptions) string {
-	if addr := strings.TrimSpace(opts.ServerAddress); addr != "" {
-		return addr
+	targets := resolveClientStackTargets(st, opts, "")
+	return targets[0].addr
+}
+
+type stackTarget struct {
+	suffix string
+	addr   string
+	stack  string
+}
+
+type clientNodeMeta struct {
+	tag   string
+	stack string
+	isCDN bool
+}
+
+func isClientIPv6Enabled(st *state.State) bool {
+	if st == nil || st.Server.ClientIPv6 == nil {
+		return true
 	}
+	return *st.Server.ClientIPv6
+}
+
+func resolveClientStackTargets(st *state.State, opts ClientRenderOptions, protoIPMode string) []stackTarget {
+	if addr := strings.TrimSpace(opts.ServerAddress); addr != "" {
+		return []stackTarget{{suffix: "", addr: addr}}
+	}
+	mode := strings.ToLower(strings.TrimSpace(protoIPMode))
+	if mode == "" {
+		mode = strings.ToLower(strings.TrimSpace(st.Server.OutputIPMode))
+	}
+	if mode == "" {
+		mode = strings.ToLower(strings.TrimSpace(st.Server.PreferOutputIP))
+	}
+	if mode == "" {
+		mode = "v4"
+	}
+
 	v4 := strings.TrimSpace(st.Server.IPv4)
 	v6 := strings.TrimSpace(st.Server.IPv6)
-	if st.Server.PreferOutputIP == "v6" && v6 != "" {
-		return v6
+
+	switch mode {
+	case "both":
+		if v4 != "" && v6 != "" {
+			return []stackTarget{
+				{suffix: "-v4", addr: v4, stack: "v4"},
+				{suffix: "-v6", addr: v6, stack: "v6"},
+			}
+		}
+		if v4 != "" {
+			return []stackTarget{{suffix: "", addr: v4, stack: "v4"}}
+		}
+		if v6 != "" {
+			return []stackTarget{{suffix: "", addr: v6, stack: "v6"}}
+		}
+		return []stackTarget{{suffix: "", addr: "127.0.0.1", stack: "v4"}}
+	case "v6":
+		if v6 != "" {
+			return []stackTarget{{suffix: "", addr: v6, stack: "v6"}}
+		}
+		if v4 != "" {
+			return []stackTarget{{suffix: "", addr: v4, stack: "v4"}}
+		}
+		return []stackTarget{{suffix: "", addr: "127.0.0.1", stack: "v4"}}
+	default:
+		if v4 != "" {
+			return []stackTarget{{suffix: "", addr: v4, stack: "v4"}}
+		}
+		if v6 != "" {
+			return []stackTarget{{suffix: "", addr: v6, stack: "v6"}}
+		}
+		return []stackTarget{{suffix: "", addr: "127.0.0.1", stack: "v4"}}
 	}
-	if v4 != "" {
-		return v4
+}
+
+func resolveCDNAddresses(list []string, legacy, fallback string) []string {
+	var out []string
+	seen := make(map[string]struct{}, len(list))
+	for _, raw := range list {
+		addr := strings.TrimSpace(raw)
+		if addr == "" {
+			continue
+		}
+		if _, dup := seen[addr]; dup {
+			continue
+		}
+		seen[addr] = struct{}{}
+		out = append(out, addr)
 	}
-	if v6 != "" {
-		return v6
+	if len(out) > 0 {
+		return out
 	}
-	return "127.0.0.1"
+	if addr := strings.TrimSpace(legacy); addr != "" {
+		return []string{addr}
+	}
+	if fb := strings.TrimSpace(fallback); fb != "" {
+		return []string{fb}
+	}
+	return nil
+}
+
+func cdnNodeSuffix(base string, idx, total int) string {
+	if total <= 1 {
+		return base
+	}
+	return fmt.Sprintf("%s-cdn-%d", base, idx+1)
+}
+
+func classifyClientNodes(nodes []clientNodeMeta) (allTags, v4Tags, v6Tags, cdnTags []string, hasDualStack bool) {
+	allTags = make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		allTags = append(allTags, n.tag)
+		switch {
+		case n.isCDN:
+			cdnTags = append(cdnTags, n.tag)
+		case n.stack == "v4":
+			v4Tags = append(v4Tags, n.tag)
+		case n.stack == "v6":
+			v6Tags = append(v6Tags, n.tag)
+		}
+	}
+	hasDualStack = len(v4Tags) > 0 && len(v6Tags) > 0
+	return allTags, v4Tags, v6Tags, cdnTags, hasDualStack
 }
 
 func nodeLabel(st *state.State, opts ClientRenderOptions, suffix string) string {
@@ -298,38 +406,35 @@ func resolveClientRulesets(st *state.State, opts ClientRenderOptions, tags []str
 	return out, nil
 }
 
-func resolveCloudflaredParams(st *state.State) (host, edgeAddr, uuid, wsPath, transport string, ok bool) {
+func resolveCloudflaredMultiParams(st *state.State) (host string, edgeAddrs []string, uuid, wsPath, transport string, ok bool) {
 	cf := st.Tunnel.Cloudflared
 	if !cf.Enabled || strings.TrimSpace(cf.Domain) == "" {
-		return "", "", "", "", "", false
+		return "", nil, "", "", "", false
 	}
 	host = strings.TrimSpace(cf.Domain)
-	edgeAddr = strings.TrimSpace(cf.CDNAddress)
-	if edgeAddr == "" {
-		edgeAddr = "cloudflare-ech.com"
-	}
+	edgeAddrs = resolveCDNAddresses(cf.CDNAddresses, cf.CDNAddress, "cloudflare-ech.com")
 	switch {
 	case st.Protocols.VMessWS.Enabled && strings.TrimSpace(st.Protocols.VMessWS.UUID) != "":
 		p := strings.TrimSpace(st.Protocols.VMessWS.Path)
 		if p == "" {
 			p = "/ws"
 		}
-		return host, edgeAddr, st.Protocols.VMessWS.UUID, p, "vmess-ws", true
+		return host, edgeAddrs, st.Protocols.VMessWS.UUID, p, "vmess-ws", true
 	case st.Protocols.VLESSHTTPUpgradeECH.Enabled && strings.TrimSpace(st.Protocols.VLESSHTTPUpgradeECH.UUID) != "":
 		p := strings.TrimSpace(st.Protocols.VLESSHTTPUpgradeECH.Path)
 		if p == "" {
 			p = "/hu"
 		}
-		return host, edgeAddr, st.Protocols.VLESSHTTPUpgradeECH.UUID, p, "vless-httpupgrade", true
+		return host, edgeAddrs, st.Protocols.VLESSHTTPUpgradeECH.UUID, p, "vless-httpupgrade", true
 	default:
 		u := strings.TrimSpace(st.Protocols.VLESSReality.UUID)
 		if u == "" {
 			u = strings.TrimSpace(st.Protocols.VMessWS.UUID)
 		}
 		if u == "" {
-			return "", "", "", "", "", false
+			return "", nil, "", "", "", false
 		}
-		return host, edgeAddr, u, "/ws", "vless-ws", true
+		return host, edgeAddrs, u, "/ws", "vless-ws", true
 	}
 }
 

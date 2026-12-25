@@ -63,10 +63,9 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 		return nil, err
 	}
 
-	serverAddr := resolveClientServerAddr(st, opts)
 	filter := buildProtocolFilter(opts)
-	proxies, names := buildMihomoProxies(st, opts, serverAddr, filter)
-	groups := buildMihomoProxyGroups(st, names)
+	proxies, nodes := buildMihomoProxies(st, opts, filter)
+	groups := buildMihomoProxyGroups(st, nodes)
 
 	rsTags := collectClientRuleSetTags(st)
 	resolvedSets, err := resolveClientRulesets(st, opts, rsTags)
@@ -90,17 +89,18 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 		}
 	}
 
+	ipv6Enabled := isClientIPv6Enabled(st)
 	cfg := mihomoConfig{
 		MixedPort:     DefaultClientMixedPort,
 		AllowLAN:      false,
 		Mode:          "rule",
 		LogLevel:      "info",
-		IPv6:          true,
+		IPv6:          ipv6Enabled,
 		UnifiedDelay:  true,
 		TCPConcurrent: true,
 		DNS: mihomoDNS{
 			Enable:                true,
-			IPv6:                  true,
+			IPv6:                  ipv6Enabled,
 			EnhancedMode:          "fake-ip",
 			FakeIPRange:           "198.18.0.0/15",
 			FakeIPFilter:          []string{"+.lan", "+.local", "rule-set:" + ClientFakeIPRulesetTag},
@@ -124,110 +124,52 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 	return raw, nil
 }
 
-func buildMihomoProxies(st *state.State, opts ClientRenderOptions, serverAddr string, filter map[string]bool) ([]map[string]any, []string) {
+func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[string]bool) ([]map[string]any, []clientNodeMeta) {
 	var proxies []map[string]any
-	var names []string
+	var nodes []clientNodeMeta
 
-	appendProxy := func(name string, p map[string]any) {
+	appendProxy := func(name, stack string, isCDN bool, p map[string]any) {
 		proxies = append(proxies, p)
-		names = append(names, name)
+		nodes = append(nodes, clientNodeMeta{tag: name, stack: stack, isCDN: isCDN})
 	}
 
 	if cfg := st.Protocols.VLESSReality; cfg.Enabled && allowsProto(filter, "vless_reality") {
-		name := nodeLabel(st, opts, "vless-reality")
-		ro := map[string]any{
-			"public-key": cfg.PublicKey,
+		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
+			name := nodeLabel(st, opts, "vless-reality"+target.suffix)
+			ro := map[string]any{
+				"public-key": cfg.PublicKey,
+			}
+			if cfg.ShortID != "" {
+				ro["short-id"] = cfg.ShortID
+			}
+			appendProxy(name, target.stack, false, map[string]any{
+				"name":               name,
+				"type":               "vless",
+				"server":             target.addr,
+				"port":               cfg.Port,
+				"uuid":               cfg.UUID,
+				"network":            "tcp",
+				"tls":                true,
+				"udp":                true,
+				"flow":               "xtls-rprx-vision",
+				"servername":         cfg.SNI,
+				"client-fingerprint": "chrome",
+				"reality-opts":       ro,
+			})
 		}
-		if cfg.ShortID != "" {
-			ro["short-id"] = cfg.ShortID
-		}
-		appendProxy(name, map[string]any{
-			"name":               name,
-			"type":               "vless",
-			"server":             serverAddr,
-			"port":               cfg.Port,
-			"uuid":               cfg.UUID,
-			"network":            "tcp",
-			"tls":                true,
-			"udp":                true,
-			"flow":               "xtls-rprx-vision",
-			"servername":         cfg.SNI,
-			"client-fingerprint": "chrome",
-			"reality-opts":       ro,
-		})
 	}
 
 	if cfg := st.Protocols.Hysteria2; cfg.Enabled && allowsProto(filter, "hysteria2") {
-		name := nodeLabel(st, opts, "hysteria2")
 		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
-		p := map[string]any{
-			"name":     name,
-			"type":     "hysteria2",
-			"server":   serverAddr,
-			"port":     cfg.Port,
-			"password": cfg.Password,
-			"alpn":     []string{"h3"},
-		}
-		if sni != "" {
-			p["sni"] = sni
-		}
-		if sha != "" {
-			p["fingerprint"] = sha
-		}
-		if hops := normalizeHopPortsDash(cfg.HopPorts); len(hops) > 0 {
-			p["ports"] = strings.Join(hops, ",")
-			if sec := parseDurationSeconds(cfg.HopIntervalMax); sec > 0 {
-				p["hop-interval"] = sec
-			}
-		}
-		if cfg.Obfs.Type != "" && cfg.Obfs.Password != "" {
-			p["obfs"] = cfg.Obfs.Type
-			p["obfs-password"] = cfg.Obfs.Password
-			if cfg.Obfs.Type == "gecko" {
-				if cfg.Obfs.MinPacketSize > 0 {
-					p["obfs-min-packet-size"] = cfg.Obfs.MinPacketSize
-				}
-				if cfg.Obfs.MaxPacketSize > 0 {
-					p["obfs-max-packet-size"] = cfg.Obfs.MaxPacketSize
-				}
-			}
-		}
-		appendProxy(name, p)
-	}
-
-	if cfg := st.Protocols.AnyTLS; cfg.Enabled && allowsProto(filter, "anytls") {
-		name := nodeLabel(st, opts, "anytls")
-		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
-		p := map[string]any{
-			"name":     name,
-			"type":     "anytls",
-			"server":   serverAddr,
-			"port":     cfg.Port,
-			"password": cfg.Password,
-			"udp":      true,
-		}
-		if sni != "" {
-			p["sni"] = sni
-		}
-		if sha != "" {
-			p["fingerprint"] = sha
-		}
-		appendProxy(name, p)
-	}
-
-	if cfg := st.Protocols.TUICv5; cfg.Enabled && allowsProto(filter, "tuic_v5") {
-		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
-		makeTUIC := func(name string, port int) map[string]any {
+		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
+			name := nodeLabel(st, opts, "hysteria2"+target.suffix)
 			p := map[string]any{
-				"name":                  name,
-				"type":                  "tuic",
-				"server":                serverAddr,
-				"port":                  port,
-				"uuid":                  cfg.UUID,
-				"password":              cfg.Password,
-				"congestion-controller": "bbr",
-				"udp-relay-mode":        "native",
-				"alpn":                  []string{"h3"},
+				"name":     name,
+				"type":     "hysteria2",
+				"server":   target.addr,
+				"port":     cfg.Port,
+				"password": cfg.Password,
+				"alpn":     []string{"h3"},
 			}
 			if sni != "" {
 				p["sni"] = sni
@@ -235,51 +177,191 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, serverAddr st
 			if sha != "" {
 				p["fingerprint"] = sha
 			}
-			return p
+			if hops := normalizeHopPortsDash(cfg.HopPorts); len(hops) > 0 {
+				p["ports"] = strings.Join(hops, ",")
+				if sec := parseDurationSeconds(cfg.HopIntervalMax); sec > 0 {
+					p["hop-interval"] = sec
+				}
+			}
+			if cfg.Obfs.Type != "" && cfg.Obfs.Password != "" {
+				p["obfs"] = cfg.Obfs.Type
+				p["obfs-password"] = cfg.Obfs.Password
+				if cfg.Obfs.Type == "gecko" {
+					if cfg.Obfs.MinPacketSize > 0 {
+						p["obfs-min-packet-size"] = cfg.Obfs.MinPacketSize
+					}
+					if cfg.Obfs.MaxPacketSize > 0 {
+						p["obfs-max-packet-size"] = cfg.Obfs.MaxPacketSize
+					}
+				}
+			}
+			if cfg.UpMbps > 0 && cfg.DownMbps > 0 {
+				p["up"] = fmt.Sprintf("%d Mbps", cfg.UpMbps)
+				p["down"] = fmt.Sprintf("%d Mbps", cfg.DownMbps)
+			}
+			appendProxy(name, target.stack, false, p)
 		}
-		primaryName := nodeLabel(st, opts, "tuic-v5")
-		appendProxy(primaryName, makeTUIC(primaryName, cfg.Port))
-		for _, ep := range cfg.ExtraPorts {
-			extraName := nodeLabel(st, opts, fmt.Sprintf("tuic-v5-%d", ep))
-			appendProxy(extraName, makeTUIC(extraName, ep))
+	}
+
+	if cfg := st.Protocols.AnyTLS; cfg.Enabled && allowsProto(filter, "anytls") {
+		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
+		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
+			name := nodeLabel(st, opts, "anytls"+target.suffix)
+			p := map[string]any{
+				"name":     name,
+				"type":     "anytls",
+				"server":   target.addr,
+				"port":     cfg.Port,
+				"password": cfg.Password,
+				"udp":      true,
+			}
+			if sni != "" {
+				p["sni"] = sni
+			}
+			if sha != "" {
+				p["fingerprint"] = sha
+			}
+			appendProxy(name, target.stack, false, p)
+		}
+	}
+
+	if cfg := st.Protocols.TUICv5; cfg.Enabled && allowsProto(filter, "tuic_v5") {
+		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
+		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
+			makeTUIC := func(name string, port int) map[string]any {
+				p := map[string]any{
+					"name":                  name,
+					"type":                  "tuic",
+					"server":                target.addr,
+					"port":                  port,
+					"uuid":                  cfg.UUID,
+					"password":              cfg.Password,
+					"congestion-controller": "bbr",
+					"udp-relay-mode":        "native",
+					"alpn":                  []string{"h3"},
+				}
+				if sni != "" {
+					p["sni"] = sni
+				}
+				if sha != "" {
+					p["fingerprint"] = sha
+				}
+				return p
+			}
+			primaryName := nodeLabel(st, opts, "tuic-v5"+target.suffix)
+			appendProxy(primaryName, target.stack, false, makeTUIC(primaryName, cfg.Port))
+			for _, ep := range cfg.ExtraPorts {
+				extraName := nodeLabel(st, opts, fmt.Sprintf("tuic-v5-%d%s", ep, target.suffix))
+				appendProxy(extraName, target.stack, false, makeTUIC(extraName, ep))
+			}
 		}
 	}
 
 	if cfg := st.Protocols.VMessWS; cfg.Enabled && allowsProto(filter, "vmess_ws") {
-		name := nodeLabel(st, opts, "vmess-ws")
-		addr := serverAddr
-		if h := strings.TrimSpace(cfg.CDNAddress); h != "" {
-			addr = h
-		}
 		wsPath := strings.TrimSpace(cfg.Path)
 		if wsPath == "" {
 			wsPath = "/ws"
 		}
-		wsOpts := map[string]any{
-			"path": wsPath,
+		makeVMess := func(name, addr string) map[string]any {
+			wsOpts := map[string]any{
+				"path": wsPath,
+			}
+			if host := strings.TrimSpace(cfg.CDNHost); host != "" {
+				wsOpts["headers"] = map[string]string{
+					"Host": host,
+				}
+			}
+			p := map[string]any{
+				"name":    name,
+				"type":    "vmess",
+				"server":  addr,
+				"port":    cfg.Port,
+				"uuid":    cfg.UUID,
+				"alterId": 0,
+				"cipher":  "auto",
+				"udp":     true,
+				"tls":     cfg.TLS,
+				"network": "ws",
+				"ws-opts": wsOpts,
+			}
+			if cfg.TLS {
+				sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
+				if host := strings.TrimSpace(cfg.CDNHost); host != "" {
+					sni = host
+				}
+				if sni != "" {
+					p["servername"] = sni
+				}
+				if sha != "" {
+					p["fingerprint"] = sha
+				}
+			}
+			return p
 		}
-		if host := strings.TrimSpace(cfg.CDNHost); host != "" {
-			wsOpts["headers"] = map[string]string{
-				"Host": host,
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNAddress, ""); len(cdnAddrs) > 0 {
+			for i, addr := range cdnAddrs {
+				name := nodeLabel(st, opts, cdnNodeSuffix("vmess-ws", i, len(cdnAddrs)))
+				appendProxy(name, "", true, makeVMess(name, addr))
+			}
+		} else {
+			for _, target := range resolveClientStackTargets(st, opts, "") {
+				name := nodeLabel(st, opts, "vmess-ws"+target.suffix)
+				appendProxy(name, target.stack, false, makeVMess(name, target.addr))
 			}
 		}
-		p := map[string]any{
-			"name":    name,
-			"type":    "vmess",
-			"server":  addr,
-			"port":    cfg.Port,
-			"uuid":    cfg.UUID,
-			"alterId": 0,
-			"cipher":  "auto",
-			"udp":     true,
-			"tls":     cfg.TLS,
-			"network": "ws",
-			"ws-opts": wsOpts,
+	}
+
+	if cfg := st.Protocols.ShadowTLSSS2022; cfg.Enabled && allowsProto(filter, "shadowtls_ss2022") {
+		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
+			name := nodeLabel(st, opts, "shadowtls-ss2022"+target.suffix)
+			appendProxy(name, target.stack, false, map[string]any{
+				"name":               name,
+				"type":               "ss",
+				"server":             target.addr,
+				"port":               cfg.Port,
+				"cipher":             cfg.SSMethod,
+				"password":           cfg.SSPassword,
+				"udp":                true,
+				"plugin":             "shadow-tls",
+				"client-fingerprint": "chrome",
+				"plugin-opts": map[string]any{
+					"host":     cfg.SNI,
+					"password": cfg.STLSPassword,
+					"version":  3,
+				},
+			})
 		}
-		if cfg.TLS {
+	}
+
+	if cfg := st.Protocols.VLESSHTTPUpgradeECH; cfg.Enabled && allowsProto(filter, "vless_httpupgrade_ech") {
+		huPath := strings.TrimSpace(cfg.Path)
+		if huPath == "" {
+			huPath = "/hu"
+		}
+		makeHU := func(name, addr string) map[string]any {
+			wsOpts := map[string]any{
+				"path":               huPath,
+				"v2ray-http-upgrade": true,
+			}
+			if host := strings.TrimSpace(cfg.CDNHost); host != "" {
+				wsOpts["headers"] = map[string]string{
+					"Host": host,
+				}
+			}
 			sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
 			if host := strings.TrimSpace(cfg.CDNHost); host != "" {
 				sni = host
+			}
+			p := map[string]any{
+				"name":    name,
+				"type":    "vless",
+				"server":  addr,
+				"port":    cfg.Port,
+				"uuid":    cfg.UUID,
+				"udp":     true,
+				"tls":     true,
+				"network": "ws",
+				"ws-opts": wsOpts,
 			}
 			if sni != "" {
 				p["servername"] = sni
@@ -287,122 +369,84 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, serverAddr st
 			if sha != "" {
 				p["fingerprint"] = sha
 			}
+			return p
 		}
-		appendProxy(name, p)
-	}
-
-	if cfg := st.Protocols.ShadowTLSSS2022; cfg.Enabled && allowsProto(filter, "shadowtls_ss2022") {
-		name := nodeLabel(st, opts, "shadowtls-ss2022")
-		appendProxy(name, map[string]any{
-			"name":               name,
-			"type":               "ss",
-			"server":             serverAddr,
-			"port":               cfg.Port,
-			"cipher":             cfg.SSMethod,
-			"password":           cfg.SSPassword,
-			"udp":                true,
-			"plugin":             "shadow-tls",
-			"client-fingerprint": "chrome",
-			"plugin-opts": map[string]any{
-				"host":     cfg.SNI,
-				"password": cfg.STLSPassword,
-				"version":  3,
-			},
-		})
-	}
-
-	if cfg := st.Protocols.VLESSHTTPUpgradeECH; cfg.Enabled && allowsProto(filter, "vless_httpupgrade_ech") {
-		name := nodeLabel(st, opts, "vless-hu-ech")
-		addr := serverAddr
-		if h := strings.TrimSpace(cfg.CDNAddress); h != "" {
-			addr = h
-		}
-		huPath := strings.TrimSpace(cfg.Path)
-		if huPath == "" {
-			huPath = "/hu"
-		}
-		wsOpts := map[string]any{
-			"path":               huPath,
-			"v2ray-http-upgrade": true,
-		}
-		if host := strings.TrimSpace(cfg.CDNHost); host != "" {
-			wsOpts["headers"] = map[string]string{
-				"Host": host,
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNAddress, ""); len(cdnAddrs) > 0 {
+			for i, addr := range cdnAddrs {
+				name := nodeLabel(st, opts, cdnNodeSuffix("vless-hu-ech", i, len(cdnAddrs)))
+				appendProxy(name, "", true, makeHU(name, addr))
+			}
+		} else {
+			for _, target := range resolveClientStackTargets(st, opts, "") {
+				name := nodeLabel(st, opts, "vless-hu-ech"+target.suffix)
+				appendProxy(name, target.stack, false, makeHU(name, target.addr))
 			}
 		}
-		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
-		if host := strings.TrimSpace(cfg.CDNHost); host != "" {
-			sni = host
-		}
-		p := map[string]any{
-			"name":    name,
-			"type":    "vless",
-			"server":  addr,
-			"port":    cfg.Port,
-			"uuid":    cfg.UUID,
-			"udp":     true,
-			"tls":     true,
-			"network": "ws",
-			"ws-opts": wsOpts,
-		}
-		if sni != "" {
-			p["servername"] = sni
-		}
-		if sha != "" {
-			p["fingerprint"] = sha
-		}
-		appendProxy(name, p)
 	}
 
 	if allowsProto(filter, "cloudflared") {
-		if host, edgeAddr, uuid, wsPath, kind, ok := resolveCloudflaredParams(st); ok {
-			name := nodeLabel(st, opts, "cf-tunnel")
-			wsOpts := map[string]any{
-				"path": wsPath,
-				"headers": map[string]string{
-					"Host": host,
-				},
-			}
-			switch kind {
-			case "vmess-ws":
-				appendProxy(name, map[string]any{
-					"name":       name,
-					"type":       "vmess",
-					"server":     edgeAddr,
-					"port":       443,
-					"uuid":       uuid,
-					"alterId":    0,
-					"cipher":     "auto",
-					"udp":        true,
-					"tls":        true,
-					"servername": host,
-					"network":    "ws",
-					"ws-opts":    wsOpts,
-				})
-			default:
-				if kind == "vless-httpupgrade" {
-					wsOpts["v2ray-http-upgrade"] = true
+		if host, edgeAddrs, uuid, wsPath, kind, ok := resolveCloudflaredMultiParams(st); ok {
+			for i, edgeAddr := range edgeAddrs {
+				name := nodeLabel(st, opts, cdnNodeSuffix("cf-tunnel", i, len(edgeAddrs)))
+				wsOpts := map[string]any{
+					"path": wsPath,
+					"headers": map[string]string{
+						"Host": host,
+					},
 				}
-				appendProxy(name, map[string]any{
-					"name":       name,
-					"type":       "vless",
-					"server":     edgeAddr,
-					"port":       443,
-					"uuid":       uuid,
-					"udp":        true,
-					"tls":        true,
-					"servername": host,
-					"network":    "ws",
-					"ws-opts":    wsOpts,
-				})
+				switch kind {
+				case "vmess-ws":
+					appendProxy(name, "", true, map[string]any{
+						"name":       name,
+						"type":       "vmess",
+						"server":     edgeAddr,
+						"port":       443,
+						"uuid":       uuid,
+						"alterId":    0,
+						"cipher":     "auto",
+						"udp":        true,
+						"tls":        true,
+						"servername": host,
+						"network":    "ws",
+						"ws-opts":    wsOpts,
+					})
+				default:
+					if kind == "vless-httpupgrade" {
+						wsOpts["v2ray-http-upgrade"] = true
+					}
+					appendProxy(name, "", true, map[string]any{
+						"name":       name,
+						"type":       "vless",
+						"server":     edgeAddr,
+						"port":       443,
+						"uuid":       uuid,
+						"udp":        true,
+						"tls":        true,
+						"servername": host,
+						"network":    "ws",
+						"ws-opts":    wsOpts,
+					})
+				}
 			}
 		}
 	}
 
-	return proxies, names
+	return proxies, nodes
 }
 
-func buildMihomoProxyGroups(st *state.State, names []string) []mihomoProxyGroup {
+func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta) []mihomoProxyGroup {
+	names, v4Names, v6Names, cdnNames, _ := classifyClientNodes(nodes)
+	// Fallback 严格按稳定顺序排列：IPv4 直连在前，其次 CDN 优选，IPv6 在后。
+	fallbackNames := make([]string, 0, len(names))
+	fallbackNames = append(fallbackNames, v4Names...)
+	fallbackNames = append(fallbackNames, cdnNames...)
+	fallbackNames = append(fallbackNames, v6Names...)
+	for _, n := range nodes {
+		if !n.isCDN && n.stack != "v4" && n.stack != "v6" {
+			fallbackNames = append(fallbackNames, n.tag)
+		}
+	}
+
 	proxyCandidates := make([]string, 0, len(names)+3)
 	if len(names) > 0 {
 		proxyCandidates = append(proxyCandidates, "Auto", "Fallback")
@@ -426,12 +470,12 @@ func buildMihomoProxyGroups(st *state.State, names []string) []mihomoProxyGroup 
 				Proxies:   names,
 				URL:       DefaultURLTestURL,
 				Interval:  300,
-				Tolerance: 50,
+				Tolerance: 150,
 			},
 			mihomoProxyGroup{
 				Name:     "Fallback",
 				Type:     "fallback",
-				Proxies:  names,
+				Proxies:  fallbackNames,
 				URL:      DefaultURLTestURL,
 				Interval: 300,
 			},
