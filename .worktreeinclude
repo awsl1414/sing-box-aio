@@ -1,0 +1,22 @@
+# Rulesync generated root instructions & MCP config
+AGENTS.md
+CLAUDE.md
+.mcp.json
+
+# Generated AI tool directories (rules, subagents, commands, skills, hooks, permissions, OpenSpec skills)
+.agents/
+.claude/
+.codex/
+.cursor/
+
+# Rulesync curated remote artifacts (required for `make check` / `make sync` / `make verify` in worktrees)
+.rulesync/skills/.curated/
+.rulesync/rules/.curated/
+.rulesync/commands/.curated/
+.rulesync/subagents/.curated/
+
+# Local overrides & environment files
+.env
+.env.local
+rulesync.local.jsonc
+.rulesync.local/

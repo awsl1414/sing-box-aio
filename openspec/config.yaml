@@ -1,0 +1,33 @@
+schema: spec-driven
+
+context: |
+  Language: zh-CN
+  All artifacts must be written in zh-CN.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  Project: sing-box-aio — 面向 Linux VPS 的 Go 单二进制多协议代理管理、全本地化订阅与服务端分流套件（sing-box >= 1.14，前瞻兼容 1.15）。
+  Docs: docs/FEATURE_TREE.md (目标功能树) & docs/ARCHITECTURE.md (架构设计与 M0-M5 迭代路线图).
+  Tech stack: Go 1.26+ (single static binary, Cobra CLI & Bubble Tea v2 charm.land/bubbletea/v2 dual first-class interfaces), sing-box >= 1.14, rulesync 53.x, OpenSpec 2.x.
+  Verification: make verify (check + spec-validate + go-vet + go-test).
+skillsScope: project
+
+rules:
+  proposal:
+    - 保持提案简洁，明确写出“目标”和“非目标（Out of Scope）”。
+    - 对照 docs/FEATURE_TREE.md 和 docs/ARCHITECTURE.md，避免引入已删除或未授权的功能范围。
+    - 如果影响 Agent 规则或工具链，在提案中注明需要同步的 .rulesync/ 文件。
+  design:
+    - 优先使用 Go 标准库，避免引入非必要依赖。
+    - 涉及 sing-box 配置时，必须满足 .rulesync/rules/singbox-schema.md 的零弃用约束。
+    - 涉及宿主机配置、防火墙或服务重载时，必须说明原子校验与失败回滚机制。
+  tasks:
+    - 每个任务保持可独立验证，最后必须包含验证命令（make verify）。
+
+operations:
+  apply:
+    guidance:
+      - 实现前确认对应 Delta Spec 的所有 Scenario。
+      - 完成后运行 make verify 并汇报结果。
+  archive:
+    guidance:
+      - 归档前确认所有任务已勾选且 make verify 通过。
+      - 归档后简要说明主规格（openspec/specs/）的更新内容。

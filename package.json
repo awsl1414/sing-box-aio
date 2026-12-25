@@ -1,0 +1,19 @@
+{
+  "name": "sing-box-aio",
+  "version": "0.1.0",
+  "description": "All-in-one Go CLI/TUI for sing-box (>=1.14) multi-protocol management, local subscriptions, and routing, governed by rulesync + OpenSpec",
+  "private": true,
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "install:skills": "rulesync install",
+    "sync:agents": "rulesync generate && openspec update",
+    "check:agents": "rulesync doctor && rulesync generate --check",
+    "spec:validate": "openspec doctor && openspec validate --all --strict && openspec validate --archived",
+    "verify:go": "if [ -f go.mod ]; then go vet ./... && go test -v ./...; else echo 'skip go check (no go.mod yet)'; fi",
+    "verify": "pnpm run check:agents && pnpm run spec:validate && pnpm run verify:go"
+  },
+  "devDependencies": {
+    "@fission-ai/openspec": "^2.4.2",
+    "rulesync": "^53.1.0"
+  }
+}

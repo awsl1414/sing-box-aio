@@ -1,0 +1,113 @@
+{
+  "lockfileVersion": 1,
+  "sources": {
+    "dyoshikawa/rulesync": {
+      "requestedRef": "main",
+      "resolvedRef": "dda2d0b414e73e4acfb530c4b73283132b137db3",
+      "resolvedAt": "2026-12-25T06:52:03.552Z",
+      "skills": {
+        "rulesync": {
+          "integrity": "sha256-658851f4f3b4c432820cc1ed54bd294a699f171ee28d1da9a3c89e5a3b26a96f"
+        }
+      },
+      "skillSelection": [
+        "rulesync"
+      ],
+      "skillsPath": "skills"
+    },
+    "blader/humanizer": {
+      "requestedRef": "main",
+      "resolvedRef": "772ddef05eaca885ea74a24eb3ff56c96a200a3b",
+      "resolvedAt": "2026-12-25T06:52:03.555Z",
+      "skills": {
+        "humanizer": {
+          "integrity": "sha256-427848642776dae2397d8b0c32409132c45769ae70aeca717b3c3a346b50a643"
+        }
+      },
+      "skillSelection": [
+        "*"
+      ],
+      "skillsPath": "skills"
+    },
+    "alibaba/open-code-review": {
+      "requestedRef": "main",
+      "resolvedRef": "34f6eda725bd3eb32a703e9f43a393cd2affd764",
+      "resolvedAt": "2026-12-25T07:05:04.150Z",
+      "skills": {
+        "open-code-review-delegate": {
+          "integrity": "sha256-81b957e557b05cbbb4b420ae460d03f8654e9e4222896fd8cc43eaf2f6c3e644"
+        }
+      },
+      "skillSelection": [
+        "open-code-review-delegate"
+      ],
+      "skillsPath": "skills"
+    },
+    "obra/superpowers": {
+      "requestedRef": "main",
+      "resolvedRef": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "resolvedAt": "2026-12-25T08:29:12.979Z",
+      "skills": {
+        "systematic-debugging": {
+          "integrity": "sha256-5b206eca2831a9519b95541c536507968a99bba862a1cf05693276ee09c6fe8e"
+        },
+        "verification-before-completion": {
+          "integrity": "sha256-d8a53168f152b6163bd3447f7d4c20b6b4cddf6bd907f9aa5856b514c032db0e"
+        }
+      },
+      "skillSelection": [
+        "systematic-debugging",
+        "verification-before-completion"
+      ],
+      "skillsPath": "skills"
+    },
+    "github/awesome-copilot": {
+      "requestedRef": "main",
+      "resolvedRef": "72b50b3a8e3730d0d4f715cb8202740894414f74",
+      "resolvedAt": "2026-12-25T08:29:23.504Z",
+      "skills": {
+        "documentation-writer": {
+          "integrity": "sha256-19080a8f9126a54bc8641f3326650a12086adf6ea1943483b27d045b546dde56"
+        },
+        "git-commit": {
+          "integrity": "sha256-b4761118d5ff8ac03501eec31b55dd81657f2d0bd90682b00395c1273ff27fe1"
+        }
+      },
+      "skillSelection": [
+        "documentation-writer",
+        "git-commit"
+      ],
+      "skillsPath": "skills"
+    },
+    "samber/cc-skills-golang": {
+      "requestedRef": "main",
+      "resolvedRef": "545e9d9aaf00df6a5ac8ff6c7bb3f977a6621bbf",
+      "resolvedAt": "2026-12-25T08:35:28.836Z",
+      "skills": {
+        "golang-cli": {
+          "integrity": "sha256-e22df06101788351812f640ad6a314bc8115a10f449b0d858b8cb759eeb1e9f6"
+        },
+        "golang-concurrency": {
+          "integrity": "sha256-c7cf249153ed8e1f72a6b9605c42dce5db55bc8f04a6880560918ad59a703f28"
+        },
+        "golang-security": {
+          "integrity": "sha256-01b6a8e5445264861297910a51e51aa8315c6837626c943aba5f4cceddc03664"
+        },
+        "golang-spf13-cobra": {
+          "integrity": "sha256-89acc845061e6d0a0f16432580011b534749679f1a7cdef920837dd1f4f91d95"
+        },
+        "golang-testing": {
+          "integrity": "sha256-12c5cf9ec01bff86a9880764c9ef9c5beab5fe740c835f60df218467d300b46a"
+        }
+      },
+      "skillSelection": [
+        "golang-cli",
+        "golang-concurrency",
+        "golang-security",
+        "golang-spf13-cobra",
+        "golang-testing"
+      ],
+      "skillsPath": "skills"
+    }
+  }
+}

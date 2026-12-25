@@ -1,0 +1,70 @@
+{
+  "$schema": "https://github.com/dyoshikawa/rulesync/releases/latest/download/config-schema.json",
+  "targets": [
+    "claudecode",
+    "cursor",
+    "antigravity-cli",
+    "codexcli"
+  ],
+  "features": [
+    "rules",
+    "mcp",
+    "commands",
+    "subagents",
+    "skills",
+    "hooks",
+    "permissions"
+  ],
+  "outputRoots": [
+    "."
+  ],
+  "delete": false,
+  "verbose": false,
+  "silent": false,
+  "global": false,
+  "simulateCommands": false,
+  "simulateSubagents": false,
+  "simulateSkills": false,
+  "gitignoreTargetsOnly": true,
+  "sources": [
+    {
+      "source": "dyoshikawa/rulesync",
+      "skills": [
+        "rulesync"
+      ]
+    },
+    {
+      "source": "blader/humanizer"
+    },
+    {
+      "source": "alibaba/open-code-review",
+      "skills": [
+        "open-code-review-delegate"
+      ]
+    },
+    {
+      "source": "samber/cc-skills-golang",
+      "skills": [
+        "golang-testing",
+        "golang-security",
+        "golang-cli",
+        "golang-spf13-cobra",
+        "golang-concurrency"
+      ]
+    },
+    {
+      "source": "obra/superpowers",
+      "skills": [
+        "systematic-debugging",
+        "verification-before-completion"
+      ]
+    },
+    {
+      "source": "github/awesome-copilot",
+      "skills": [
+        "git-commit",
+        "documentation-writer"
+      ]
+    }
+  ]
+}

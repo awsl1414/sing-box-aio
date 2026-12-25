@@ -1,0 +1,29 @@
+{
+  "$schema": "https://github.com/dyoshikawa/rulesync/releases/latest/download/permissions-schema.json",
+  "permission": {
+    "bash": {
+      "git status": "allow",
+      "git diff": "allow",
+      "go test *": "allow",
+      "go vet *": "allow",
+      "ls *": "allow",
+      "rm -rf *": "deny"
+    },
+    "edit": {
+      "cmd/**": "allow",
+      "internal/**": "allow",
+      "docs/**": "allow",
+      "scripts/**": "allow",
+      "openspec/**": "allow",
+      ".rulesync/**": "allow"
+    },
+    "read": {
+      ".env": "deny",
+      "credentials/**": "deny"
+    }
+  },
+  "codexcli": {
+    "approval_policy": "on-request",
+    "approvals_reviewer": "auto_review"
+  }
+}
