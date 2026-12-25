@@ -124,7 +124,7 @@ func newRoutePresetCommand(opts *Options) *cobra.Command {
 		Use:   "preset",
 		Short: "查看或切换客户端分流预设",
 	}
-	cmd.AddCommand(&cobra.Command{
+	cmd.AddCommand(markPrivilegeNone(&cobra.Command{
 		Use:   "list",
 		Short: "列出全部客户端分流预设",
 		Args:  exactArgs(0),
@@ -139,7 +139,7 @@ func newRoutePresetCommand(opts *Options) *cobra.Command {
 				return tw.Flush()
 			})
 		},
-	})
+	}))
 	cmd.AddCommand(&cobra.Command{
 		Use:   "set <minimal|balanced|full>",
 		Short: "切换客户端分流预设并刷新订阅缓存",

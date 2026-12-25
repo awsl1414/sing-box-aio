@@ -347,6 +347,56 @@ verify_checksum() {
     fi
 }
 
+parent_dir() {
+    p="$1"
+    while [ "$p" != "/" ]; do
+        case "$p" in
+            */) p="${p%/}" ;;
+            *) break ;;
+        esac
+    done
+    case "$p" in
+        "/") printf '/' ;;
+        */*)
+            p="${p%/*}"
+            if [ -n "$p" ]; then
+                printf '%s' "$p"
+            else
+                printf '/'
+            fi
+            ;;
+        *) printf '.' ;;
+    esac
+}
+
+check_install_dir_writable() {
+    probe="$INSTALL_DIR"
+    if [ -e "$probe" ]; then
+        if [ ! -d "$probe" ]; then
+            die "install directory path is not a directory: ${INSTALL_DIR}"
+        fi
+        if [ ! -w "$probe" ]; then
+            die "install directory is not writable: ${INSTALL_DIR} (try running with sudo) — or pass --install-dir ~/.local/bin"
+        fi
+        return 0
+    fi
+
+    while [ ! -e "$probe" ]; do
+        parent="$(parent_dir "$probe")"
+        if [ "$parent" = "$probe" ]; then
+            break
+        fi
+        probe="$parent"
+    done
+
+    if [ ! -d "$probe" ]; then
+        die "parent path for install directory is not a directory: ${probe}"
+    fi
+    if [ ! -w "$probe" ]; then
+        die "install directory cannot be created (parent not writable: ${probe}) (try running with sudo) — or pass --install-dir ~/.local/bin"
+    fi
+}
+
 install_binary_and_symlink() {
     verified_bin="$1"
     target_bin="${INSTALL_DIR}/${BINARY_NAME}"
@@ -489,6 +539,8 @@ main() {
         exit 0
     fi
 
+    check_install_dir_writable
+
     TMP_DIR="$(mktemp -d)" || die "failed to create temporary directory"
     dl_bin="${TMP_DIR}/${ASSET_NAME}"
     dl_cs="${TMP_DIR}/checksum.sha256"
@@ -511,8 +563,15 @@ main() {
 
     log ""
     log "Next steps:"
-    log "  sbaio init      # Initialize configuration and default protocols"
-    log "  sbaio --help    # View available commands"
+    if has_cmd id && [ "$(id -u)" -eq 0 ]; then
+        log "  sbaio           # Launch interactive management panel"
+        log "  sbaio init      # Initialize configuration and default protocols"
+        log "  sbaio --help    # View available commands"
+    else
+        log "  sudo sbaio      # Launch interactive management panel"
+        log "  sudo sbaio init # Initialize configuration and default protocols"
+        log "  sbaio --help    # View available commands"
+    fi
     if ! path_contains "$INSTALL_DIR"; then
         warn "${INSTALL_DIR} is not in your PATH; invoke ${INSTALL_DIR}/${SYMLINK_NAME} or add it to PATH"
     fi

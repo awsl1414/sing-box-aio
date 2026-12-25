@@ -82,6 +82,15 @@ const (
 	coreSubCount
 )
 
+const tuiPermissionHint = "权限不足：无法读取或写入系统配置，请按 q 退出后使用 sudo sbaio 运行"
+
+func formatTUIError(prefix string, err error) string {
+	if app.IsPermissionError(err) {
+		return tuiPermissionHint
+	}
+	return fmt.Sprintf("%s: %v", prefix, err)
+}
+
 // Model 是 sing-box-aio Bubble Tea v2 顶层交互模型。
 type Model struct {
 	opts      Options
@@ -114,6 +123,7 @@ type Model struct {
 	// 只读业务状态快照（所有写操作均通过 svc 异步执行）。
 	uninitialized bool
 	loaded        bool
+	loadErr       error
 	status        *service.StatusReport
 	rawState      *state.State
 	protocols     []service.ProtocolSummary
@@ -281,9 +291,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.finishBusy()
 		m.loaded = true
 		if msg.err != nil {
-			m.setNotice(noticeErr, fmt.Sprintf("加载状态失败: %v", msg.err))
+			m.loadErr = msg.err
+			if app.IsPermissionError(msg.err) {
+				m.uninitialized = false
+			}
+			m.setNotice(noticeErr, formatTUIError("加载状态失败", msg.err))
 			return m, m.clearNoticeLater()
 		}
+		m.loadErr = nil
 		m.uninitialized = msg.uninitialized
 		m.status = msg.status
 		m.rawState = msg.rawState
@@ -304,7 +319,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case actionDoneMsg:
 		m.finishBusy()
 		if msg.err != nil {
-			m.setNotice(noticeErr, fmt.Sprintf("%s 失败: %v", msg.summary, msg.err))
+			m.setNotice(noticeErr, formatTUIError(msg.summary+" 失败", msg.err))
 			return m, m.clearNoticeLater()
 		}
 		kind := msg.kind
@@ -324,7 +339,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case initSuccessMsg:
 		m.finishBusy()
 		if msg.Err != nil {
-			m.setNotice(noticeErr, fmt.Sprintf("初始化失败: %v", msg.Err))
+			m.setNotice(noticeErr, formatTUIError("初始化失败", msg.Err))
 			return m, m.clearNoticeLater()
 		}
 		copied := msg
@@ -340,8 +355,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case logsLoadedMsg:
 		m.finishBusy()
 		if msg.err != nil {
-			m.logContent = fmt.Sprintf("读取日志失败: %v\n\n%s", msg.err, msg.content)
-			m.setNotice(noticeErr, fmt.Sprintf("读取日志失败: %v", msg.err))
+			if app.IsPermissionError(msg.err) {
+				m.logContent = tuiPermissionHint
+			} else {
+				m.logContent = fmt.Sprintf("读取日志失败: %v\n\n%s", msg.err, msg.content)
+			}
+			m.setNotice(noticeErr, formatTUIError("读取日志失败", msg.err))
 		} else {
 			if strings.TrimSpace(msg.content) == "" {
 				m.logContent = "（暂无日志输出）"
@@ -357,7 +376,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case stateExportedMsg:
 		m.finishBusy()
 		if msg.err != nil {
-			m.setNotice(noticeErr, fmt.Sprintf("导出状态失败: %v", msg.err))
+			m.setNotice(noticeErr, formatTUIError("导出状态失败", msg.err))
 		} else {
 			mode := "完整"
 			if msg.redact {
@@ -370,7 +389,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case gitlabPushedMsg:
 		m.finishBusy()
 		if msg.err != nil {
-			m.setNotice(noticeErr, fmt.Sprintf("GitLab 推送失败: %v", msg.err))
+			m.setNotice(noticeErr, formatTUIError("GitLab 推送失败", msg.err))
 			return m, m.clearNoticeLater()
 		}
 		m.gitlabLinks = msg.links
@@ -393,7 +412,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case gitlabLinksMsg:
 		m.finishBusy()
 		if msg.err != nil {
-			m.setNotice(noticeErr, fmt.Sprintf("生成 GitLab 直链失败: %v", msg.err))
+			m.setNotice(noticeErr, formatTUIError("生成 GitLab 直链失败", msg.err))
 			return m, m.clearNoticeLater()
 		}
 		m.gitlabLinks = msg.links
@@ -414,7 +433,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case doctorLoadedMsg:
 		m.finishBusy()
 		if msg.err != nil {
-			m.setNotice(noticeErr, fmt.Sprintf("网络体检失败: %v", msg.err))
+			m.setNotice(noticeErr, formatTUIError("网络体检失败", msg.err))
 			return m, m.clearNoticeLater()
 		}
 		m.doctorReport = msg.report
@@ -693,7 +712,13 @@ func (m Model) renderHeader(w int) string {
 	brand := m.theme.title.Render("sing-box-aio") + " " + m.theme.muted.Render(ver)
 
 	stateTag := m.theme.statusBadge("stop", "未初始化")
-	if m.loaded && !m.uninitialized && m.status != nil {
+	if m.loadErr != nil && m.status == nil {
+		if app.IsPermissionError(m.loadErr) {
+			stateTag = m.theme.statusBadge("err", "权限不足")
+		} else {
+			stateTag = m.theme.statusBadge("err", "加载失败")
+		}
+	} else if m.loaded && !m.uninitialized && m.status != nil {
 		if m.status.SingBoxService.Active {
 			stateTag = m.theme.statusBadge("run", "运行中")
 		} else {
@@ -920,6 +945,11 @@ func (m *Model) loadSnapshotCmd() tea.Cmd {
 
 		status, err := svc.Status(ctx)
 		if err != nil {
+			if app.IsPermissionError(err) {
+				msg.uninitialized = false
+				msg.err = err
+				return msg
+			}
 			var appErr *app.AppError
 			if errors.As(err, &appErr) && appErr.ExitCode == app.ExitNotFound {
 				msg.uninitialized = true
@@ -933,6 +963,10 @@ func (m *Model) loadSnapshotCmd() tea.Cmd {
 		// 只读加载 state.json 供表单默认值与 internal/render 订阅预览使用。
 		if st, loadErr := state.NewStore(statePath).Load(); loadErr == nil {
 			msg.rawState = st
+		} else if app.IsPermissionError(loadErr) {
+			msg.uninitialized = false
+			msg.err = loadErr
+			return msg
 		}
 
 		if protos, pErr := svc.ProtoList(ctx); pErr == nil {

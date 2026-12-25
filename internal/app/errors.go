@@ -3,6 +3,8 @@ package app
 import (
 	"errors"
 	"fmt"
+	"os"
+	"syscall"
 )
 
 // 稳定 CLI 退出码契约（供自动化脚本与编排器判断失败类别）。
@@ -12,6 +14,7 @@ const (
 	ExitUsage      = 2
 	ExitValidation = 3
 	ExitNotFound   = 4
+	ExitPermission = 5
 )
 
 // AppError 携带机器可读错误码与稳定退出码的应用层错误。
@@ -72,6 +75,30 @@ func NotFoundError(code, message string, err error) *AppError {
 		ExitCode: ExitNotFound,
 		Err:      err,
 	}
+}
+
+// PermissionError 构造权限不足错误（退出码 5）。
+func PermissionError(code, message string, err error) *AppError {
+	return &AppError{
+		Code:     code,
+		Message:  message,
+		ExitCode: ExitPermission,
+		Err:      err,
+	}
+}
+
+// IsPermissionError 判断错误链中是否表示权限不足（EACCES / EPERM / os.ErrPermission / ExitPermission）。
+func IsPermissionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, syscall.EACCES) ||
+		errors.Is(err, syscall.EPERM) {
+		return true
+	}
+	var appErr *AppError
+	return errors.As(err, &appErr) && appErr.ExitCode == ExitPermission
 }
 
 // SystemError 构造系统或 I/O 错误（退出码 1）。

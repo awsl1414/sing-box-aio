@@ -23,6 +23,8 @@ type Options struct {
 	JSON           bool
 	Yes            bool
 	IsTTY          func() bool
+	EffectiveUID   func() int
+	RuntimeGOOS    string
 	RunTUI         func(ctx context.Context, opts *Options) error
 	ServiceFactory func(statePath string) *service.Service
 }
@@ -46,6 +48,9 @@ func NewRootCommand(opts *Options) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          exactArgs(0),
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			return checkPrivilege(cmd, opts)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if opts.IsTTY() && opts.RunTUI != nil {
 				return opts.RunTUI(cmd.Context(), opts)
@@ -96,10 +101,20 @@ func Execute(ctx context.Context, opts *Options, args []string, stdout, stderr i
 	if err := cmd.ExecuteContext(ctx); err != nil {
 		appErr := normalizeError(err)
 		if opts != nil && opts.JSON {
-			_ = app.WriteJSONError(stdout, appErr)
+			outErr := appErr
+			if app.IsPermissionError(appErr) {
+				outErr = app.PermissionError(
+					"permission_denied",
+					fmt.Sprintf("%s。请使用 %s 重新运行", appErr.Message, formatSudoCommand(args)),
+					appErr.Err,
+				)
+			}
+			_ = app.WriteJSONError(stdout, outErr)
 		} else {
 			_, _ = fmt.Fprintf(stderr, "error [%s]: %s\n", appErr.Code, appErr.Error())
-			if hint := errorHint(appErr.Code); hint != "" {
+			if app.IsPermissionError(appErr) {
+				_, _ = fmt.Fprintln(stderr, formatPermissionHint(args))
+			} else if hint := errorHint(appErr.Code, opts.effectiveUID() == 0); hint != "" {
 				_, _ = fmt.Fprintln(stderr, hint)
 			}
 		}
@@ -174,12 +189,15 @@ func boolAvailableLabel(b bool) string {
 	return "不可用"
 }
 
-func errorHint(code string) string {
+func errorHint(code string, isRoot bool) string {
 	switch code {
 	case "state_not_found":
 		return "提示：尚未初始化，请运行 sudo sbaio init 或直接运行 sudo sbaio 启动引导"
 	case "already_initialized":
-		return "提示：已完成初始化；查看状态请运行 sbaio status，如需覆盖重初始化请加 --force"
+		if isRoot {
+			return "提示：已完成初始化；查看状态请运行 sbaio status，如需覆盖重初始化请加 --force"
+		}
+		return "提示：已完成初始化；查看状态请运行 sudo sbaio status，如需覆盖重初始化请加 --force"
 	default:
 		return ""
 	}
@@ -188,6 +206,14 @@ func errorHint(code string) string {
 func normalizeError(err error) *app.AppError {
 	if err == nil {
 		return nil
+	}
+	if app.IsPermissionError(err) {
+		var underlying error = err
+		var appErr *app.AppError
+		if errors.As(err, &appErr) && appErr.Err != nil {
+			underlying = appErr.Err
+		}
+		return app.PermissionError("permission_denied", permissionDeniedMessage, underlying)
 	}
 	var appErr *app.AppError
 	if errors.As(err, &appErr) {

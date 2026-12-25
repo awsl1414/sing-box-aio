@@ -762,3 +762,91 @@ func runInitWorkOnly(t *testing.T, cmd tea.Cmd) initSuccessMsg {
 	t.Fatal("initSuccessMsg not found in BatchMsg")
 	return initSuccessMsg{}
 }
+
+type permDeniedStore struct {
+	path string
+}
+
+func (p permDeniedStore) Path() string                { return p.path }
+func (p permDeniedStore) Load() (*state.State, error) { return nil, os.ErrPermission }
+func (p permDeniedStore) Save(_ *state.State) error   { return os.ErrPermission }
+
+func TestTUIPermissionErrorDefenseInDepth(t *testing.T) {
+	t.Run("snapshot permission error never falls back to welcome onboarding", func(t *testing.T) {
+		statePath := filepath.Join(t.TempDir(), "state.json")
+		svc := service.NewService(service.Deps{
+			Store: permDeniedStore{path: statePath},
+		})
+		m := NewModel(Options{
+			StatePath: statePath,
+			BuildInfo: app.BuildInfo{Version: "0.9.0-test"},
+			Service:   svc,
+		})
+		m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 120, Height: 40})
+
+		cmd := m.loadSnapshotCmd()
+		if cmd == nil {
+			t.Fatal("expected non-nil snapshot cmd")
+		}
+		rawMsg := cmd()
+		snap, ok := rawMsg.(snapshotMsg)
+		if !ok {
+			t.Fatalf("expected snapshotMsg, got %T", rawMsg)
+		}
+		if snap.uninitialized {
+			t.Fatalf("permission error must never set uninitialized=true")
+		}
+		if !app.IsPermissionError(snap.err) {
+			t.Fatalf("expected permission error, got %v", snap.err)
+		}
+
+		m, _ = updateWithCmd(m, snap)
+		if m.uninitialized {
+			t.Fatalf("model.uninitialized must stay false on permission error")
+		}
+
+		view := m.View().Content
+		if strings.Contains(view, "欢迎使用 sing-box-aio") {
+			t.Fatalf("permission error must not render welcome onboarding:\n%s", view)
+		}
+		if !strings.Contains(view, "权限不足") || !strings.Contains(view, "sudo sbaio") {
+			t.Fatalf("expected clear Chinese sudo permission hint in view:\n%s", view)
+		}
+		if strings.Contains(strings.ToLower(view), "permission denied") {
+			t.Fatalf("view leaked raw English permission denied error:\n%s", view)
+		}
+	})
+
+	t.Run("async errors translate permission denial to Chinese guidance", func(t *testing.T) {
+		statePath, svc, _, _ := newTestFixture(t, true)
+		base := NewModel(Options{
+			StatePath: statePath,
+			BuildInfo: app.BuildInfo{Version: "0.9.0-test"},
+			Service:   svc,
+		})
+		permErr := app.PermissionError("permission_denied", "permission denied", os.ErrPermission)
+
+		msgs := []tea.Msg{
+			actionDoneMsg{summary: "重载服务", err: os.ErrPermission},
+			initSuccessMsg{Err: permErr},
+			logsLoadedMsg{content: "ignored", err: os.ErrPermission},
+			stateExportedMsg{path: "/etc/sing-box-aio/export.json", err: os.ErrPermission},
+			gitlabPushedMsg{err: os.ErrPermission},
+			gitlabLinksMsg{err: os.ErrPermission},
+			doctorLoadedMsg{err: os.ErrPermission},
+		}
+		for _, msg := range msgs {
+			m := base
+			m, _ = updateWithCmd(m, msg)
+			if m.notice.kind != noticeErr {
+				t.Fatalf("msg %T: notice kind = %v, want noticeErr", msg, m.notice.kind)
+			}
+			if !strings.Contains(m.notice.text, "权限不足") || !strings.Contains(m.notice.text, "sudo sbaio") {
+				t.Fatalf("msg %T: notice text = %q, want Chinese sudo hint", msg, m.notice.text)
+			}
+			if strings.Contains(strings.ToLower(m.notice.text), "permission denied") {
+				t.Fatalf("msg %T: notice leaked raw English error: %q", msg, m.notice.text)
+			}
+		}
+	})
+}
