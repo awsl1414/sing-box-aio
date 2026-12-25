@@ -88,19 +88,28 @@ type Model struct {
 	statePath string
 	buildInfo app.BuildInfo
 	svc       *service.Service
-	theme     theme
+	theme     uiTheme
+	hasDarkBg bool
 
 	width  int
 	height int
 
 	activeTab viewTab
 	showHelp  bool
-	busy      bool
-	busyLabel string
-	spinner   spinner.Model
-	notice    notice
-	noticeSeq int
-	form      *activeForm
+	helpID    string
+	lastKey   string
+
+	busy          bool
+	busyWrite     bool
+	busyLabel     string
+	busySteps     []string
+	busyStartedAt time.Time
+	spinner       spinner.Model
+
+	notice      notice
+	noticeSeq   int
+	form        *activeForm
+	initSuccess *initSuccessMsg
 
 	// 只读业务状态快照（所有写操作均通过 svc 异步执行）。
 	uninitialized bool
@@ -149,8 +158,9 @@ func NewModel(opts Options) Model {
 		opts.Service = service.NewWiredService(opts.StatePath)
 	}
 
+	isDark := detectDefaultDarkBg()
 	sp := spinner.New(spinner.WithSpinner(spinner.MiniDot))
-	th := newTheme()
+	th := newTheme(isDark)
 	sp.Style = th.accent
 
 	subVP := viewport.New(viewport.WithWidth(80), viewport.WithHeight(14))
@@ -163,6 +173,7 @@ func NewModel(opts Options) Model {
 		buildInfo:    opts.BuildInfo,
 		svc:          opts.Service,
 		theme:        th,
+		hasDarkBg:    isDark,
 		width:        120,
 		height:       36,
 		activeTab:    viewDashboard,
@@ -173,12 +184,65 @@ func NewModel(opts Options) Model {
 	}
 }
 
-// Init 启动加载动画并异步拉取初始状态快照。
+// Init 请求终端背景色探测并异步拉取初始状态快照（空闲时不启动 Spinner Tick）。
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.spinner.Tick, m.loadSnapshotCmd())
+	return tea.Batch(tea.RequestBackgroundColor, m.loadSnapshotCmd())
 }
 
-// Update 处理窗口尺寸、异步消息、表单交互与键盘导航。
+func (m *Model) applyTheme(isDark bool) {
+	m.hasDarkBg = isDark
+	m.theme = newTheme(isDark)
+	m.spinner.Style = m.theme.accent
+	if m.form != nil {
+		m.form.setDarkBg(isDark)
+	}
+}
+
+func (m *Model) beginBusy(label string, steps []string) tea.Cmd {
+	alreadyBusy := m.busy
+	m.busy = true
+	m.busyWrite = true
+	m.busyLabel = label
+	m.busySteps = steps
+	m.busyStartedAt = time.Now()
+	if alreadyBusy {
+		return nil
+	}
+	if len(steps) > 0 {
+		return tea.Batch(m.spinner.Tick, m.scheduleBusyTick())
+	}
+	return m.spinner.Tick
+}
+
+func (m *Model) beginRefresh() tea.Cmd {
+	alreadyBusy := m.busy
+	m.busy = true
+	m.busyWrite = false
+	m.busyLabel = "正在刷新状态..."
+	m.busySteps = nil
+	m.busyStartedAt = time.Now()
+	if alreadyBusy {
+		return nil
+	}
+	return m.spinner.Tick
+}
+
+func (m *Model) finishBusy() {
+	m.busy = false
+	m.busyWrite = false
+	m.busyLabel = ""
+	m.busySteps = nil
+	m.busyStartedAt = time.Time{}
+}
+
+func (m *Model) scheduleBusyTick() tea.Cmd {
+	started := m.busyStartedAt
+	return tea.Tick(time.Second, func(time.Time) tea.Msg {
+		return busyTickMsg{startedAt: started}
+	})
+}
+
+// Update 处理窗口尺寸、终端背景色、全局 F1 帮助、异步消息、表单交互与键盘导航。
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -187,10 +251,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncViewports()
 		return m, nil
 
+	case tea.BackgroundColorMsg:
+		m.applyTheme(msg.IsDark())
+		return m, nil
+
 	case spinner.TickMsg:
+		// 仅在 busy 状态下续订 Spinner 帧，空闲彻底停转。
+		if !m.busy {
+			return m, nil
+		}
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		return m, cmd
+
+	case busyTickMsg:
+		if !m.busy || !msg.startedAt.Equal(m.busyStartedAt) {
+			return m, nil
+		}
+		return m, m.scheduleBusyTick()
 
 	case clearNoticeMsg:
 		if msg.seq == m.noticeSeq {
@@ -199,8 +277,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case snapshotMsg:
-		m.busy = false
-		m.busyLabel = ""
+		m.finishBusy()
 		m.loaded = true
 		if msg.err != nil {
 			m.setNotice(noticeErr, fmt.Sprintf("加载状态失败: %v", msg.err))
@@ -224,8 +301,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case actionDoneMsg:
-		m.busy = false
-		m.busyLabel = ""
+		m.finishBusy()
 		if msg.err != nil {
 			m.setNotice(noticeErr, fmt.Sprintf("%s 失败: %v", msg.summary, msg.err))
 			return m, m.clearNoticeLater()
@@ -237,15 +313,31 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setNotice(kind, msg.summary)
 		cmds := []tea.Cmd{m.clearNoticeLater()}
 		if msg.refresh {
-			m.busy = true
-			m.busyLabel = "正在刷新状态..."
+			if tick := m.beginRefresh(); tick != nil {
+				cmds = append(cmds, tick)
+			}
 			cmds = append(cmds, m.loadSnapshotCmd())
 		}
 		return m, tea.Batch(cmds...)
 
+	case initSuccessMsg:
+		m.finishBusy()
+		if msg.Err != nil {
+			m.setNotice(noticeErr, fmt.Sprintf("初始化失败: %v", msg.Err))
+			return m, m.clearNoticeLater()
+		}
+		copied := msg
+		m.initSuccess = &copied
+		m.uninitialized = false
+		m.setNotice(noticeOK, "部署完成，可直接扫码或复制订阅链接使用")
+		cmds := []tea.Cmd{m.clearNoticeLater(), m.loadSnapshotCmd()}
+		if tick := m.beginRefresh(); tick != nil {
+			cmds = append(cmds, tick)
+		}
+		return m, tea.Batch(cmds...)
+
 	case logsLoadedMsg:
-		m.busy = false
-		m.busyLabel = ""
+		m.finishBusy()
 		if msg.err != nil {
 			m.logContent = fmt.Sprintf("读取日志失败: %v\n\n%s", msg.err, msg.content)
 			m.setNotice(noticeErr, fmt.Sprintf("读取日志失败: %v", msg.err))
@@ -262,8 +354,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.clearNoticeLater()
 
 	case stateExportedMsg:
-		m.busy = false
-		m.busyLabel = ""
+		m.finishBusy()
 		if msg.err != nil {
 			m.setNotice(noticeErr, fmt.Sprintf("导出状态失败: %v", msg.err))
 		} else {
@@ -276,8 +367,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.clearNoticeLater()
 
 	case gitlabPushedMsg:
-		m.busy = false
-		m.busyLabel = ""
+		m.finishBusy()
 		if msg.err != nil {
 			m.setNotice(noticeErr, fmt.Sprintf("GitLab 推送失败: %v", msg.err))
 			return m, m.clearNoticeLater()
@@ -300,8 +390,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.clearNoticeLater()
 
 	case gitlabLinksMsg:
-		m.busy = false
-		m.busyLabel = ""
+		m.finishBusy()
 		if msg.err != nil {
 			m.setNotice(noticeErr, fmt.Sprintf("生成 GitLab 直链失败: %v", msg.err))
 			return m, m.clearNoticeLater()
@@ -322,8 +411,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.clearNoticeLater()
 
 	case doctorLoadedMsg:
-		m.busy = false
-		m.busyLabel = ""
+		m.finishBusy()
 		if msg.err != nil {
 			m.setNotice(noticeErr, fmt.Sprintf("网络体检失败: %v", msg.err))
 			return m, m.clearNoticeLater()
@@ -345,8 +433,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.clearNoticeLater()
 	}
 
-	// 弹窗表单打开时优先消费全部按键与消息。
+	// 全局 F1 必须在 m.form != nil 分支前拦截，确保表单草稿零丢失。
+	if kp, ok := msg.(tea.KeyPressMsg); ok {
+		key := kp.String()
+		if key == "f1" {
+			m.toggleHelp()
+			return m, nil
+		}
+		if m.showHelp {
+			return m.handleHelpKey(key)
+		}
+		if m.form == nil {
+			m.lastKey = key
+		}
+	}
+
+	// 弹窗表单打开时优先消费其余按键与消息。
 	if m.form != nil {
+		if kp, ok := msg.(tea.KeyPressMsg); ok && kp.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
 		cmd := m.updateForm(msg)
 		return m, cmd
 	}
@@ -358,6 +464,42 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) handleHelpKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "esc", "f1":
+		m.showHelp = false
+	case "?", "q":
+		// 仅在非输入态（无打开表单）允许 ? / q 关闭帮助浮层。
+		if m.form == nil {
+			m.showHelp = false
+		}
+	case "left", "h":
+		m.stepHelpPage(-1)
+	case "right", "l":
+		m.stepHelpPage(1)
+	}
+	return m, nil
+}
+
+func (m Model) isBusySafeKey(key string) bool {
+	switch key {
+	case "ctrl+c", "q", "?", "f1", "esc", "ctrl+t":
+		return true
+	case "1", "2", "3", "4", "5", "6", "tab", "shift+tab", "[", "]":
+		return true
+	case "h", "l", "left", "right", "j", "k", "up", "down", "pgup", "pgdown":
+		return true
+	case "f":
+		return m.activeTab == viewSubscription
+	case "L":
+		return m.activeTab == viewCore
+	default:
+		return false
+	}
+}
+
 func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := kp.String()
 
@@ -366,43 +508,60 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 
-	if m.showHelp {
-		if key == "?" || key == "esc" || key == "q" {
-			m.showHelp = false
+	// 初始化成功卡片确认后回到主管理面板。
+	if m.initSuccess != nil {
+		switch key {
+		case "q":
+			return m, tea.Quit
+		case "?":
+			m.toggleHelp()
+			return m, nil
+		case "ctrl+t":
+			return m.toggleTheme()
+		case "enter", "esc":
+			m.initSuccess = nil
+			m.activeTab = viewDashboard
+			return m, nil
 		}
 		return m, nil
+	}
+
+	// 全局 busy 写锁：阻断并发写操作，放行只读导航、帮助与已完成写入后的快照刷新。
+	if m.busy && m.busyWrite && !m.isBusySafeKey(key) {
+		m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+		return m, m.clearNoticeLater()
 	}
 
 	switch key {
 	case "q":
 		return m, tea.Quit
 	case "?":
-		m.showHelp = !m.showHelp
+		m.toggleHelp()
 		return m, nil
+	case "ctrl+t":
+		return m.toggleTheme()
 	case "esc":
 		m.setNotice(noticeNone, "")
 		return m, nil
 	case "1":
 		m.activeTab = viewDashboard
 		return m, nil
-	case "2":
-		m.activeTab = viewProtocols
-		return m, nil
-	case "3":
-		m.activeTab = viewCerts
-		return m, nil
-	case "4":
-		m.activeTab = viewRouting
-		return m, nil
-	case "5":
-		m.activeTab = viewSubscription
-		m.refreshSubPreview()
-		return m, nil
-	case "6":
-		m.activeTab = viewCore
-		m.refreshOverridePreview()
+	case "2", "3", "4", "5", "6":
+		if m.uninitialized {
+			return m, nil
+		}
+		m.activeTab = viewTab(key[0] - '1')
+		if m.activeTab == viewSubscription {
+			m.refreshSubPreview()
+		}
+		if m.activeTab == viewCore {
+			m.refreshOverridePreview()
+		}
 		return m, nil
 	case "tab", "]":
+		if m.uninitialized {
+			return m, nil
+		}
 		m.activeTab = (m.activeTab + 1) % viewCount
 		if m.activeTab == viewSubscription {
 			m.refreshSubPreview()
@@ -412,6 +571,9 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "shift+tab", "[":
+		if m.uninitialized {
+			return m, nil
+		}
 		m.activeTab = (m.activeTab - 1 + viewCount) % viewCount
 		if m.activeTab == viewSubscription {
 			m.refreshSubPreview()
@@ -424,9 +586,8 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.busy {
 			return m, nil
 		}
-		m.busy = true
-		m.busyLabel = "正在刷新状态..."
-		return m, m.loadSnapshotCmd()
+		tick := m.beginRefresh()
+		return m, tea.Batch(tick, m.loadSnapshotCmd())
 	}
 
 	switch m.activeTab {
@@ -445,6 +606,16 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	default:
 		return m, nil
 	}
+}
+
+func (m Model) toggleTheme() (tea.Model, tea.Cmd) {
+	m.applyTheme(!m.hasDarkBg)
+	if m.hasDarkBg {
+		m.setNotice(noticeOK, "已切换为深色主题")
+	} else {
+		m.setNotice(noticeOK, "已切换为浅色主题")
+	}
+	return m, m.clearNoticeLater()
 }
 
 // View 渲染 Bubble Tea v2 的 tea.View（启用 AltScreen 与窗口标题）。
@@ -469,10 +640,14 @@ func (m Model) renderLayout() string {
 
 	var body string
 	switch {
-	case m.form != nil:
-		body = m.renderFormOverlay(w)
 	case m.showHelp:
 		body = m.renderHelpOverlay(w)
+	case m.form != nil:
+		body = m.renderFormOverlay(w)
+	case m.initSuccess != nil:
+		body = m.renderInitSuccessCard(w)
+	case m.busy && len(m.busySteps) > 0:
+		body = m.renderBusyOverlay(w)
 	default:
 		switch m.activeTab {
 		case viewDashboard:
@@ -508,8 +683,8 @@ func (m Model) renderLayout() string {
 }
 
 func (m Model) renderHeader(w int) string {
-	ver := orDash(m.buildInfo.Version)
-	brand := m.theme.title.Render("sing-box-aio") + " " + m.theme.muted.Render("v"+ver)
+	ver := formatVersionLabel(m.buildInfo.Version)
+	brand := m.theme.title.Render("sing-box-aio") + " " + m.theme.muted.Render(ver)
 
 	stateTag := m.theme.statusBadge("stop", "INIT?")
 	if m.loaded && !m.uninitialized && m.status != nil {
@@ -527,9 +702,9 @@ func (m Model) renderHeader(w int) string {
 
 	left := brand + "  " + stateTag + busyText
 	right := m.theme.muted.Render(truncateVisual(m.statePath, max(w/3, 18)))
-	space := max(w-lipgloss.Width(left)-lipgloss.Width(right)-2, 1)
-	line := left + strings.Repeat(" ", space) + right
-	return m.theme.header.Width(w).Render(line)
+	space := max(w-lipgloss.Width(left)-lipgloss.Width(right), 1)
+	line := m.theme.header.Render(truncateVisual(left+strings.Repeat(" ", space)+right, w))
+	return line + "\n" + m.theme.renderDivider(w)
 }
 
 func (m Model) renderTabBar(w int) string {
@@ -537,16 +712,25 @@ func (m Model) renderTabBar(w int) string {
 	if w < 86 {
 		labels = tabShortLabels
 	}
+	if m.uninitialized {
+		first := m.theme.tabActive.Render("1 " + labels[viewDashboard])
+		note := m.theme.muted.Render("初始化完成后解锁全部管理页面")
+		return truncateVisual(first+"  "+note, w)
+	}
+
 	items := make([]string, 0, viewCount)
 	for i := range viewCount {
 		label := fmt.Sprintf("%d %s", i+1, labels[i])
-		if i == m.activeTab {
+		switch {
+		case m.form != nil:
+			items = append(items, m.theme.tabDim.Render(label))
+		case i == m.activeTab:
 			items = append(items, m.theme.tabActive.Render(label))
-		} else {
+		default:
 			items = append(items, m.theme.tabIdle.Render(label))
 		}
 	}
-	return strings.Join(items, " ")
+	return truncateVisual(strings.Join(items, " "), w)
 }
 
 func (m Model) renderNoticeBanner(w int) string {
@@ -565,40 +749,50 @@ func (m Model) renderNoticeBanner(w int) string {
 }
 
 func (m Model) renderFooter(w int) string {
-	ctxHints := m.contextHints()
-	global := m.theme.hint("1-6/tab", "切换") + " " +
-		m.theme.hint("r", "刷新") + " " +
-		m.theme.hint("?", "帮助") + " " +
-		m.theme.hint("q", "退出")
 	var text string
-	if ctxHints != "" {
-		text = ctxHints + "  │  " + global
-	} else {
-		text = global
+	switch {
+	case m.showHelp:
+		text = m.theme.hint("←/→", "翻看其他页") + " · " +
+			m.theme.hint("F1/Esc", "返回")
+	case m.form != nil:
+		text = m.formFooterHint()
+	case m.initSuccess != nil:
+		text = m.theme.hint("Enter/Esc", "进入管理面板") + " · " +
+			m.theme.hint("F1/?", "帮助")
+	case m.uninitialized:
+		text = m.theme.hint("Enter/i", "开始初始化") + " · " +
+			m.theme.hint("d", "只读体检") + " · " +
+			m.theme.hint("F1/?", "帮助") + " · " +
+			m.theme.hint("q", "退出")
+	default:
+		ctxHints := m.contextHints()
+		global := m.theme.hint("1-6", "切页") + " · " +
+			m.theme.hint("F1/?", "帮助") + " · " +
+			m.theme.hint("q", "退出")
+		if ctxHints != "" {
+			text = ctxHints + "  │  " + global
+		} else {
+			text = global
+		}
 	}
-	return m.theme.footer.Width(w).Render(clampLinesWidth(text, max(w-2, 20)))
+	line := m.theme.footer.Render(truncateVisual(text, w))
+	return m.theme.renderDivider(w) + "\n" + line
 }
 
 func (m Model) contextHints() string {
-	if m.form != nil {
-		return m.theme.hint("enter", "提交") + " " + m.theme.hint("tab", "下一项") + " " + m.theme.hint("esc", "取消")
-	}
 	switch m.activeTab {
 	case viewDashboard:
-		if m.uninitialized {
-			return m.theme.hint("i", "初始化") + " " + m.theme.hint("d/D", "体检/带Peer体检")
-		}
-		return m.theme.hint("enter/i", "重初始化") + " " + m.theme.hint("s", "重载") + " " + m.theme.hint("d/D", "体检/带Peer体检")
+		return m.theme.hint("a", "快捷") + " " + m.theme.hint("s", "重载") + " " + m.theme.hint("d", "体检") + " " + m.theme.hint("r", "刷新")
 	case viewProtocols:
-		return m.theme.hint("j/k", "选择") + " " + m.theme.hint("space/enter", "启停") + " " + m.theme.hint("e", "编辑") + " " + m.theme.hint("R", "随机端口") + " " + m.theme.hint("u", "重置凭据") + " " + m.theme.hint("h/H", "跳跃端口+/-")
+		return m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("Enter", "启停") + " " + m.theme.hint("e", "编辑") + " " + m.theme.hint("R", "随机端口")
 	case viewCerts:
-		return m.theme.hint("j/k", "选择") + " " + m.theme.hint("g", "自签") + " " + m.theme.hint("p/P", "Prov+/-") + " " + m.theme.hint("i/I", "导入") + " " + m.theme.hint("s", "Sync") + " " + m.theme.hint("R", "Reload") + " " + m.theme.hint("b", "绑定") + " " + m.theme.hint("d", "删除")
+		return m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("g", "自签") + " " + m.theme.hint("i/I", "导入") + " " + m.theme.hint("s", "同步")
 	case viewRouting:
-		return m.theme.hint("h/l", "子页") + " " + m.theme.hint("j/k", "选择") + " " + m.theme.hint("p", "预设") + " " + m.theme.hint("v/V", "IPv6/双栈") + " " + m.theme.hint("a", "去广告") + " " + m.theme.hint("f", "兜底") + " " + m.theme.hint("N", "NAT64") + " " + m.theme.hint("s", "同步")
+		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("p", "预设") + " " + m.theme.hint("a", "去广告") + " " + m.theme.hint("s", "同步")
 	case viewSubscription:
-		return m.theme.hint("f", "格式") + " " + m.theme.hint("j/k", "滚动") + " " + m.theme.hint("e", "启停") + " " + m.theme.hint("t", "轮换Token") + " " + m.theme.hint("p", "端口") + " " + m.theme.hint("g/G", "GitLab") + " " + m.theme.hint("v/Q", "直链Token/QR") + " " + m.theme.hint("m/M", "TG")
+		return m.theme.hint("f", "格式") + " " + m.theme.hint("↑/↓", "滚动") + " " + m.theme.hint("e", "启停") + " " + m.theme.hint("t", "轮换令牌")
 	case viewCore:
-		return m.theme.hint("h/l", "子页") + " " + m.theme.hint("s/x/R", "启/停/重") + " " + m.theme.hint("c", "check") + " " + m.theme.hint("L", "日志") + " " + m.theme.hint("u", "升级") + " " + m.theme.hint("D", "卸载")
+		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("s/x/R", "启/停/重") + " " + m.theme.hint("L", "日志") + " " + m.theme.hint("u", "升级")
 	default:
 		return ""
 	}
@@ -615,21 +809,46 @@ func (m Model) renderFormOverlay(w int) string {
 	return lipgloss.Place(w, max(m.height-8, 12), lipgloss.Center, lipgloss.Center, box)
 }
 
-func (m Model) renderHelpOverlay(w int) string {
-	lines := []string{
-		m.theme.cardTitle.Render("快捷键与操作说明"),
-		"",
-		m.theme.kv("全局导航", "1-6 直达视图 · tab/shift+tab 或 ]/[ 前后切换 · r 刷新 · ? 帮助 · q/ctrl+c 退出"),
-		m.theme.kv("仪表盘 (1)", "i 一键初始化向导 · s 重载 sing-box 配置 · d 只读网络体检 · D 指定 Peer 体检"),
-		m.theme.kv("协议端口 (2)", "j/k 选择 · space/enter 启停 · e 编辑参数/IP栈/Brutal/CDN多优选 · R 随机空闲端口 · u 重置 UUID/密钥 · h/H 跳跃端口+/-"),
-		m.theme.kv("证书中心 (3)", "j/k 选择 · g 重新生成 P-256 自签 · p 添加 Provider · P 删除 Provider · i 本地导入 · I 远端导入 · s Sync 全部 · R Reload · t 定时周期 · b 绑定 · d 删除"),
-		m.theme.kv("分流隧道 (4)", "h/l 切换子页 · p 预设 · v/V 切换 client_ipv6 / 配置 output_ip_mode · a 去广告开关 · f 兜底策略 · N NAT64/DNS64 · m 源/镜像 · s 同步规则集 · t 规则集调度 · n 新增(7类出口含detour) · d 删除 · K/J 排序 · w WARP · c Cloudflared(含多优选) · o IP 策略"),
-		m.theme.kv("订阅通知 (5)", "f/space 切换格式 (Sing-box/Mihomo/URI/Base64/QR) · j/k 滚动 · e 启停 sub-server · t 轮换 Token · p 改端口 · T 改 TLS · g/G GitLab 配置/推送 · v 切换直链 Token · Q 切换直链 QR · m/M TG 配置/推送"),
-		m.theme.kv("内核维护 (6)", "h/l 子页 · s 启动 · x 停止 · R 重启 · o 重载 · c check · L 刷新日志 · u 安装/升级 · A API 配置 · E 导出状态 · I 导入状态 · O 编辑覆写 · D 安全卸载"),
-		"",
-		m.theme.muted.Render("按 Esc、? 或 q 关闭帮助面板。所有写操作均通过 internal/service.Service 原子执行。"),
+func (m Model) renderBusyOverlay(w int) string {
+	elapsed := 0
+	if !m.busyStartedAt.IsZero() {
+		elapsed = int(time.Since(m.busyStartedAt).Seconds())
 	}
-	box := m.theme.modal.Width(min(max(w-6, 52), 104)).Render(strings.Join(lines, "\n"))
+	lines := []string{
+		fmt.Sprintf("%s %s", m.spinner.View(), m.theme.cardTitle.Render(m.busyLabel)),
+		m.theme.muted.Render(fmt.Sprintf("已用时 %ds · 请勿关闭终端", elapsed)),
+		"",
+	}
+	for i, step := range m.busySteps {
+		lines = append(lines, m.theme.rowIdle.Render(fmt.Sprintf("%d. %s", i+1, step)))
+	}
+	box := m.theme.modal.Width(min(max(w-8, 48), 76)).Render(strings.Join(lines, "\n"))
+	return lipgloss.Place(w, max(m.height-8, 12), lipgloss.Center, lipgloss.Center, box)
+}
+
+func (m Model) renderInitSuccessCard(w int) string {
+	res := m.initSuccess
+	lines := []string{
+		m.theme.okText.Render("✓ 部署成功 · 立即连接"),
+		"",
+	}
+	if res.Result != nil && len(res.Result.EnabledProtocols) > 0 {
+		lines = append(lines, m.theme.kv("已开启协议", strings.Join(res.Result.EnabledProtocols, " · ")))
+	}
+	if strings.TrimSpace(res.SubURL) != "" {
+		lines = append(lines, m.theme.kv("通用订阅链接", truncateVisual(res.SubURL, max(w-24, 24))))
+	}
+	if strings.TrimSpace(res.QRCode) != "" {
+		lines = append(lines, "", res.QRCode)
+	}
+	if res.Result != nil && len(res.Result.Warnings) > 0 {
+		lines = append(lines, "", m.theme.warnText.Render("注意事项:"))
+		for _, warn := range res.Result.Warnings {
+			lines = append(lines, m.theme.warnText.Render("• "+warn))
+		}
+	}
+	lines = append(lines, "", m.theme.muted.Render("按 Enter 或 Esc 进入主管理面板（仪表盘）"))
+	box := m.theme.modal.Width(min(max(w-6, 52), 96)).Render(strings.Join(lines, "\n"))
 	return lipgloss.Place(w, max(m.height-8, 12), lipgloss.Center, lipgloss.Center, box)
 }
 
@@ -658,7 +877,10 @@ func (m *Model) clearNoticeLater() tea.Cmd {
 
 func (m *Model) runAction(label, summary string, refresh bool, fn func(context.Context) error) tea.Cmd {
 	m.busy = true
+	m.busyWrite = true
 	m.busyLabel = label
+	m.busySteps = nil
+	m.busyStartedAt = time.Now()
 	return func() tea.Msg {
 		err := fn(context.Background())
 		return actionDoneMsg{
@@ -670,9 +892,26 @@ func (m *Model) runAction(label, summary string, refresh bool, fn func(context.C
 	}
 }
 
+func (m *Model) runLongAction(label, summary string, steps []string, refresh bool, fn func(context.Context) error) tea.Cmd {
+	tick := m.beginBusy(label, steps)
+	work := func() tea.Msg {
+		err := fn(context.Background())
+		return actionDoneMsg{
+			summary: summary,
+			kind:    noticeOK,
+			refresh: refresh,
+			err:     err,
+		}
+	}
+	return tea.Batch(tick, work)
+}
+
 func (m *Model) runActionMsg(label string, refresh bool, fn func(context.Context) (string, noticeKind, error)) tea.Cmd {
 	m.busy = true
+	m.busyWrite = true
 	m.busyLabel = label
+	m.busySteps = nil
+	m.busyStartedAt = time.Now()
 	return func() tea.Msg {
 		summary, kind, err := fn(context.Background())
 		return actionDoneMsg{
