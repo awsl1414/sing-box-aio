@@ -6,6 +6,7 @@ on:
       - main
       - dev
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,7 +15,31 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  SING_BOX_VERSION: 1.14.11
+  SING_BOX_LINUX_AMD64_SHA256: 4ee312005becc6cdb9315508f42238d2908eac62cde895d2000aa278ec7feeec
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_LINUX_AMD64_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
 jobs:
+  lint-workflows:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install and run actionlint
+        run: |
+          set -euo pipefail
+          ARCHIVE="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          URL="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${ARCHIVE}"
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "${TMPDIR}"' EXIT
+          curl -fsSL -o "${TMPDIR}/${ARCHIVE}" "${URL}"
+          echo "${ACTIONLINT_LINUX_AMD64_SHA256}  ${TMPDIR}/${ARCHIVE}" | sha256sum -c -
+          tar -xzf "${TMPDIR}/${ARCHIVE}" -C "${TMPDIR}" actionlint
+          "${TMPDIR}/actionlint"
+
   verify:
     runs-on: ubuntu-latest
     steps:
@@ -36,6 +61,16 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Check gofmt formatting
+        run: |
+          set -euo pipefail
+          UNFORMATTED="$(gofmt -l .)"
+          if [ -n "${UNFORMATTED}" ]; then
+            echo "ERROR: unformatted Go files detected:" >&2
+            echo "${UNFORMATTED}" >&2
+            exit 1
+          fi
+
       - name: Install Node dependencies
         run: pnpm install --frozen-lockfile
 
@@ -48,12 +83,59 @@ jobs:
       - name: Run Go tests with race detector
         run: go test -race ./...
 
+      - name: Cache official sing-box binary
+        id: cache-sing-box
+        uses: actions/cache@v4
+        with:
+          path: /tmp/sing-box-bin
+          key: sing-box-v${{ env.SING_BOX_VERSION }}-linux-amd64-${{ env.SING_BOX_LINUX_AMD64_SHA256 }}
+
+      - name: Install official sing-box binary
+        if: steps.cache-sing-box.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          ARCHIVE="sing-box-${SING_BOX_VERSION}-linux-amd64.tar.gz"
+          URL="https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/${ARCHIVE}"
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "${TMPDIR}"' EXIT
+          curl -fsSL -o "${TMPDIR}/${ARCHIVE}" "${URL}"
+          echo "${SING_BOX_LINUX_AMD64_SHA256}  ${TMPDIR}/${ARCHIVE}" | sha256sum -c -
+          tar -xzf "${TMPDIR}/${ARCHIVE}" -C "${TMPDIR}"
+          mkdir -p /tmp/sing-box-bin
+          install -m 0755 "${TMPDIR}/sing-box-${SING_BOX_VERSION}-linux-amd64/sing-box" /tmp/sing-box-bin/sing-box
+
+      - name: Run live sing-box check zero-deprecation gate
+        env:
+          SING_BOX_BIN: /tmp/sing-box-bin/sing-box
+        run: |
+          set -euo pipefail
+          "${SING_BOX_BIN}" version
+          go test -v -run TestLiveSingBoxCheck ./internal/render
+
       - name: Verify POSIX installer script
         run: sh -n scripts/install.sh && sh scripts/install_test.sh
 
-      - name: Cross-compile linux/amd64 and linux/arm64 binaries
+      - name: Cross-compile linux/amd64 and linux/arm64 binaries and smoke-test installer
         run: |
+          set -euo pipefail
           mkdir -p bin
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o bin/sing-box-aio-linux-amd64 ./cmd/sing-box-aio
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/sing-box-aio-linux-arm64 ./cmd/sing-box-aio
+          LDFLAGS="-s -w -X main.version=ci-smoke"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" -o bin/sing-box-aio-linux-amd64 ./cmd/sing-box-aio
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "${LDFLAGS}" -o bin/sing-box-aio-linux-arm64 ./cmd/sing-box-aio
+          (
+            cd bin
+            sha256sum sing-box-aio-linux-amd64 > sing-box-aio-linux-amd64.sha256
+          )
+          rm -rf /tmp/sbaio-ci-smoke
+          sh scripts/install.sh \
+            --binary-url "file://$(pwd)/bin/sing-box-aio-linux-amd64" \
+            --checksum-url "file://$(pwd)/bin/sing-box-aio-linux-amd64.sha256" \
+            --install-dir /tmp/sbaio-ci-smoke
+          VERSION_JSON="$(/tmp/sbaio-ci-smoke/sbaio version --json)"
+          echo "${VERSION_JSON}"
+          printf '%s' "${VERSION_JSON}" | grep -F '"ci-smoke"' >/dev/null || {
+            echo "ERROR: smoke-tested binary version JSON does not contain ci-smoke" >&2
+            exit 1
+          }
+          rm -rf /tmp/sbaio-ci-smoke
           ls -lh bin/sing-box-aio-linux-amd64 bin/sing-box-aio-linux-arm64

@@ -46,13 +46,12 @@ func TestDoctorReadOnlyReusesRunner(t *testing.T) {
 		},
 	}
 	svc := NewService(Deps{
-		Store:     state.NewStore(missingState),
-		SysRunner: runner,
+		Store:      state.NewStore(missingState),
+		SysRunner:  runner,
+		SysRootDir: t.TempDir(),
 	})
 
-	rootDir := t.TempDir()
 	report, err := svc.Doctor(context.Background(), sys.DoctorOptions{
-		RootDir:  rootDir,
 		SkipICMP: true,
 		SkipTCP:  true,
 	})

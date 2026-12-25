@@ -108,6 +108,7 @@ type Deps struct {
 	Cert            CertManager
 	Registry        *protocol.Registry
 	SysRunner       sys.Runner
+	SysRootDir      string
 	ServiceManager  sys.ServiceManager
 	ScheduleManager sys.ScheduleManager
 	Firewall        sys.FirewallManager
