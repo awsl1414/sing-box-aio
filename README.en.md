@@ -18,7 +18,7 @@
   </p>
 
   <p>
-    A <strong>single-binary Go</strong> CLI &amp; TUI manager for <code>sing-box 1.14+</code> (forward-compatible with <code>1.15</code>) on Linux VPS,<br />
+    A <strong>single-binary Go</strong> CLI &amp; TUI manager for <code>sing-box 1.14+</code> on Linux VPS,<br />
     combining VLESS-Reality / Hysteria2 / AnyTLS / TUIC-v5 / NaiveProxy, self-hosted Mihomo &amp; sing-box subscriptions, and dual-side routing.
   </p>
 </div>
