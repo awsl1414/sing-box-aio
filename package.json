@@ -8,9 +8,9 @@
     "install:skills": "rulesync install",
     "sync:agents": "rulesync generate && openspec update",
     "check:agents": "rulesync doctor && rulesync generate --check",
-    "spec:validate": "openspec doctor && openspec validate --all --strict && openspec validate --archived",
-    "verify:go": "if [ -f go.mod ]; then go vet ./... && go test -v ./...; else echo 'skip go check (no go.mod yet)'; fi",
-    "verify": "pnpm run check:agents && pnpm run spec:validate && pnpm run verify:go"
+    "spec:validate": "node scripts/verify.mjs --only spec",
+    "verify:go": "if [ -f go.mod ]; then go vet ./... && go test ./...; else echo 'skip go check (no go.mod yet)'; fi",
+    "verify": "node scripts/verify.mjs"
   },
   "devDependencies": {
     "@fission-ai/openspec": "^2.4.2",

@@ -124,6 +124,7 @@ type Deps struct {
 	HostProber      func(ctx context.Context, opts sys.ProbeOptions) (sys.HostInfo, error)
 	HealthProbe     func(ctx context.Context, st *state.State) error
 	PortAvailable   func(network string, port int) bool
+	DoctorDialer    sys.DialContextFunc
 	Now             func() time.Time
 	ProbeOptions    sys.ProbeOptions
 	SelfBinaryPath  string

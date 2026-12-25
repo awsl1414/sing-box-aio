@@ -75,6 +75,51 @@ func TestDoctorReadOnlyReusesRunner(t *testing.T) {
 	}
 }
 
+func TestDoctorDialerInjectionAndPrecedence(t *testing.T) {
+	depsCalls := 0
+	overrideCalls := 0
+	makeDialer := func(counter *int) sys.DialContextFunc {
+		return func(_ context.Context, _, _ string) (net.Conn, error) {
+			*counter++
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}
+	}
+
+	svc := NewService(Deps{
+		Store:        state.NewStore(filepath.Join(t.TempDir(), "missing.json")),
+		SysRunner:    doctorFakeRunner{},
+		SysRootDir:   t.TempDir(),
+		DoctorDialer: makeDialer(&depsCalls),
+	})
+
+	if _, err := svc.Doctor(context.Background(), sys.DoctorOptions{
+		Peer:     "1.1.1.1",
+		PeerPort: 443,
+		Count:    2,
+		SkipICMP: true,
+	}); err != nil {
+		t.Fatalf("Doctor with Deps.DoctorDialer: %v", err)
+	}
+	if depsCalls != 2 || overrideCalls != 0 {
+		t.Fatalf("expected Deps.DoctorDialer called twice, got deps=%d override=%d", depsCalls, overrideCalls)
+	}
+
+	if _, err := svc.Doctor(context.Background(), sys.DoctorOptions{
+		Peer:        "1.1.1.1",
+		PeerPort:    443,
+		Count:       2,
+		SkipICMP:    true,
+		DialContext: makeDialer(&overrideCalls),
+	}); err != nil {
+		t.Fatalf("Doctor with explicit DialContext: %v", err)
+	}
+	if depsCalls != 2 || overrideCalls != 2 {
+		t.Fatalf("expected explicit DialContext precedence, got deps=%d override=%d", depsCalls, overrideCalls)
+	}
+}
+
 func TestProtoEnablePortInUseHintUsesRandomPort(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t, true)

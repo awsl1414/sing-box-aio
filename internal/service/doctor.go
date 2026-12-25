@@ -17,6 +17,9 @@ func (s *Service) Doctor(ctx context.Context, opts sys.DoctorOptions) (*sys.Doct
 	if opts.RootDir == "" {
 		opts.RootDir = s.deps.SysRootDir
 	}
+	if opts.DialContext == nil && s.deps.DoctorDialer != nil {
+		opts.DialContext = s.deps.DoctorDialer
+	}
 	report := sys.RunNetworkDoctor(ctx, opts)
 	return &report, nil
 }
