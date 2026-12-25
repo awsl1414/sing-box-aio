@@ -1,0 +1,358 @@
+package render
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/awsl1414/sing-box-aio/internal/app"
+	"github.com/awsl1414/sing-box-aio/internal/state"
+)
+
+var forbiddenKeys = map[string]bool{
+	"geoip":                          true,
+	"geosite":                        true,
+	"sniff":                          true,
+	"sniff_override_destination":     true,
+	"domain_strategy":                true,
+	"download_detour":                true,
+	"independent_cache":              true,
+	"store_rdrc":                     true,
+	"rule_set_ip_cidr_accept_empty":  true,
+	"allowed_ips":                    true,
+	"acme":                           true,
+	"stack":                          true,
+	"quic_session_receive_window":    true,
+	"pq_signature_schemes_enabled":   true,
+	"dynamic_record_sizing_disabled": true,
+	"fragment":                       true,
+	"record_fragment":                true,
+}
+
+func assertZeroDeprecationCompliance(t *testing.T, raw []byte) map[string]any {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal rendered server config: %v\n%s", err, string(raw))
+	}
+
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			for k, val := range tv {
+				if forbiddenKeys[k] {
+					t.Errorf("forbidden deprecated/removed key %q found at %s", k, path+"."+k)
+				}
+				walk(path+"."+k, val)
+			}
+		case []any:
+			for i, item := range tv {
+				walk(path+"[]", item)
+				_ = i
+			}
+		}
+	}
+	walk("$", doc)
+
+	// 严禁出现 type: "dns" 的旧版特殊 outbound。
+	if obs, ok := doc["outbounds"].([]any); ok {
+		for _, item := range obs {
+			if m, ok := item.(map[string]any); ok && m["type"] == "dns" {
+				t.Errorf("forbidden legacy outbound type \"dns\" found: %+v", m)
+			}
+		}
+	}
+	// 严禁 DNS rule 中出现 strategy 或旧版字符串 server。
+	if dnsObj, ok := doc["dns"].(map[string]any); ok {
+		if servers, ok := dnsObj["servers"].([]any); ok {
+			for _, item := range servers {
+				if _, isStr := item.(string); isStr {
+					t.Errorf("forbidden legacy string DNS server format: %v", item)
+				}
+			}
+		}
+	}
+	// 严禁 certificate_providers 使用 ed25519。
+	if cps, ok := doc["certificate_providers"].([]any); ok {
+		for _, item := range cps {
+			if m, ok := item.(map[string]any); ok {
+				if kt, ok := m["key_type"].(string); ok && strings.Contains(strings.ToLower(kt), "ed25519") {
+					t.Errorf("forbidden ed25519 key_type in certificate_providers: %+v", m)
+				}
+			}
+		}
+	}
+	// 必须声明顶层 $schema。
+	if doc["$schema"] != SingBoxSchemaURL {
+		t.Errorf("$schema = %v, want %q", doc["$schema"], SingBoxSchemaURL)
+	}
+	return doc
+}
+
+func TestRenderServerConfigPrimaryDefaults(t *testing.T) {
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+
+	raw, err := RenderServerConfig(st, ServerRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderServerConfig: %v", err)
+	}
+	doc := assertZeroDeprecationCompliance(t, raw)
+
+	inbounds := doc["inbounds"].([]any)
+	if len(inbounds) != 3 {
+		t.Fatalf("default primary inbound count = %d, want 3", len(inbounds))
+	}
+
+	// 验证 Hysteria-2 默认 gecko 混淆与 bbr_profile。
+	foundHy2 := false
+	for _, item := range inbounds {
+		m := item.(map[string]any)
+		if m["type"] == "hysteria2" {
+			foundHy2 = true
+			obfs := m["obfs"].(map[string]any)
+			if obfs["type"] != "gecko" {
+				t.Fatalf("hysteria2 obfs.type = %v, want gecko", obfs["type"])
+			}
+			if m["bbr_profile"] != "standard" {
+				t.Fatalf("hysteria2 bbr_profile = %v, want standard", m["bbr_profile"])
+			}
+		}
+	}
+	if !foundHy2 {
+		t.Fatalf("hysteria2 inbound missing")
+	}
+
+	route := doc["route"].(map[string]any)
+	if route["default_http_client"] != DefaultHTTPClientTag {
+		t.Fatalf("route.default_http_client = %v, want %q", route["default_http_client"], DefaultHTTPClientTag)
+	}
+	rules := route["rules"].([]any)
+	if first := rules[0].(map[string]any); first["action"] != "sniff" {
+		t.Fatalf("first route rule must be action=sniff, got %+v", first)
+	}
+	if second := rules[1].(map[string]any); second["action"] != "resolve" || second["route_only"] != true {
+		t.Fatalf("second route rule must be action=resolve with route_only=true, got %+v", second)
+	}
+
+	exp := doc["experimental"].(map[string]any)
+	cf := exp["cache_file"].(map[string]any)
+	if cf["enabled"] != true || cf["store_dns"] != true {
+		t.Fatalf("cache_file = %+v, want enabled=true & store_dns=true", cf)
+	}
+}
+
+func TestRenderServerConfigAllFeaturesAndCompliance(t *testing.T) {
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Server.KTLSEnabled = true
+	st.Core.API.DashboardEnabled = true
+
+	st.Certificates.Providers = []state.CertProvider{
+		{Tag: "acme-main", Type: "acme", Domains: []string{"example.com"}, KeyType: "ecdsa-p256", Challenge: "dns01"},
+		{Tag: "cf-origin", Type: "cloudflare_origin_ca", Domains: []string{"*.example.com"}, KeyType: "rsa-2048"},
+	}
+
+	st.Protocols.Hysteria2.CertRef = "acme-main"
+	st.Protocols.Hysteria2.Obfs.MinPacketSize = 512
+	st.Protocols.Hysteria2.Obfs.MaxPacketSize = 1200
+	st.Protocols.AnyTLS.CertRef = "acme-main"
+	st.Protocols.TUICv5.Enabled = true
+	st.Protocols.TUICv5.CertRef = "acme-main"
+	st.Protocols.VMessWS.Enabled = true
+	st.Protocols.VMessWS.TLS = true
+	st.Protocols.VMessWS.CertRef = "cf-origin"
+	st.Protocols.Naive.Enabled = true
+	st.Protocols.Naive.CertRef = "acme-main"
+	st.Protocols.ShadowTLSSS2022.Enabled = true
+	st.Protocols.VLESSHTTPUpgradeECH.Enabled = true
+	st.Protocols.VLESSHTTPUpgradeECH.CertRef = "acme-main"
+	st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled = true
+	st.Protocols.VLESSHTTPUpgradeECH.CDNHost = "ech.example.com"
+
+	st.Tunnel.Cloudflared = state.CloudflaredConfig{
+		Enabled:     true,
+		Token:       "cf-tunnel-token",
+		Protocol:    "quic",
+		PostQuantum: true,
+	}
+
+	st.Routing.WARP = state.WARPConfig{
+		Enabled:    true,
+		PrivateKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		LocalV4:    "172.16.0.2/32",
+		LocalV6:    "2606:4700:110::2/128",
+		Reserved:   [3]int{1, 2, 3},
+		Endpoint:   "162.159.192.1:2408",
+	}
+	st.Routing.ExternalOutbounds = []state.ExternalOutbound{
+		{Tag: "ext-socks", Type: "socks", Server: "198.51.100.10", ServerPort: 1080},
+	}
+	st.Routing.CustomRules = []state.CustomRule{
+		{ID: "c1", Name: "custom-server", Scope: "server", Outbound: "warp-ep", RuleSets: []string{"ai"}, Enabled: true},
+		{ID: "c2", Name: "client-only", Scope: "client", Outbound: "direct", RuleSets: []string{"games"}, Enabled: true},
+	}
+	st.Routing.ServerRules = []state.ServerRule{
+		{ID: "s1", Name: "block-ads", Outbound: "block", RuleSets: []string{"ads"}, Enabled: true},
+		{ID: "s2", Name: "media-ext", Outbound: "ext-socks", Domains: []string{"example.org"}, Enabled: true},
+	}
+	st.CustomOverride = map[string]any{
+		"log": map[string]any{
+			"level":     "warn",
+			"timestamp": nil,
+		},
+	}
+
+	raw, err := RenderServerConfig(st, ServerRenderOptions{
+		ECHKeyPath:    "/etc/sing-box-aio/certs/ech.pem",
+		ExternalUIDir: "/opt/dashboard",
+	})
+	if err != nil {
+		t.Fatalf("RenderServerConfig: %v", err)
+	}
+	doc := assertZeroDeprecationCompliance(t, raw)
+
+	// 8 协议中 shadowtls_ss2022 生成 2 个 inbound，加 1 个 cloudflared = 10。
+	inbounds := doc["inbounds"].([]any)
+	if len(inbounds) != 10 {
+		t.Fatalf("inbounds count = %d, want 10", len(inbounds))
+	}
+
+	// 验证 cloudflare_origin_ca 映射为 cloudflare-origin-ca 且使用 domain。
+	cps := doc["certificate_providers"].([]any)
+	if len(cps) != 2 {
+		t.Fatalf("certificate_providers count = %d, want 2", len(cps))
+	}
+	acme := cps[0].(map[string]any)
+	if acme["type"] != "acme" || acme["key_type"] != "p256" || acme["disable_http_challenge"] != true {
+		t.Fatalf("unexpected acme provider: %+v", acme)
+	}
+	cfOrigin := cps[1].(map[string]any)
+	if cfOrigin["type"] != "cloudflare-origin-ca" || cfOrigin["request_type"] != "origin-rsa" {
+		t.Fatalf("unexpected cloudflare origin provider: %+v", cfOrigin)
+	}
+
+	// 验证 WARP endpoint 使用 peers.tag，且不含 allowed_ips。
+	endpoints := doc["endpoints"].([]any)
+	if len(endpoints) != 1 {
+		t.Fatalf("endpoints count = %d, want 1", len(endpoints))
+	}
+	ep := endpoints[0].(map[string]any)
+	peer := ep["peers"].([]any)[0].(map[string]any)
+	if ep["type"] != "wireguard" || peer["tag"] != "warp-peer" {
+		t.Fatalf("unexpected warp endpoint: %+v", ep)
+	}
+
+	// 验证 kTLS 与 ECH key_path。
+	var sawCloudflared, sawECH, sawKTLS bool
+	for _, item := range inbounds {
+		m := item.(map[string]any)
+		if m["type"] == "cloudflared" && m["post_quantum"] == true && m["token"] == "cf-tunnel-token" {
+			sawCloudflared = true
+		}
+		if m["tag"] == "vless-httpupgrade-ech-in" {
+			tls := m["tls"].(map[string]any)
+			ech := tls["ech"].(map[string]any)
+			if ech["enabled"] == true && ech["key_path"] == "/etc/sing-box-aio/certs/ech.pem" {
+				sawECH = true
+			}
+			if tls["kernel_tx"] == true && tls["kernel_rx"] == true {
+				sawKTLS = true
+			}
+		}
+	}
+	if !sawCloudflared || !sawECH || !sawKTLS {
+		t.Fatalf("missing expected flags: cloudflared=%t ech=%t ktls=%t", sawCloudflared, sawECH, sawKTLS)
+	}
+
+	// 验证规则优先级与仅纳入 server/both 规则集（不含 client-only 的 games）。
+	route := doc["route"].(map[string]any)
+	ruleSets := route["rule_set"].([]any)
+	if len(ruleSets) != 2 {
+		t.Fatalf("rule_set count = %d, want 2 (ai, ads), got %+v", len(ruleSets), ruleSets)
+	}
+	rs0 := ruleSets[0].(map[string]any)
+	if rs0["initial_path"] == nil || !strings.HasSuffix(rs0["initial_path"].(string), ".srs") {
+		t.Fatalf("expected .srs initial_path on rule_set, got %+v", rs0)
+	}
+
+	// 验证 custom_override RFC 7396 合并：level 改为 warn，timestamp 被删除。
+	logObj := doc["log"].(map[string]any)
+	if logObj["level"] != "warn" {
+		t.Fatalf("log.level = %v, want warn", logObj["level"])
+	}
+	if _, exists := logObj["timestamp"]; exists {
+		t.Fatalf("log.timestamp should be deleted by null override")
+	}
+
+	// 验证 clash_api external_ui。
+	exp := doc["experimental"].(map[string]any)
+	clashAPI := exp["clash_api"].(map[string]any)
+	if clashAPI["external_ui"] != "/opt/dashboard" {
+		t.Fatalf("clash_api.external_ui = %v, want /opt/dashboard", clashAPI["external_ui"])
+	}
+}
+
+func TestRenderServerConfigRejectsMissingWARPCreds(t *testing.T) {
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Routing.WARP.Enabled = true
+	if _, err := RenderServerConfig(st, ServerRenderOptions{}); app.ExitCodeOf(err) != app.ExitValidation {
+		t.Fatalf("expected ExitValidation when WARP creds missing, got %v", err)
+	}
+}
+
+func TestApplyMergePatchRFC7396(t *testing.T) {
+	target := map[string]any{
+		"a": "b",
+		"c": map[string]any{
+			"d": "e",
+			"f": "g",
+		},
+		"arr": []any{1, 2, 3},
+	}
+	patch := map[string]any{
+		"a": "z",
+		"c": map[string]any{
+			"f": nil,
+			"h": "i",
+		},
+		"arr": []any{9},
+		"new": map[string]any{
+			"keep": "yes",
+			"drop": nil,
+		},
+	}
+
+	merged := ApplyMergePatch(target, patch)
+	if merged["a"] != "z" {
+		t.Fatalf("merged.a = %v, want z", merged["a"])
+	}
+	c := merged["c"].(map[string]any)
+	if c["d"] != "e" || c["h"] != "i" {
+		t.Fatalf("merged.c = %+v", c)
+	}
+	if _, exists := c["f"]; exists {
+		t.Fatalf("merged.c.f should be deleted")
+	}
+	if arr := merged["arr"].([]any); len(arr) != 1 || arr[0] != 9 {
+		t.Fatalf("merged.arr = %+v, want [9]", arr)
+	}
+	if newObj := merged["new"].(map[string]any); newObj["keep"] != "yes" || len(newObj) != 1 {
+		t.Fatalf("merged.new = %+v, want {keep:yes}", newObj)
+	}
+	// 确认未修改原始 target。
+	if target["a"] != "b" {
+		t.Fatalf("target mutated: %+v", target)
+	}
+	if _, exists := target["c"].(map[string]any)["f"]; !exists {
+		t.Fatalf("target nested map mutated: %+v", target)
+	}
+}
