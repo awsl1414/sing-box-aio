@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -363,16 +364,163 @@ func TestS3BuildURLAndSigV4(t *testing.T) {
 		wantURL string
 	}{
 		{
-			name: "virtual hosted r2 endpoint",
+			name: "custom domain rustfs defaults to path style",
+			cfg: S3Config{
+				Endpoint: "https://rustfs.llz.asia",
+				Bucket:   "certs",
+			},
+			key:     "example.com/fullchain.pem",
+			wantURL: "https://rustfs.llz.asia/certs/example.com/fullchain.pem",
+		},
+		{
+			name: "custom domain minio defaults to path style",
+			cfg: S3Config{
+				Endpoint: "https://minio.example.com",
+				Bucket:   "certs",
+			},
+			key:     "example.com/fullchain.pem",
+			wantURL: "https://minio.example.com/certs/example.com/fullchain.pem",
+		},
+		{
+			name: "custom domain with port and subpath defaults to path style",
+			cfg: S3Config{
+				Endpoint: "https://s3.example.com:9443/storage/",
+				Bucket:   "certs",
+			},
+			key:     "example.com/fullchain.pem",
+			wantURL: "https://s3.example.com:9443/storage/certs/example.com/fullchain.pem",
+		},
+		{
+			name: "custom domain with bucket prefix subdomain still uses path style",
+			cfg: S3Config{
+				Endpoint: "https://mybucket.rustfs.llz.asia",
+				Bucket:   "mybucket",
+			},
+			key:     "tls/cert.pem",
+			wantURL: "https://mybucket.rustfs.llz.asia/mybucket/tls/cert.pem",
+		},
+		{
+			name: "cloudflare r2 defaults to path style",
 			cfg: S3Config{
 				Endpoint: "https://acct.r2.cloudflarestorage.com",
 				Bucket:   "certs",
 			},
 			key:     "example.com/fullchain.pem",
-			wantURL: "https://certs.acct.r2.cloudflarestorage.com/example.com/fullchain.pem",
+			wantURL: "https://acct.r2.cloudflarestorage.com/certs/example.com/fullchain.pem",
 		},
 		{
-			name: "explicit path style with spaces",
+			name: "ipv4 endpoint auto path style",
+			cfg: S3Config{
+				Endpoint: "http://100.113.199.8:9000",
+				Bucket:   "certs",
+			},
+			key:     "site/key.pem",
+			wantURL: "http://100.113.199.8:9000/certs/site/key.pem",
+		},
+		{
+			name: "ipv6 endpoint auto path style",
+			cfg: S3Config{
+				Endpoint: "http://[::1]:9000",
+				Bucket:   "certs",
+			},
+			key:     "site/key.pem",
+			wantURL: "http://[::1]:9000/certs/site/key.pem",
+		},
+		{
+			name: "localhost endpoint auto path style",
+			cfg: S3Config{
+				Endpoint: "http://localhost:9000",
+				Bucket:   "certs",
+			},
+			key:     "site/key.pem",
+			wantURL: "http://localhost:9000/certs/site/key.pem",
+		},
+		{
+			name: "aws s3 defaults to virtual hosted",
+			cfg: S3Config{
+				Endpoint: "https://s3.us-east-1.amazonaws.com",
+				Bucket:   "my-certs",
+			},
+			key:     "example.com/fullchain.pem",
+			wantURL: "https://my-certs.s3.us-east-1.amazonaws.com/example.com/fullchain.pem",
+		},
+		{
+			name: "aws s3 china defaults to virtual hosted",
+			cfg: S3Config{
+				Endpoint: "https://s3.cn-north-1.amazonaws.com.cn",
+				Bucket:   "my-certs",
+			},
+			key:     "example.com/fullchain.pem",
+			wantURL: "https://my-certs.s3.cn-north-1.amazonaws.com.cn/example.com/fullchain.pem",
+		},
+		{
+			name: "aws s3 with trailing dot defaults to virtual hosted",
+			cfg: S3Config{
+				Endpoint: "https://s3.us-east-1.amazonaws.com.",
+				Bucket:   "my-certs",
+			},
+			key:     "example.com/fullchain.pem",
+			wantURL: "https://my-certs.s3.us-east-1.amazonaws.com./example.com/fullchain.pem",
+		},
+		{
+			name: "aws s3 explicit path style overrides virtual hosted",
+			cfg: S3Config{
+				Endpoint:  "https://s3.us-east-1.amazonaws.com",
+				Bucket:    "my-certs",
+				PathStyle: true,
+			},
+			key:     "example.com/fullchain.pem",
+			wantURL: "https://s3.us-east-1.amazonaws.com/my-certs/example.com/fullchain.pem",
+		},
+		{
+			name: "aliyun oss defaults to virtual hosted",
+			cfg: S3Config{
+				Endpoint: "https://oss-cn-hangzhou.aliyuncs.com",
+				Bucket:   "my-certs",
+			},
+			key:     "example.com/fullchain.pem",
+			wantURL: "https://my-certs.oss-cn-hangzhou.aliyuncs.com/example.com/fullchain.pem",
+		},
+		{
+			name: "tencent cos defaults to virtual hosted",
+			cfg: S3Config{
+				Endpoint: "https://cos.ap-guangzhou.myqcloud.com",
+				Bucket:   "my-certs",
+			},
+			key:     "example.com/fullchain.pem",
+			wantURL: "https://my-certs.cos.ap-guangzhou.myqcloud.com/example.com/fullchain.pem",
+		},
+		{
+			name: "tencent cos explicit path style overrides virtual hosted",
+			cfg: S3Config{
+				Endpoint:  "https://cos.ap-guangzhou.myqcloud.com",
+				Bucket:    "my-certs",
+				PathStyle: true,
+			},
+			key:     "example.com/fullchain.pem",
+			wantURL: "https://cos.ap-guangzhou.myqcloud.com/my-certs/example.com/fullchain.pem",
+		},
+		{
+			name: "huawei obs defaults to virtual hosted",
+			cfg: S3Config{
+				Endpoint: "https://obs.cn-north-4.myhuaweicloud.com",
+				Bucket:   "my-certs",
+			},
+			key:     "example.com/fullchain.pem",
+			wantURL: "https://my-certs.obs.cn-north-4.myhuaweicloud.com/example.com/fullchain.pem",
+		},
+		{
+			name: "huawei obs explicit path style overrides virtual hosted",
+			cfg: S3Config{
+				Endpoint:  "https://obs.cn-north-4.myhuaweicloud.com",
+				Bucket:    "my-certs",
+				PathStyle: true,
+			},
+			key:     "example.com/fullchain.pem",
+			wantURL: "https://obs.cn-north-4.myhuaweicloud.com/my-certs/example.com/fullchain.pem",
+		},
+		{
+			name: "explicit path style with spaces on aliyun oss",
 			cfg: S3Config{
 				Endpoint:  "https://oss-cn-hangzhou.aliyuncs.com",
 				Bucket:    "my-certs",
@@ -380,15 +528,6 @@ func TestS3BuildURLAndSigV4(t *testing.T) {
 			},
 			key:     "prod dir/full chain.pem",
 			wantURL: "https://oss-cn-hangzhou.aliyuncs.com/my-certs/prod%20dir/full%20chain.pem",
-		},
-		{
-			name: "ip endpoint auto path style",
-			cfg: S3Config{
-				Endpoint: "http://127.0.0.1:9000",
-				Bucket:   "certs",
-			},
-			key:     "site/key.pem",
-			wantURL: "http://127.0.0.1:9000/certs/site/key.pem",
 		},
 		{
 			name: "bucket already in host avoids duplicate prefix",
@@ -490,25 +629,36 @@ func TestFetchersAndSyncPipeline(t *testing.T) {
 	certEd25519 := makeTestCert(t, "ed25519", "sync.example.com", now.Add(-time.Hour), now.Add(180*24*time.Hour))
 
 	t.Run("http and webdav reject plaintext http when insecure disabled", func(t *testing.T) {
+		endpoints := []string{
+			"http://example.com",
+			"http://100.113.199.8:9000",
+			"http://192.168.1.1:9000",
+		}
 		for _, sourceType := range []string{"http", "webdav", "s3"} {
-			f, err := NewFetcher(sourceType, FetchOptions{AllowInsecure: false})
-			if err != nil {
-				t.Fatalf("NewFetcher(%s): %v", sourceType, err)
-			}
-			_, err = f.Fetch(context.Background(), FetchRequest{
-				Cert: state.ManagedCert{
-					SourceType: sourceType,
-					Remote: &state.ManagedCertRemote{
-						Endpoint:  "http://example.com",
-						Bucket:    "certs",
-						CertKey:   "fullchain.pem",
-						KeyKey:    "privkey.pem",
-						AccessKey: "ak",
-						SecretKey: "sk",
+			for _, ep := range endpoints {
+				f, err := NewFetcher(sourceType, FetchOptions{AllowInsecure: false})
+				if err != nil {
+					t.Fatalf("NewFetcher(%s): %v", sourceType, err)
+				}
+				_, err = f.Fetch(context.Background(), FetchRequest{
+					Cert: state.ManagedCert{
+						SourceType: sourceType,
+						Remote: &state.ManagedCertRemote{
+							Endpoint:  ep,
+							Bucket:    "certs",
+							CertKey:   "fullchain.pem",
+							KeyKey:    "privkey.pem",
+							AccessKey: "ak",
+							SecretKey: "sk",
+						},
 					},
-				},
-			})
-			assertAppErrorCode(t, err, "cert_insecure_scheme")
+				})
+				assertAppErrorCode(t, err, "cert_insecure_scheme")
+				var appErr *app.AppError
+				if !errors.As(err, &appErr) || !strings.Contains(appErr.Message, "--allow-insecure") {
+					t.Errorf("%s %s insecure error should mention --allow-insecure, got %v", sourceType, ep, err)
+				}
+			}
 		}
 	})
 
@@ -797,6 +947,296 @@ func TestFetchersAndSyncPipeline(t *testing.T) {
 			t.Fatalf("existing cert file overwritten by rejected Ed25519 cert")
 		}
 	})
+
+	t.Run("per-cert allow_insecure and path_style persist for sync", func(t *testing.T) {
+		var (
+			gotPaths       []string
+			gotHosts       []string
+			headCalls      atomic.Int32
+			getCalls       atomic.Int32
+			certETag       atomic.Value
+			keyETag        atomic.Value
+			currentCertPEM atomic.Value
+			currentKeyPEM  atomic.Value
+		)
+		certETag.Store(`"ts-c-v1"`)
+		keyETag.Store(`"ts-k-v1"`)
+		currentCertPEM.Store(certV1.certPEM)
+		currentKeyPEM.Store(certV1.keyPEM)
+
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			gotPaths = append(gotPaths, req.URL.Path)
+			gotHosts = append(gotHosts, req.URL.Host)
+			isKey := strings.HasSuffix(req.URL.Path, "privkey.pem")
+			etag := certETag.Load().(string)
+			body := currentCertPEM.Load().([]byte)
+			if isKey {
+				etag = keyETag.Load().(string)
+				body = currentKeyPEM.Load().([]byte)
+			}
+			header := make(http.Header)
+			header.Set("ETag", etag)
+			if req.Method == http.MethodHead {
+				headCalls.Add(1)
+				if req.Header.Get("If-None-Match") == etag {
+					return &http.Response{StatusCode: http.StatusNotModified, Header: header, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+			}
+			getCalls.Add(1)
+			if inm := req.Header.Get("If-None-Match"); inm != "" && inm == etag {
+				return &http.Response{StatusCode: http.StatusNotModified, Header: header, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(body))}, nil
+		})
+
+		st, err := state.DefaultState()
+		if err != nil {
+			t.Fatalf("DefaultState: %v", err)
+		}
+		// Manager 全局保持默认严格模式，仅单证 Remote.AllowInsecure / PathStyle 显式启用。
+		mgr := &Manager{
+			ManagedDir:    t.TempDir(),
+			AllowInsecure: false,
+			S3PathStyle:   false,
+			HTTPClient:    &http.Client{Transport: rt},
+			Now:           func() time.Time { return now },
+		}
+
+		// 1. Tailscale 内网 HTTP S3 导入并通过 state.json 持久化往返后，无需重新传参即可持续 SyncOne。
+		if _, err := mgr.ImportRemote(context.Background(), st, ImportRemoteOptions{
+			Tag:        "tailscale-s3",
+			SourceType: "s3",
+			Remote: state.ManagedCertRemote{
+				Endpoint:      "http://100.113.199.8:9000",
+				Bucket:        "certs",
+				Region:        "auto",
+				CertKey:       "site/fullchain.pem",
+				KeyKey:        "site/privkey.pem",
+				AccessKey:     "ak",
+				SecretKey:     "sk",
+				AllowInsecure: true,
+				PathStyle:     true,
+			},
+		}); err != nil {
+			t.Fatalf("ImportRemote tailscale-s3 failed: %v", err)
+		}
+		store := state.NewStore(filepath.Join(t.TempDir(), "state.json"))
+		if err := store.Save(st); err != nil {
+			t.Fatalf("save state: %v", err)
+		}
+		stReloaded, err := store.Load()
+		if err != nil {
+			t.Fatalf("reload state: %v", err)
+		}
+		// ETag 未变：走 HEAD 304 跳过，零 GET。
+		getsBefore := getCalls.Load()
+		syncRes, err := mgr.SyncOne(context.Background(), stReloaded, "tailscale-s3", SyncOptions{})
+		if err != nil || !syncRes.Skipped || syncRes.Changed {
+			t.Fatalf("SyncOne tailscale-s3 expected skipped without error, got res=%+v err=%v", syncRes, err)
+		}
+		if getCalls.Load() != getsBefore {
+			t.Errorf("expected zero GET on 304 skip, delta=%d", getCalls.Load()-getsBefore)
+		}
+		if len(gotPaths) == 0 || gotPaths[0] != "/certs/site/fullchain.pem" || gotHosts[0] != "100.113.199.8:9000" {
+			t.Errorf("unexpected tailscale path-style request: hosts=%v paths=%v", gotHosts, gotPaths)
+		}
+
+		// 单侧 304 补拉配对校验：仅更新 key ETag 并同时切到配对的 certV2/keyV2，
+		// 模拟 cert 侧先返回 304、key 侧返回 200 后，fetcher 应无条件补拉 cert 并完成配对更新。
+		var certGetCount atomic.Int32
+		var keyGetCount atomic.Int32
+		partialRT := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			isKey := strings.HasSuffix(req.URL.Path, "privkey.pem")
+			header := make(http.Header)
+			if req.Method == http.MethodHead {
+				if isKey {
+					header.Set("ETag", `"ts-k-v2"`)
+					return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+				}
+				header.Set("ETag", `"ts-c-v1"`)
+				return &http.Response{StatusCode: http.StatusNotModified, Header: header, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+			}
+			if isKey {
+				keyGetCount.Add(1)
+				header.Set("ETag", `"ts-k-v2"`)
+				return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(certV2.keyPEM))}, nil
+			}
+			n := certGetCount.Add(1)
+			if n == 1 && req.Header.Get("If-None-Match") == `"ts-c-v1"` {
+				header.Set("ETag", `"ts-c-v1"`)
+				return &http.Response{StatusCode: http.StatusNotModified, Header: header, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+			}
+			header.Set("ETag", `"ts-c-v2"`)
+			return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(certV2.certPEM))}, nil
+		})
+		mgrPartial := &Manager{
+			ManagedDir:    mgr.ManagedDir,
+			AllowInsecure: false,
+			S3PathStyle:   false,
+			HTTPClient:    &http.Client{Transport: partialRT},
+			Now:           func() time.Time { return now },
+		}
+		partialRes, err := mgrPartial.SyncOne(context.Background(), stReloaded, "tailscale-s3", SyncOptions{})
+		if err != nil || !partialRes.Changed {
+			t.Fatalf("expected partial 304 refetch to succeed and update, got res=%+v err=%v", partialRes, err)
+		}
+		if certGetCount.Load() != 2 || keyGetCount.Load() != 1 {
+			t.Errorf("expected cert GET=2 (304 then refetch) and key GET=1, got cert=%d key=%d", certGetCount.Load(), keyGetCount.Load())
+		}
+		mc := findManagedCert(stReloaded, "tailscale-s3")
+		updatedCert, _ := os.ReadFile(mc.CertPath)
+		if !bytes.Equal(updatedCert, certV2.certPEM) {
+			t.Errorf("expected persisted cert updated to v2 after partial 304 refetch")
+		}
+
+		// 2. 公有云域名显式 PathStyle=true 时，ImportRemote 与 SyncOne 均保持路径风格。
+		gotPaths = nil
+		gotHosts = nil
+		if _, err := mgr.ImportRemote(context.Background(), stReloaded, ImportRemoteOptions{
+			Tag:        "aws-pathstyle",
+			SourceType: "s3",
+			Remote: state.ManagedCertRemote{
+				Endpoint:  "https://s3.us-east-1.amazonaws.com",
+				Bucket:    "certs",
+				Region:    "us-east-1",
+				CertKey:   "site/fullchain.pem",
+				KeyKey:    "site/privkey.pem",
+				AccessKey: "ak",
+				SecretKey: "sk",
+				PathStyle: true,
+			},
+		}); err != nil {
+			t.Fatalf("ImportRemote aws-pathstyle failed: %v", err)
+		}
+		if len(gotPaths) == 0 || gotPaths[0] != "/certs/site/fullchain.pem" || gotHosts[0] != "s3.us-east-1.amazonaws.com" {
+			t.Errorf("expected explicit path-style on aws endpoint, got hosts=%v paths=%v", gotHosts, gotPaths)
+		}
+	})
+
+	t.Run("remote fetch errors include root cause without leaking secret", func(t *testing.T) {
+		const secret = "super-secret-key-do-not-leak"
+		const rootCauseDNS = "dial tcp: lookup rustfs.llz.asia: no such host"
+		const rootCauseRefused = "dial tcp 100.113.199.8:9000: connect: connection refused"
+		const rootCauseRead = "unexpected EOF while reading body"
+
+		cases := []struct {
+			name      string
+			etag      string
+			wantCode  string
+			wantCause string
+			rt        roundTripFunc
+		}{
+			{
+				name:      "head request dns error",
+				etag:      `"v1"|"v1"`,
+				wantCode:  "cert_fetch_failed",
+				wantCause: rootCauseDNS,
+				rt: func(req *http.Request) (*http.Response, error) {
+					return nil, errors.New(rootCauseDNS)
+				},
+			},
+			{
+				name:      "get request connection refused",
+				etag:      "",
+				wantCode:  "cert_fetch_failed",
+				wantCause: rootCauseRefused,
+				rt: func(req *http.Request) (*http.Response, error) {
+					return nil, errors.New(rootCauseRefused)
+				},
+			},
+			{
+				name:      "get http 403",
+				etag:      "",
+				wantCode:  "cert_fetch_http_status",
+				wantCause: "403",
+				rt: func(req *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusForbidden,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(bytes.NewReader(nil)),
+					}, nil
+				},
+			},
+			{
+				name:      "get http 404",
+				etag:      "",
+				wantCode:  "cert_fetch_http_status",
+				wantCause: "404",
+				rt: func(req *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusNotFound,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(bytes.NewReader(nil)),
+					}, nil
+				},
+			},
+			{
+				name:      "get body read error",
+				etag:      "",
+				wantCode:  "cert_fetch_read_failed",
+				wantCause: rootCauseRead,
+				rt: func(req *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(errReader{err: errors.New(rootCauseRead)}),
+					}, nil
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				f, err := NewFetcher("s3", FetchOptions{
+					HTTPClient: &http.Client{Transport: tc.rt},
+				})
+				if err != nil {
+					t.Fatalf("NewFetcher: %v", err)
+				}
+				_, err = f.Fetch(context.Background(), FetchRequest{
+					ExistingETag: tc.etag,
+					Cert: state.ManagedCert{
+						SourceType: "s3",
+						Remote: &state.ManagedCertRemote{
+							Endpoint:  "https://rustfs.llz.asia",
+							Bucket:    "certs",
+							Region:    "auto",
+							CertKey:   "fullchain.pem",
+							KeyKey:    "privkey.pem",
+							AccessKey: "test-ak",
+							SecretKey: secret,
+						},
+					},
+				})
+				assertAppErrorCode(t, err, tc.wantCode)
+				var appErr *app.AppError
+				if !errors.As(err, &appErr) {
+					t.Fatalf("expected *app.AppError, got %T", err)
+				}
+				if !strings.Contains(appErr.Message, tc.wantCause) {
+					t.Errorf("Message %q missing root cause %q", appErr.Message, tc.wantCause)
+				}
+				if strings.Contains(appErr.Error(), secret) || strings.Contains(appErr.Message, "Authorization") {
+					t.Errorf("error leaked sensitive credential: %q", appErr.Error())
+				}
+			})
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type errReader struct {
+	err error
+}
+
+func (r errReader) Read([]byte) (int, error) {
+	return 0, r.err
 }
 
 func TestLocalModesBindingsWarningsAndRemoveProtection(t *testing.T) {

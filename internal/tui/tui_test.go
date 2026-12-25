@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,7 +84,10 @@ func (f *fakeSvcMgr) Remove(_ context.Context, name string) error {
 }
 
 type fakeCertMgr struct {
-	statuses []cert.CertStatus
+	statuses           []cert.CertStatus
+	mu                 sync.Mutex
+	lastRemoteOpts     cert.ImportRemoteOptions
+	remoteImportCalled int
 }
 
 func (f *fakeCertMgr) ResolveCertRef(st *state.State, ref string) (*cert.ResolvedCert, error) {
@@ -101,7 +105,11 @@ func (f *fakeCertMgr) ListStatus(*state.State) []cert.CertStatus { return f.stat
 func (f *fakeCertMgr) ImportLocal(*state.State, cert.ImportLocalOptions) (*cert.CertInfo, error) {
 	return &cert.CertInfo{}, nil
 }
-func (f *fakeCertMgr) ImportRemote(context.Context, *state.State, cert.ImportRemoteOptions) (*cert.CertInfo, error) {
+func (f *fakeCertMgr) ImportRemote(_ context.Context, _ *state.State, opts cert.ImportRemoteOptions) (*cert.CertInfo, error) {
+	f.mu.Lock()
+	f.lastRemoteOpts = opts
+	f.remoteImportCalled++
+	f.mu.Unlock()
 	return &cert.CertInfo{}, nil
 }
 func (f *fakeCertMgr) SyncOne(context.Context, *state.State, string, cert.SyncOptions) (*cert.SyncResult, error) {
@@ -606,6 +614,106 @@ func TestModelRoutingSubscriptionCertsAndCoreMenus(t *testing.T) {
 		t.Fatalf("cert provider form missing expected options:\n%s", cpView)
 	}
 	m.form = nil
+
+	// 远端证书导入表单：对等暴露 allow_insecure 与 S3 path_style 确认开关，默认均为安全值，
+	// 并在真实鼠标点击切换 + 提交后完整透传至 service/cert 层。
+	cmSpy := &fakeCertMgr{}
+	svcSpy := service.NewService(service.Deps{
+		Store:          state.NewStore(statePath),
+		Core:           &fakeCore{version: core.SemVer{Major: 1, Minor: 14, Patch: 0}},
+		Cert:           cmSpy,
+		ServiceManager: &fakeSvcMgr{},
+		Firewall:       fakeFirewall{},
+		CertDir:        t.TempDir(),
+	})
+	mSpy := NewModel(Options{StatePath: statePath, Service: svcSpy})
+	mSpy, _ = updateWithCmd(mSpy, tea.WindowSizeMsg{Width: 120, Height: 42})
+	mSpy.activeTab = viewCerts
+	mSpy.openCertImportRemoteForm()
+	if mSpy.form == nil {
+		t.Fatal("expected cert import remote form")
+	}
+	remoteView := stripDesignANSI(mSpy.form.form.View())
+	if !strings.Contains(remoteView, "允许内网明文 HTTP 传输") || !strings.Contains(remoteView, "禁止（强制 HTTPS）") {
+		t.Fatalf("cert import remote form missing allow_insecure confirm field:\n%s", remoteView)
+	}
+	for _, r := range "rustfs-lan" {
+		mSpy, _ = updateWithCmd(mSpy, keyMsg(string(r)))
+	}
+	_ = mSpy.View()
+	mSpy, _ = clickZoneCenter(t, mSpy, "form:select:0:1:2")
+	if mSpy.form == nil {
+		t.Fatal("clicking S3 source option unexpectedly closed form")
+	}
+	if got, _ := unwrapField(mSpy.form.form.GetFocusedField()).GetValue().(string); got != "s3" {
+		t.Fatalf("expected sourceType=s3 after clicking S3 option, got %q", got)
+	}
+	if cmd := mSpy.form.form.NextField(); cmd != nil {
+		mSpy, _ = updateWithCmd(mSpy, cmd())
+	}
+	for _, r := range "http://100.113.199.8:9000" {
+		mSpy, _ = updateWithCmd(mSpy, keyMsg(string(r)))
+	}
+	_ = mSpy.View()
+	mSpy, _ = clickZoneCenter(t, mSpy, "form:confirm:0:3:yes")
+	if cmd := mSpy.form.form.NextGroup(); cmd != nil {
+		mSpy, _ = updateWithCmd(mSpy, cmd())
+	}
+	s3View := stripDesignANSI(mSpy.form.form.View())
+	if !strings.Contains(s3View, "S3 强制路径风格 (Path-Style)") || !strings.Contains(s3View, "自动") {
+		t.Fatalf("cert import remote form missing S3 path_style confirm field:\n%s", s3View)
+	}
+	for _, r := range "certs" {
+		mSpy, _ = updateWithCmd(mSpy, keyMsg(string(r)))
+	}
+	_ = mSpy.View()
+	mSpy, _ = clickZoneCenter(t, mSpy, "form:confirm:1:2:yes")
+	if cmd := mSpy.form.form.NextGroup(); cmd != nil {
+		mSpy, _ = updateWithCmd(mSpy, cmd())
+	}
+	for _, r := range "fullchain.pem" {
+		mSpy, _ = updateWithCmd(mSpy, keyMsg(string(r)))
+	}
+	if cmd := mSpy.form.form.NextField(); cmd != nil {
+		mSpy, _ = updateWithCmd(mSpy, cmd())
+	}
+	for _, r := range "privkey.pem" {
+		mSpy, _ = updateWithCmd(mSpy, keyMsg(string(r)))
+	}
+	_ = mSpy.View()
+	_, submitCmd := clickZoneCenter(t, mSpy, "modal:submit")
+	if submitCmd == nil {
+		t.Fatal("expected non-nil submitCmd after clicking modal:submit")
+	}
+	if msg := submitCmd(); msg != nil {
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range batch {
+				if c != nil {
+					if res := c(); res != nil {
+						if _, isDone := res.(actionDoneMsg); isDone {
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	cmSpy.mu.Lock()
+	called := cmSpy.remoteImportCalled
+	gotRemote := cmSpy.lastRemoteOpts
+	cmSpy.mu.Unlock()
+	if called != 1 {
+		t.Fatalf("expected ImportRemote called once, got %d", called)
+	}
+	if gotRemote.Tag != "rustfs-lan" || gotRemote.SourceType != "s3" {
+		t.Fatalf("unexpected ImportRemote tag/sourceType: %+v", gotRemote)
+	}
+	if !gotRemote.Remote.AllowInsecure || !gotRemote.Remote.PathStyle {
+		t.Fatalf("expected AllowInsecure=true and PathStyle=true forwarded, got %+v", gotRemote.Remote)
+	}
+	if gotRemote.Remote.Endpoint != "http://100.113.199.8:9000" || gotRemote.Remote.Bucket != "certs" {
+		t.Fatalf("unexpected endpoint/bucket forwarded: %+v", gotRemote.Remote)
+	}
 
 	// 未绑定证书删除仅确认一次且默认取消；绑定证书提示绑定目标。
 	m.confirmCertRemove(cert.CertStatus{Tag: "custom-free", Kind: "managed"})

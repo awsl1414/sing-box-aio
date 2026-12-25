@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -459,10 +460,163 @@ func TestCertCommands(t *testing.T) {
 	code, out, errOut = env.exec("cert", "rm", "local-cert", "--force")
 	mustOK(t, code, out, errOut, "cert rm --force")
 
-	// 远端导入命令参数校验（拒绝 HTTP 明文）
-	code, out, _ = env.exec("cert", "import", "http", "bad-http", "--endpoint", "http://example.com", "--cert-key", "/c.pem", "--key-key", "/k.pem", "--json")
-	if code == app.ExitOK {
-		t.Fatalf("expected non-zero for insecure http import: %s", out)
+	// 远端导入命令参数校验：http/webdav/s3 默认均拒绝明文 HTTP 并提示 --allow-insecure。
+	for _, sub := range []string{"http", "webdav", "s3"} {
+		args := []string{
+			"cert", "import", sub, "bad-" + sub,
+			"--endpoint", "http://100.113.199.8:9000",
+			"--cert-key", "/c.pem",
+			"--key-key", "/k.pem",
+			"--json",
+		}
+		if sub == "s3" {
+			args = append(args, "--bucket", "certs", "--access-key", "ak", "--secret-key", "sk")
+		}
+		code, out, _ = env.exec(args...)
+		if code != app.ExitValidation {
+			t.Fatalf("cert import %s insecure http exit code = %d, want %d (%s)", sub, code, app.ExitValidation, out)
+		}
+		if !strings.Contains(out, "--allow-insecure") {
+			t.Fatalf("cert import %s insecure http error missing --allow-insecure:\n%s", sub, out)
+		}
+	}
+	// 非法参数退出码（缺少 --endpoint / --bucket）。
+	code, out, _ = env.exec("cert", "import", "s3", "missing-ep", "--bucket", "certs", "--cert-key", "c.pem", "--key-key", "k.pem", "--access-key", "ak", "--secret-key", "sk", "--json")
+	if code != app.ExitValidation {
+		t.Fatalf("expected ExitValidation for missing s3 endpoint, got %d (%s)", code, out)
+	}
+	code, out, _ = env.exec("cert", "import", "s3", "missing-bucket", "--endpoint", "https://rustfs.llz.asia", "--cert-key", "c.pem", "--key-key", "k.pem", "--access-key", "ak", "--secret-key", "sk", "--json")
+	if code != app.ExitValidation {
+		t.Fatalf("expected ExitValidation for missing s3 bucket, got %d (%s)", code, out)
+	}
+
+	// 验证 http/webdav/s3 flag 注册对等与默认值。
+	root := NewRootCommand(&Options{
+		StatePath:      env.statePath,
+		ServiceFactory: func(_ string) *service.Service { return env.svc },
+	})
+	for _, sub := range []string{"http", "webdav", "s3"} {
+		cmd, _, err := root.Find([]string{"cert", "import", sub})
+		if err != nil {
+			t.Fatalf("find cert import %s: %v", sub, err)
+		}
+		flag := cmd.Flags().Lookup("allow-insecure")
+		if flag == nil || flag.DefValue != "false" {
+			t.Errorf("cert import %s missing --allow-insecure (default false), got %v", sub, flag)
+		}
+		psFlag := cmd.Flags().Lookup("path-style")
+		if sub == "s3" {
+			if psFlag == nil || psFlag.DefValue != "false" {
+				t.Errorf("cert import s3 missing --path-style (default false), got %v", psFlag)
+			}
+		} else if psFlag != nil {
+			t.Errorf("cert import %s should not expose --path-style", sub)
+		}
+	}
+
+	// 使用 --allow-insecure（及 s3 --path-style）从本地 HTTP 替身导入 s3/http/webdav 并持久化至 state.json。
+	var s3Paths []string
+	localSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s3Paths = append(s3Paths, r.URL.Path)
+		w.Header().Set("ETag", `"cli-v1"`)
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		switch r.URL.Path {
+		case "/certs/fullchain.pem", "/fullchain.pem":
+			data, _ := os.ReadFile(ss.CertPath)
+			_, _ = w.Write(data)
+		case "/certs/privkey.pem", "/privkey.pem":
+			data, _ := os.ReadFile(ss.KeyPath)
+			_, _ = w.Write(data)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer localSrv.Close()
+
+	importCases := []struct {
+		tag           string
+		args          []string
+		wantPathStyle bool
+	}{
+		{
+			tag: "lan-s3",
+			args: []string{
+				"cert", "import", "s3", "lan-s3",
+				"--endpoint", localSrv.URL,
+				"--bucket", "certs",
+				"--region", "auto",
+				"--cert-key", "fullchain.pem",
+				"--key-key", "privkey.pem",
+				"--access-key", "ak",
+				"--secret-key", "sk",
+				"--allow-insecure",
+				"--path-style",
+				"--json",
+			},
+			wantPathStyle: true,
+		},
+		{
+			tag: "lan-http",
+			args: []string{
+				"cert", "import", "http", "lan-http",
+				"--endpoint", localSrv.URL,
+				"--cert-key", "fullchain.pem",
+				"--key-key", "privkey.pem",
+				"--allow-insecure",
+				"--json",
+			},
+			wantPathStyle: false,
+		},
+		{
+			tag: "lan-webdav",
+			args: []string{
+				"cert", "import", "webdav", "lan-webdav",
+				"--endpoint", localSrv.URL,
+				"--cert-key", "fullchain.pem",
+				"--key-key", "privkey.pem",
+				"--access-key", "user",
+				"--secret-key", "pass",
+				"--allow-insecure",
+				"--json",
+			},
+			wantPathStyle: false,
+		},
+	}
+
+	for _, tc := range importCases {
+		code, out, errOut = env.exec(tc.args...)
+		mustOK(t, code, out, errOut, tc.args...)
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(out), &payload); err != nil {
+			t.Fatalf("%s returned invalid JSON: %v\n%s", tc.tag, err, out)
+		}
+		code, out, errOut = env.exec("cert", "sync", "--tag", tc.tag, "--json")
+		mustOK(t, code, out, errOut, "cert sync", tc.tag)
+	}
+
+	stAfter, err := state.NewStore(env.statePath).Load()
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	for _, tc := range importCases {
+		var found *state.ManagedCert
+		for i := range stAfter.Certificates.Managed {
+			if stAfter.Certificates.Managed[i].Tag == tc.tag {
+				found = &stAfter.Certificates.Managed[i]
+				break
+			}
+		}
+		if found == nil || found.Remote == nil || !found.Remote.AllowInsecure || found.Remote.PathStyle != tc.wantPathStyle {
+			t.Fatalf("tag %s unexpected persisted remote flags: %+v", tc.tag, found)
+		}
+		code, out, errOut = env.exec("cert", "rm", tc.tag, "--force")
+		mustOK(t, code, out, errOut, "cert rm", tc.tag)
+	}
+	if len(s3Paths) == 0 || s3Paths[0] != "/certs/fullchain.pem" {
+		t.Errorf("expected path-style request /certs/fullchain.pem, got %v", s3Paths)
 	}
 }
 

@@ -162,10 +162,11 @@ func (f *httpFetcher) Fetch(ctx context.Context, req FetchRequest) (*FetchResult
 	if err != nil {
 		return nil, err
 	}
-	if err := enforceHTTPS(certURL, f.allowInsecure); err != nil {
+	allowInsecure := f.allowInsecure || req.Cert.Remote.AllowInsecure
+	if err := enforceHTTPS(certURL, allowInsecure); err != nil {
 		return nil, err
 	}
-	if err := enforceHTTPS(keyURL, f.allowInsecure); err != nil {
+	if err := enforceHTTPS(keyURL, allowInsecure); err != nil {
 		return nil, err
 	}
 
@@ -197,13 +198,15 @@ func (f *s3Fetcher) Fetch(ctx context.Context, req FetchRequest) (*FetchResult, 
 	if req.Cert.Remote == nil {
 		return nil, app.ValidationError("cert_remote_missing", "S3 远端拉取参数 remote 不能为空", nil)
 	}
+	allowInsecure := f.allowInsecure || req.Cert.Remote.AllowInsecure
+	pathStyle := f.pathStyle || req.Cert.Remote.PathStyle
 	cfg := S3Config{
 		Endpoint:  req.Cert.Remote.Endpoint,
 		Bucket:    req.Cert.Remote.Bucket,
 		Region:    req.Cert.Remote.Region,
 		AccessKey: req.Cert.Remote.AccessKey,
 		SecretKey: req.Cert.Remote.SecretKey,
-		PathStyle: f.pathStyle,
+		PathStyle: pathStyle,
 	}
 
 	certURLStr, err := BuildS3ObjectURL(cfg, req.Cert.Remote.CertKey)
@@ -222,10 +225,10 @@ func (f *s3Fetcher) Fetch(ctx context.Context, req FetchRequest) (*FetchResult, 
 	if err != nil {
 		return nil, app.ValidationError("s3_url_invalid", "解析 S3 私钥 URL 失败", err)
 	}
-	if err := enforceHTTPS(certURL, f.allowInsecure); err != nil {
+	if err := enforceHTTPS(certURL, allowInsecure); err != nil {
 		return nil, err
 	}
-	if err := enforceHTTPS(keyURL, f.allowInsecure); err != nil {
+	if err := enforceHTTPS(keyURL, allowInsecure); err != nil {
 		return nil, err
 	}
 
@@ -339,7 +342,7 @@ func headUnchanged(ctx context.Context, client *http.Client, targetURL, prevETag
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, app.SystemError("cert_fetch_failed", "远端 HEAD 请求失败", err)
+		return false, app.SystemError("cert_fetch_failed", fmt.Sprintf("远端 HEAD 请求失败: %v", err), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -366,7 +369,7 @@ func getObject(ctx context.Context, client *http.Client, targetURL, ifNoneMatch 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, app.SystemError("cert_fetch_failed", fmt.Sprintf("拉取远端 %s 文件失败", role), err)
+		return nil, app.SystemError("cert_fetch_failed", fmt.Sprintf("拉取远端 %s 文件失败: %v", role, err), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -382,7 +385,7 @@ func getObject(ctx context.Context, client *http.Client, targetURL, ifNoneMatch 
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, DefaultMaxCertBytes+1))
 	if err != nil {
-		return nil, app.SystemError("cert_fetch_read_failed", fmt.Sprintf("读取远端 %s 响应体失败", role), err)
+		return nil, app.SystemError("cert_fetch_read_failed", fmt.Sprintf("读取远端 %s 响应体失败: %v", role, err), err)
 	}
 	if int64(len(data)) > DefaultMaxCertBytes {
 		return nil, app.ValidationError("cert_too_large", fmt.Sprintf("远端 %s 文件超出最大允许体积 (%d bytes)", role, DefaultMaxCertBytes), nil)
@@ -469,7 +472,7 @@ func enforceHTTPS(u *url.URL, allowInsecure bool) error {
 		if allowInsecure {
 			return nil
 		}
-		return app.ValidationError("cert_insecure_scheme", "远端证书拉取默认强制使用 HTTPS，禁止明文 HTTP", nil)
+		return app.ValidationError("cert_insecure_scheme", "远端证书拉取默认强制使用 HTTPS，禁止明文 HTTP（若运行在 Tailscale/WireGuard 等受信任内网，可显式开启 --allow-insecure）", nil)
 	default:
 		return app.ValidationError("cert_scheme_invalid", fmt.Sprintf("不支持的远端 URL 协议 %q", u.Scheme), nil)
 	}
