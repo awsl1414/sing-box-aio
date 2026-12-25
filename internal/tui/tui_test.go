@@ -590,7 +590,7 @@ func TestModelRoutingSubscriptionCertsAndCoreMenus(t *testing.T) {
 	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 120, Height: 42})
 	m = loadSnapshot(t, m)
 
-	// 1. 证书中心：中文徽章与删除确认。
+	// 证书中心：中文徽章与删除确认。
 	m, _ = updateWithCmd(m, keyMsg("3"))
 	certView := stripDesignANSI(m.View().Content)
 	if !strings.Contains(certView, "ECDSA P-256") || !strings.Contains(certView, "预警") {
@@ -621,7 +621,7 @@ func TestModelRoutingSubscriptionCertsAndCoreMenus(t *testing.T) {
 	}
 	m.form = nil
 
-	// 2. 分流视图：旧 'd' 不直接删除，Delete 弹出默认取消确认框；外部出口表单使用 WithHideFunc。
+	// 分流视图：旧 'd' 不直接删除，Delete 弹出默认取消确认框；外部出口表单使用 WithHideFunc。
 	m, _ = updateWithCmd(m, keyMsg("4"))
 	m, _ = updateWithCmd(m, keyMsg("l"))
 	if !strings.Contains(stripDesignANSI(m.View().Content), "规则集本地缓存状态") {
@@ -652,7 +652,7 @@ func TestModelRoutingSubscriptionCertsAndCoreMenus(t *testing.T) {
 	}
 	m.form = nil
 
-	// 3. 订阅视图：←/→ 切换 5 种格式，GitLab/Telegram 提示重新输入 Token。
+	// 订阅视图：←/→ 切换 5 种格式，GitLab/Telegram 提示重新输入 Token。
 	m, _ = updateWithCmd(m, keyMsg("5"))
 	if !strings.Contains(m.subPreview, "$schema") {
 		t.Fatal("subscription sing-box preview missing $schema")
@@ -684,7 +684,7 @@ func TestModelRoutingSubscriptionCertsAndCoreMenus(t *testing.T) {
 	}
 	m.form = nil
 
-	// 4. 内核与维护视图：旧 'x' 不直接停服；卸载提供 3 项单选且默认取消。
+	// 内核与维护视图：旧 'x' 不直接停服；卸载提供 3 项单选且默认取消。
 	m, _ = updateWithCmd(m, keyMsg("6"))
 	m, _ = updateWithCmd(m, keyMsg("x"))
 	if !sm.active {

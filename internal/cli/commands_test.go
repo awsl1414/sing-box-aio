@@ -27,9 +27,7 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
 
-// ============================================================
-// 测试用 Fake 依赖与 Service 装配
-// ============================================================
+// 测试用离线替身依赖与 Service 装配
 
 type cliFakeCore struct {
 	mu      sync.Mutex
@@ -303,10 +301,6 @@ func mustOK(t *testing.T, code int, out, errOut string, args ...string) {
 	}
 }
 
-// ============================================================
-// 测试用例
-// ============================================================
-
 func TestRootHelpListsAllCommands(t *testing.T) {
 	env := newCLITestEnv(t, false)
 	code, out, errOut := env.exec("--help")
@@ -394,7 +388,7 @@ func TestProtoAndPortCommands(t *testing.T) {
 		t.Fatalf("expected ExitNotFound, got %d (%s)", code, out)
 	}
 
-	// port set & hop
+	// 端口设置与 UDP 跳跃/复用管理
 	code, out, errOut = env.exec("port", "set", "anytls", "28445")
 	mustOK(t, code, out, errOut, "port set")
 	code, out, _ = env.exec("port", "set", "anytls", "notaport")
@@ -475,7 +469,7 @@ func TestCertCommands(t *testing.T) {
 func TestTunnelAndRouteCommands(t *testing.T) {
 	env := newCLITestEnv(t, true)
 
-	// tunnel cloudflared
+	// Cloudflared 固定隧道
 	code, out, errOut := env.exec("tunnel", "cloudflared", "set", "--token", "cf-tok", "--domain", "cf.example.com", "--protocol", "auto", "--post-quantum=true", "--cdn-address", "cloudflare-ech.com")
 	mustOK(t, code, out, errOut, "tunnel cloudflared set")
 	code, out, errOut = env.exec("tunnel", "cloudflared", "enable")
@@ -483,7 +477,7 @@ func TestTunnelAndRouteCommands(t *testing.T) {
 	code, out, errOut = env.exec("tunnel", "cloudflared", "disable")
 	mustOK(t, code, out, errOut, "tunnel cloudflared disable")
 
-	// route preset & client-opt
+	// 客户端分流预设与独立开关
 	code, out, errOut = env.exec("route", "preset", "list")
 	mustOK(t, code, out, errOut, "route preset list")
 	code, out, errOut = env.exec("route", "preset", "set", "full", "--json")
@@ -491,7 +485,7 @@ func TestTunnelAndRouteCommands(t *testing.T) {
 	code, out, errOut = env.exec("route", "client-opt", "set", "--block-ads=true", "--final", "direct")
 	mustOK(t, code, out, errOut, "route client-opt set")
 
-	// ruleset
+	// 规则集源、同步与定时刷新
 	code, out, errOut = env.exec("route", "ruleset", "provider", "--provider", "metacubex", "--mirror", "jsdelivr")
 	mustOK(t, code, out, errOut, "route ruleset provider")
 	code, out, errOut = env.exec("route", "ruleset", "list")
@@ -503,7 +497,7 @@ func TestTunnelAndRouteCommands(t *testing.T) {
 	code, out, errOut = env.exec("route", "ruleset", "schedule", "disable")
 	mustOK(t, code, out, errOut, "route ruleset schedule disable")
 
-	// outbound
+	// 外部出口
 	code, out, errOut = env.exec("route", "outbound", "add", "--tag", "hk-socks", "--type", "socks", "--server", "198.51.100.5", "--port", "1080")
 	mustOK(t, code, out, errOut, "route outbound add")
 	code, out, errOut = env.exec("route", "outbound", "list")
@@ -512,7 +506,7 @@ func TestTunnelAndRouteCommands(t *testing.T) {
 		t.Fatalf("outbound list missing hk-socks:\n%s", out)
 	}
 
-	// server-rule & custom-rule
+	// 服务端分流规则与自定义规则
 	code, out, errOut = env.exec("route", "server-rule", "add", "--id", "s1", "--name", "r1", "--outbound", "hk-socks", "--domain", "a.example")
 	mustOK(t, code, out, errOut, "server-rule add")
 	code, out, errOut = env.exec("route", "server-rule", "add", "--id", "s2", "--name", "r2", "--outbound", "direct", "--domain", "b.example")
@@ -539,7 +533,7 @@ func TestTunnelAndRouteCommands(t *testing.T) {
 	code, out, errOut = env.exec("route", "outbound", "del", "hk-socks")
 	mustOK(t, code, out, errOut, "route outbound del")
 
-	// warp & ip-strategy
+	// WARP 与出站 IP 策略
 	code, out, errOut = env.exec("route", "warp", "register", "--json")
 	mustOK(t, code, out, errOut, "route warp register")
 	code, out, errOut = env.exec("route", "warp", "disable")
@@ -557,44 +551,40 @@ func TestTunnelAndRouteCommands(t *testing.T) {
 func TestSubShowAllFormatsAndIntegrations(t *testing.T) {
 	env := newCLITestEnv(t, true)
 
-	// uri
 	code, out, errOut := env.exec("sub", "show", "--format", "uri")
 	mustOK(t, code, out, errOut, "sub show uri")
 	if !strings.Contains(out, "vless://") || !strings.Contains(out, "hysteria2://") {
 		t.Fatalf("uri output missing protocols:\n%s", out)
 	}
-	// sbox
 	code, out, errOut = env.exec("sub", "show", "--format", "sbox", "--json")
 	mustOK(t, code, out, errOut, "sub show sbox --json")
 	if !strings.Contains(out, `"$schema"`) {
 		t.Fatalf("sbox output missing $schema:\n%s", out)
 	}
-	// mihomo
 	code, out, errOut = env.exec("sub", "show", "--format", "mihomo")
 	mustOK(t, code, out, errOut, "sub show mihomo")
 	if !strings.Contains(out, "proxies:") || !strings.Contains(out, "rule-providers:") {
 		t.Fatalf("mihomo output unexpected:\n%s", out)
 	}
-	// base64
 	code, out, errOut = env.exec("sub", "show", "--format", "base64")
 	mustOK(t, code, out, errOut, "sub show base64")
 	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(out))
 	if err != nil || !strings.Contains(string(decoded), "vless://") {
 		t.Fatalf("invalid base64 subscription: %v (%s)", err, string(decoded))
 	}
-	// qr + proto filter
+	// 二维码输出与协议过滤
 	code, out, errOut = env.exec("sub", "show", "--format", "qr", "--proto", "vless_reality")
 	mustOK(t, code, out, errOut, "sub show qr")
 	if !strings.ContainsAny(out, "▀▄█") {
 		t.Fatalf("qr output missing UTF-8 block chars:\n%s", out)
 	}
-	// invalid format
+	// 非法格式返回 ExitUsage
 	code, _, _ = env.exec("sub", "show", "--format", "xml")
 	if code != app.ExitUsage {
 		t.Fatalf("expected ExitUsage for invalid format, got %d", code)
 	}
 
-	// sub server commands
+	// 独立订阅服务子命令
 	code, out, errOut = env.exec("sub", "server", "enable")
 	mustOK(t, code, out, errOut, "sub server enable")
 	code, out, errOut = env.exec("sub", "server", "set-port", "41234")
@@ -606,7 +596,7 @@ func TestSubShowAllFormatsAndIntegrations(t *testing.T) {
 	code, out, errOut = env.exec("sub", "server", "disable")
 	mustOK(t, code, out, errOut, "sub server disable")
 
-	// gitlab & telegram
+	// GitLab 与 Telegram 推送
 	code, out, errOut = env.exec("sub", "gitlab", "set", "--project-id", "12345", "--branch", "main", "--token", "glpat-test-token")
 	mustOK(t, code, out, errOut, "sub gitlab set")
 	code, out, errOut = env.exec("sub", "gitlab", "push", "--message", "test push", "--json")
@@ -631,7 +621,7 @@ func TestSubShowAllFormatsAndIntegrations(t *testing.T) {
 func TestCoreAndUninstallAndOverrideEdit(t *testing.T) {
 	env := newCLITestEnv(t, true)
 
-	// core commands
+	// 内核生命周期与 Control API 子命令
 	code, out, errOut := env.exec("core", "install", "--version", "1.14.11")
 	mustOK(t, code, out, errOut, "core install")
 	code, out, errOut = env.exec("core", "upgrade", "--version", "1.14.12")
@@ -663,13 +653,13 @@ func TestCoreAndUninstallAndOverrideEdit(t *testing.T) {
 	code, out, errOut = env.exec("core", "api", "disable")
 	mustOK(t, code, out, errOut, "core api disable")
 
-	// state override edit in non-TTY must fail with ExitUsage
+	// 非 TTY 下 state override edit 必须以 ExitUsage 拒绝
 	code, out, _ = env.exec("state", "override", "edit", "--json")
 	if code != app.ExitUsage {
 		t.Fatalf("expected ExitUsage for non-TTY override edit, got %d (%s)", code, out)
 	}
 
-	// uninstall without --yes in non-TTY MUST be rejected without removing services
+	// 非 TTY 下卸载未传 --yes 时必须拒绝且不移除任何服务
 	code, out, _ = env.exec("uninstall", "--json")
 	if code != app.ExitUsage {
 		t.Fatalf("expected ExitUsage for uninstall without --yes, got %d (%s)", code, out)
@@ -678,7 +668,7 @@ func TestCoreAndUninstallAndOverrideEdit(t *testing.T) {
 		t.Fatalf("uninstall ran without --yes!")
 	}
 
-	// uninstall --yes succeeds
+	// 传 --yes 执行默认卸载（保留 state.json）
 	code, out, errOut = env.exec("uninstall", "--yes", "--json")
 	mustOK(t, code, out, errOut, "uninstall --yes")
 	if !env.fw.cleaned || len(env.svcMgr.removed) != 2 {
@@ -688,7 +678,7 @@ func TestCoreAndUninstallAndOverrideEdit(t *testing.T) {
 		t.Fatalf("expected state preserved without --purge: %v", err)
 	}
 
-	// uninstall --purge --yes removes state
+	// 传 --purge --yes 彻底删除 state.json
 	code, out, errOut = env.exec("uninstall", "--purge", "--yes")
 	mustOK(t, code, out, errOut, "uninstall --purge --yes")
 	if _, err := os.Stat(env.statePath); !os.IsNotExist(err) {

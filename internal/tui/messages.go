@@ -47,7 +47,7 @@ type actionDoneMsg struct {
 	err     error
 }
 
-// initSuccessMsg 承载初始化完成结果，供 Wave 2 渲染「部署成功 · 立即连接」卡片或触发端口冲突决策菜单。
+// initSuccessMsg 承载初始化完成结果，供渲染「部署成功 · 立即连接」卡片或触发端口冲突决策菜单。
 type initSuccessMsg struct {
 	Opts   service.InitOptions
 	Result *service.InitResult

@@ -157,7 +157,7 @@ func TestStateShowExportImport(t *testing.T) {
 	dir := t.TempDir()
 	statePath := filepath.Join(dir, "state.json")
 
-	// Missing state returns ExitNotFound.
+	// 状态文件缺失时应返回 ExitNotFound。
 	{
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), testOptions(statePath, false), []string{"state", "show", "--json"}, &out, &errBuf)
@@ -172,7 +172,7 @@ func TestStateShowExportImport(t *testing.T) {
 
 	orig := seedState(t, statePath)
 
-	// state show --json redacts by default.
+	// state show --json 默认脱敏输出。
 	{
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), testOptions(statePath, false), []string{"state", "show", "--json"}, &out, &errBuf)
@@ -187,7 +187,7 @@ func TestStateShowExportImport(t *testing.T) {
 		}
 	}
 
-	// state show --raw --json reveals raw secrets.
+	// state show --raw --json 输出原始密钥。
 	{
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), testOptions(statePath, false), []string{"state", "show", "--raw", "--json"}, &out, &errBuf)
@@ -199,7 +199,7 @@ func TestStateShowExportImport(t *testing.T) {
 		}
 	}
 
-	// state export --output with and without --redact.
+	// state export --output 分别覆盖默认导出与 --redact 脱敏导出。
 	exportFull := filepath.Join(dir, "export-full.json")
 	exportRedacted := filepath.Join(dir, "export-redacted.json")
 	{
@@ -233,7 +233,7 @@ func TestStateShowExportImport(t *testing.T) {
 		}
 	}
 
-	// state import into new path.
+	// state import 导入至新路径。
 	dstPath := filepath.Join(dir, "imported.json")
 	{
 		var out, errBuf bytes.Buffer
@@ -251,7 +251,7 @@ func TestStateShowExportImport(t *testing.T) {
 		}
 	}
 
-	// state import missing file returns ExitNotFound.
+	// state import 文件不存在时应返回 ExitNotFound。
 	{
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), testOptions(dstPath, false),
@@ -267,7 +267,7 @@ func TestStateOverride(t *testing.T) {
 	statePath := filepath.Join(dir, "state.json")
 	seedState(t, statePath)
 
-	// Invalid override inputs must fail with ExitValidation.
+	// 非法覆写 JSON 输入必须以 ExitValidation 拒绝。
 	invalidInputs := []struct {
 		name  string
 		input string
@@ -293,7 +293,7 @@ func TestStateOverride(t *testing.T) {
 		})
 	}
 
-	// Set inline JSON object.
+	// 通过内联 JSON 对象设置覆写。
 	{
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), testOptions(statePath, false),
@@ -303,7 +303,7 @@ func TestStateOverride(t *testing.T) {
 		}
 	}
 
-	// Show returns the saved object.
+	// show 应返回已保存的覆写对象。
 	{
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), testOptions(statePath, false),
@@ -316,7 +316,7 @@ func TestStateOverride(t *testing.T) {
 		}
 	}
 
-	// Set from @file.
+	// 通过 @file 读取并设置覆写。
 	overrideFile := filepath.Join(dir, "override.json")
 	if err := os.WriteFile(overrideFile, []byte(`{"experimental":{"clash_api":{"default_mode":"rule"}}}`), 0o600); err != nil {
 		t.Fatalf("write override file: %v", err)
@@ -337,7 +337,7 @@ func TestStateOverride(t *testing.T) {
 		}
 	}
 
-	// Missing @file returns ExitNotFound.
+	// @file 不存在时应返回 ExitNotFound。
 	{
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), testOptions(statePath, false),
@@ -347,7 +347,7 @@ func TestStateOverride(t *testing.T) {
 		}
 	}
 
-	// Clear resets custom_override.
+	// clear 应清空 custom_override。
 	{
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), testOptions(statePath, false),

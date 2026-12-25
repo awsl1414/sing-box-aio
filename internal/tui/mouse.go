@@ -411,7 +411,7 @@ func (m Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// 1. 帮助浮层优先。
+	// 帮助浮层优先。
 	if m.showHelp {
 		if idx, isHelpTab := parseIndexedZone(zone, "help:tab:"); isHelpTab {
 			order := m.helpBrowseOrder()
@@ -437,17 +437,17 @@ func (m Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// 2. 分步部署进度卡片阻断一切切页与写操作。
+	// 分步部署进度卡片阻断一切切页与写操作。
 	if m.busy && len(m.busySteps) > 0 {
 		return m, nil
 	}
 
-	// 3. 统一弹窗（动作菜单 / 确认框 / 标准表单）。
+	// 统一弹窗（动作菜单 / 确认框 / 标准表单）。
 	if m.form != nil {
 		return m.handleFormMouseClick(zone, ok)
 	}
 
-	// 4. 部署成功卡片。
+	// 部署成功卡片。
 	if m.initSuccess != nil {
 		switch zone {
 		case "success:copy":
@@ -524,13 +524,13 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// 1. 帮助浮层滚轮翻页。
+	// 帮助浮层滚轮翻页。
 	if m.showHelp {
 		m.stepHelpPage(delta)
 		return m, nil
 	}
 
-	// 2. 部署控制台活跃时滚轮回看实时部署日志。
+	// 部署控制台活跃时滚轮回看实时部署日志。
 	if m.busy && len(m.busySteps) > 0 {
 		if delta < 0 {
 			m.busyLogVP.ScrollUp(wheelScrollLines)
@@ -540,12 +540,12 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// 3. 弹窗滚轮。
+	// 弹窗滚轮。
 	if m.form != nil {
 		return m.handleFormMouseWheel(delta)
 	}
 
-	// 4. 部署成功卡片忽略滚轮。
+	// 部署成功卡片忽略滚轮。
 	if m.initSuccess != nil {
 		return m, nil
 	}

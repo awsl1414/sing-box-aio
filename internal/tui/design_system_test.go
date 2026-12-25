@@ -215,19 +215,19 @@ func TestTriggerKeyBleedThroughDefense(t *testing.T) {
 	af := newActiveForm("初始化", "测试防透传", 100, nil, newFormGroup(input))
 	m.openFormFromKey(af, "i")
 
-	// 1. IsRepeat == true 的触发键必须丢弃。
+	// 自动连发（IsRepeat == true）的触发键必须丢弃。
 	m, _ = updateWithCmd(m, tea.KeyPressMsg{Code: 'i', Text: "i", IsRepeat: true})
 	if val != "" {
 		t.Fatalf("IsRepeat trigger key bled into input: %q", val)
 	}
 
-	// 2. 200ms 首帧窗口内首次非 repeat 触发键突刺必须丢弃。
+	// 200ms 首帧窗口内首次非 repeat 触发键突刺必须丢弃。
 	m, _ = updateWithCmd(m, tea.KeyPressMsg{Code: 'i', Text: "i", IsRepeat: false})
 	if val != "" {
 		t.Fatalf("burst trigger key bled into input: %q", val)
 	}
 
-	// 3. 随后正常输入（含同名字符 'i' 与其他字符）必须全部放行。
+	// 随后正常输入（含同名字符 'i' 与其他字符）必须全部放行。
 	m, _ = updateWithCmd(m, tea.KeyPressMsg{Code: 'i', Text: "i"})
 	m, _ = updateWithCmd(m, tea.KeyPressMsg{Code: 'r', Text: "r"})
 	m, _ = updateWithCmd(m, tea.KeyPressMsg{Code: 'i', Text: "i"})
@@ -236,7 +236,7 @@ func TestTriggerKeyBleedThroughDefense(t *testing.T) {
 		t.Fatalf("normal typing after burst drop got %q, want %q", val, "iris")
 	}
 
-	// 4. 超过 200ms 后直接输入触发键也应放行。
+	// 超过 200ms 后直接输入触发键也应放行。
 	val2 := ""
 	af2 := newActiveForm("初始化2", "", 100, nil, newFormGroup(huh.NewInput().Title("名称").Value(&val2)))
 	m.openFormFromKey(af2, "i")
@@ -374,7 +374,7 @@ func TestBusySpinnerOnDemandWriteLockAndInitHook(t *testing.T) {
 	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = loadSnapshot(t, m)
 
-	// 1. 未初始化态隐藏 2-6 Tab 并锁定导航。
+	// 未初始化态隐藏 2-6 Tab 并锁定导航。
 	tabBar := stripDesignANSI(m.renderTabBar(100))
 	if strings.Contains(tabBar, "2 协议") || strings.Contains(tabBar, "6 内核") {
 		t.Fatalf("uninitialized tab bar should hide tabs 2-6: %q", tabBar)
@@ -384,14 +384,14 @@ func TestBusySpinnerOnDemandWriteLockAndInitHook(t *testing.T) {
 		t.Fatalf("uninitialized model should not switch to tab 2")
 	}
 
-	// 2. 空闲时 Spinner 停转。
+	// 空闲时 Spinner 停转。
 	var cmd tea.Cmd
 	m, cmd = updateWithCmd(m, spinner.TickMsg{})
 	if cmd != nil {
 		t.Fatalf("expected nil cmd on spinner.TickMsg when idle")
 	}
 
-	// 3. busy 状态下驱动 Spinner、渲染居中进度卡片并拦截并发写操作。
+	// busy 状态下驱动 Spinner、渲染居中进度卡片并拦截并发写操作。
 	m.beginBusy("正在执行一键初始化…", []string{"检测环境", "安装内核", "生成配置"})
 	m, cmd = updateWithCmd(m, spinner.TickMsg{})
 	if cmd == nil {
@@ -413,7 +413,7 @@ func TestBusySpinnerOnDemandWriteLockAndInitHook(t *testing.T) {
 	}
 	m, _ = updateWithCmd(m, keyMsg("esc"))
 
-	// 4. initSuccessMsg 展示闭环卡片并在 Enter 后返回仪表盘。
+	// initSuccessMsg 展示闭环卡片并在 Enter 后返回仪表盘。
 	m, _ = updateWithCmd(m, initSuccessMsg{
 		Result: &service.InitResult{EnabledProtocols: []string{"vless_reality", "hysteria2", "anytls"}},
 		SubURL: "https://example.com/sub/token123",
@@ -533,7 +533,7 @@ func TestConfirmButtonsLeftAlignedAcrossVaryingTitleLengths(t *testing.T) {
 				if btnCol < 0 {
 					t.Fatalf("width=%d dark=%v: buttons %q/%q wrapped or missing in:\n%s", width, isDark, sp.aff, sp.neg, rendered)
 				}
-				// button style has Padding(0, 2), so text starts at titleCol + 2 while capsule box starts at titleCol.
+				// 按钮样式带 Padding(0, 2)，因此文本起点比胶囊边框起点 titleCol 右移 2 列。
 				if btnCol != titleCol+2 {
 					t.Errorf("width=%d dark=%v: title=%q titleCol=%d btnTextCol=%d (want %d)\n%s", width, isDark, sp.title, titleCol, btnCol, titleCol+2, rendered)
 				}

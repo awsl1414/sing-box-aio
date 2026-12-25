@@ -25,7 +25,7 @@ func TestProtoReadinessGateAndSetEnableCLI(t *testing.T) {
 		PortAvailable:  func(string, int) bool { return true },
 	})
 
-	// 1. 人类模式下对未配置 vmess_ws 执行 enable 应返回 ExitValidation(3) 并输出缺失项与参考命令。
+	// 人类模式下对未配置 vmess_ws 执行 enable 应返回 ExitValidation(3) 并输出缺失项与参考命令。
 	code, out, errOut := env.exec("proto", "enable", "vmess_ws")
 	if code != app.ExitValidation {
 		t.Fatalf("proto enable vmess_ws exit = %d, want %d (stdout=%s stderr=%s)", code, app.ExitValidation, out, errOut)
@@ -34,7 +34,7 @@ func TestProtoReadinessGateAndSetEnableCLI(t *testing.T) {
 		t.Fatalf("proto enable vmess_ws human stderr missing checklist/guide:\n%s", errOut)
 	}
 
-	// 2. --json 模式返回标准合法 JSON 错误信封。
+	// --json 模式返回标准合法 JSON 错误信封。
 	code, out, errOut = env.exec("proto", "enable", "naive", "--json")
 	if code != app.ExitValidation {
 		t.Fatalf("proto enable naive --json exit = %d, want %d (stdout=%s stderr=%s)", code, app.ExitValidation, out, errOut)
@@ -53,7 +53,7 @@ func TestProtoReadinessGateAndSetEnableCLI(t *testing.T) {
 		t.Fatalf("unexpected json error envelope: %+v", errResp)
 	}
 
-	// 3. proto set --enable 一步配置并启用 vmess_ws 成功。
+	// proto set --enable 一步配置并启用 vmess_ws 成功。
 	code, out, errOut = env.exec("proto", "set", "vmess_ws",
 		"--cdn-host", "example.com", "--tls", "--cert-ref", "self_signed", "--enable")
 	mustOK(t, code, out, errOut, "proto set vmess_ws --enable")

@@ -49,7 +49,7 @@ func TestInitHumanLoopAndExplicitPortConflict(t *testing.T) {
 		return env
 	}
 
-	// 1. 默认（无 --auto-ports）遇 443 占用：退出码 3、清晰中文方案提示且不生成 state.json。
+	// 默认（无 --auto-ports）遇 443 占用：退出码 3、清晰中文方案提示且不生成 state.json。
 	env := newBusy443Env(t)
 	code, out, errOut := env.exec("init", "--skip-core-install", "--config", env.cfgPath, "--sub-port", "40123")
 	if code != app.ExitValidation {
@@ -72,7 +72,7 @@ func TestInitHumanLoopAndExplicitPortConflict(t *testing.T) {
 		t.Fatalf("expected state.json not created on init conflict, statErr=%v", statErr)
 	}
 
-	// 2. --json 模式遇 443 占用：合法 JSON 错误信封、code=port_in_use、退出码 3。
+	// --json 模式遇 443 占用：合法 JSON 错误信封、code=port_in_use、退出码 3。
 	code, out, errOut = env.exec("init", "--skip-core-install", "--config", env.cfgPath, "--sub-port", "40123", "--json")
 	if code != app.ExitValidation {
 		t.Fatalf("expected exit %d on json port conflict, got %d (stdout=%s stderr=%s)", app.ExitValidation, code, out, errOut)
@@ -94,7 +94,7 @@ func TestInitHumanLoopAndExplicitPortConflict(t *testing.T) {
 		t.Fatalf("json error message missing actionable flags: %q", errResp.Error.Message)
 	}
 
-	// 3. 显式传入 --auto-ports：按建议端口完成初始化并输出客观调整记录（不再宣称静默避让）。
+	// 显式传入 --auto-ports：按建议端口完成初始化并输出客观调整记录（不再宣称静默避让）。
 	code, out, errOut = env.exec("init", "--skip-core-install", "--config", env.cfgPath, "--sub-port", "40123", "--auto-ports")
 	mustOK(t, code, out, errOut, "init --auto-ports human")
 
@@ -139,7 +139,7 @@ func TestInitHumanLoopAndExplicitPortConflict(t *testing.T) {
 		t.Fatalf("init human output still contains raw boolean status:\n%s", out)
 	}
 
-	// 4. 显式传入全部 4 个自定义端口（--vless-port / --hy2-port / --anytls-port / --sub-port）。
+	// 显式传入全部 4 个自定义端口（--vless-port / --hy2-port / --anytls-port / --sub-port）。
 	envCustom := newBusy443Env(t)
 	code, out, errOut = envCustom.exec(
 		"init", "--skip-core-install", "--config", envCustom.cfgPath,
@@ -162,7 +162,7 @@ func TestInitHumanLoopAndExplicitPortConflict(t *testing.T) {
 func TestStatusProtoAndDashboardHumanTermsPreserveJSON(t *testing.T) {
 	env := newCLITestEnv(t, true)
 
-	// status human vs json
+	// status 人类输出与 --json 对比
 	code, out, errOut := env.exec("status")
 	mustOK(t, code, out, errOut, "status human")
 	for _, forbidden := range []string{"enabled=true", "enabled=false", "available=false", "active=true", "active=false"} {
@@ -200,7 +200,7 @@ func TestStatusProtoAndDashboardHumanTermsPreserveJSON(t *testing.T) {
 		t.Fatalf("status --json must preserve boolean fields: %+v\n%s", statusResp, out)
 	}
 
-	// proto list human vs json
+	// proto list 人类输出与 --json 对比
 	code, out, errOut = env.exec("proto", "list")
 	mustOK(t, code, out, errOut, "proto list human")
 	if !strings.Contains(out, "已启用") || !strings.Contains(out, "可启用") || !strings.Contains(out, "待配置") || !strings.Contains(out, "STATUS") {
@@ -225,7 +225,7 @@ func TestStatusProtoAndDashboardHumanTermsPreserveJSON(t *testing.T) {
 		t.Fatalf("unexpected proto list json: %s", out)
 	}
 
-	// core api dashboard human
+	// core api dashboard 人类输出
 	code, out, errOut = env.exec("core", "api", "dashboard")
 	mustOK(t, code, out, errOut, "core api dashboard")
 	if !strings.Contains(out, "管理接口 (Control API):") || strings.Contains(out, "enabled=") {
@@ -236,7 +236,7 @@ func TestStatusProtoAndDashboardHumanTermsPreserveJSON(t *testing.T) {
 func TestStateNotFoundFriendlyHint(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "missing.json")
 
-	// Human mode prints hint to stderr
+	// 人类模式向 stderr 输出友好初始化提示
 	var out, errBuf bytes.Buffer
 	code := Execute(context.Background(), testOptions(statePath, false), []string{"status"}, &out, &errBuf)
 	if code != app.ExitNotFound {
@@ -246,7 +246,7 @@ func TestStateNotFoundFriendlyHint(t *testing.T) {
 		t.Fatalf("expected friendly init hint on stderr, got %q", errBuf.String())
 	}
 
-	// JSON mode keeps stdout envelope clean and stderr empty
+	// --json 模式保持 stdout 信封纯净且 stderr 为空
 	out.Reset()
 	errBuf.Reset()
 	code = Execute(context.Background(), testOptions(statePath, false), []string{"status", "--json"}, &out, &errBuf)
@@ -265,7 +265,7 @@ func TestStateNotFoundFriendlyHint(t *testing.T) {
 func TestCLIBackwardCompatibleAliases(t *testing.T) {
 	env := newCLITestEnv(t, true)
 
-	// cert rm aliases: del / delete / remove
+	// cert rm 兼容别名：del / delete / remove
 	srcDir := t.TempDir()
 	for i, alias := range []string{"del", "delete", "remove"} {
 		tag := fmt.Sprintf("alias-cert-%d", i)
@@ -284,7 +284,7 @@ func TestCLIBackwardCompatibleAliases(t *testing.T) {
 		mustOK(t, code, out, errOut, "cert "+alias)
 	}
 
-	// cert provider rm / delete
+	// cert provider rm / delete 兼容别名
 	for i, alias := range []string{"rm", "delete"} {
 		tag := fmt.Sprintf("prov-%d", i)
 		code, out, errOut := env.exec("cert", "provider", "add", tag, "--type", "acme", "--domain", tag+".example.com")
@@ -293,7 +293,7 @@ func TestCLIBackwardCompatibleAliases(t *testing.T) {
 		mustOK(t, code, out, errOut, "cert provider "+alias)
 	}
 
-	// port hop rm / delete
+	// port hop rm / delete 兼容别名
 	for i, alias := range []string{"rm", "delete"} {
 		rng := fmt.Sprintf("210%d0:210%d5", i, i)
 		code, out, errOut := env.exec("port", "hop", "add", "hysteria2", rng)
@@ -302,7 +302,7 @@ func TestCLIBackwardCompatibleAliases(t *testing.T) {
 		mustOK(t, code, out, errOut, "port hop "+alias)
 	}
 
-	// route server-rule / custom-rule / outbound rm & delete aliases
+	// route server-rule / custom-rule / outbound 的 rm 与 delete 兼容别名
 	for i, alias := range []string{"rm", "delete"} {
 		id := fmt.Sprintf("sr-%d", i)
 		code, out, errOut := env.exec("route", "server-rule", "add", "--id", id, "--name", id, "--outbound", "direct", "--domain", id+".example")
@@ -323,11 +323,11 @@ func TestCLIBackwardCompatibleAliases(t *testing.T) {
 		mustOK(t, code, out, errOut, "outbound "+alias)
 	}
 
-	// proto enable --random alias
+	// proto enable --random 兼容别名
 	code, out, errOut := env.exec("proto", "enable", "tuic_v5", "--random", "--cdn-port", "--json")
 	mustOK(t, code, out, errOut, "proto enable --random")
 
-	// sub show --format sing-box / singbox / clash aliases preserve canonical JSON format
+	// sub show --format 的 sing-box / singbox / clash 别名仍归一化为标准 JSON format 值
 	for _, tc := range []struct {
 		input string
 		want  string
@@ -357,7 +357,7 @@ func TestStateExportPlaintextReminder(t *testing.T) {
 	env := newCLITestEnv(t, true)
 	outFile := filepath.Join(t.TempDir(), "export.json")
 
-	// Default human export writes reminder to stderr without altering file contents.
+	// 默认人类模式导出时在 stderr 写入明文风险提醒，且不改动文件内容。
 	code, out, errOut := env.exec("state", "export", "--output", outFile)
 	mustOK(t, code, out, errOut, "state export plaintext")
 	if !strings.Contains(errOut, "--redact") || !strings.Contains(errOut, "密钥") {
@@ -367,14 +367,14 @@ func TestStateExportPlaintextReminder(t *testing.T) {
 		t.Fatalf("expected export file written: %v", err)
 	}
 
-	// --redact suppresses reminder.
+	// --redact 模式不输出明文风险提醒。
 	code, out, errOut = env.exec("state", "export", "--output", outFile, "--redact")
 	mustOK(t, code, out, errOut, "state export --redact")
 	if errOut != "" {
 		t.Fatalf("expected no stderr warning with --redact, got %q", errOut)
 	}
 
-	// --json suppresses reminder.
+	// --json 模式不输出明文风险提醒。
 	code, out, errOut = env.exec("state", "export", "--output", outFile, "--json")
 	mustOK(t, code, out, errOut, "state export --json")
 	if errOut != "" {

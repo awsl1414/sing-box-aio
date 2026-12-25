@@ -125,7 +125,7 @@ func TestConfirmButtonsLeftAlignedWithMouseZones(t *testing.T) {
 				if noRect.minX <= yesRect.maxX {
 					t.Errorf("confirm button zones overlap: yes=%+v no=%+v", yesRect, noRect)
 				}
-				// Verify MarginRight(2) gap between capsules is NOT swallowed.
+				// 确认两个按钮胶囊之间的 MarginRight(2) 间距未被吞并。
 				if noRect.minX-yesRect.maxX < 2 {
 					t.Errorf("expected visual gap between yes/no capsules: yes=%+v no=%+v", yesRect, noRect)
 				}
@@ -259,7 +259,7 @@ func TestInitFormFullMouseInteraction(t *testing.T) {
 }
 
 func TestFormSelectMouseClickAndValidationSubmit(t *testing.T) {
-	// 1. 验证真实协议编辑表单中 Select 逐行点击选中（不误提交）与非法端口提交拦截。
+	// 验证真实协议编辑表单中 Select 逐行点击选中（不误提交）与非法端口提交拦截。
 	statePath, svc, _, _ := newTestFixture(t, true)
 	m := NewModel(Options{StatePath: statePath, Service: svc})
 	m.width = 120
@@ -290,7 +290,7 @@ func TestFormSelectMouseClickAndValidationSubmit(t *testing.T) {
 		t.Fatalf("expected port validation error visible after clicking modal:submit:\n%s", errView)
 	}
 
-	// 2. 验证含 *huh.Select[string] 的真实表单（如规则集源表单 / 分流预设表单）直接点击非首项。
+	// 验证含 *huh.Select[string] 的真实表单（如规则集源表单 / 分流预设表单）直接点击非首项。
 	var chosen string
 	submitted := false
 	choice := "preset_a"
@@ -338,7 +338,7 @@ func TestFormSelectMouseClickAndValidationSubmit(t *testing.T) {
 		t.Fatalf("expected clean submit with chosen=preset_b, got form=%v submitted=%v chosen=%q", m.form != nil, submitted, chosen)
 	}
 
-	// 3. 验证未聚焦的真实业务表单 Select[string]（openCertProviderAddForm 第 2 项签发类型）直接点击切换，不误提交。
+	// 验证未聚焦的真实业务表单 Select[string]（openCertProviderAddForm 第 2 项签发类型）直接点击切换，不误提交。
 	m.activeTab = viewCerts
 	m.openCertProviderAddForm()
 	if pos, _ := focusedFormPosition(m.form.form); pos.Group != 0 || pos.Field != 0 {

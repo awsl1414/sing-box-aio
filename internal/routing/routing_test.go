@@ -385,7 +385,7 @@ func TestSyncRulesetsCacheBehavior(t *testing.T) {
 		Now:        func() time.Time { return fixedNow },
 	}
 
-	// 1. 首次同步：写入缓存与 sidecar。
+	// 首次同步：写入缓存与附属元数据。
 	report, err := SyncRulesets(context.Background(), st, opts)
 	if err != nil {
 		t.Fatalf("initial sync failed: %v", err)
@@ -397,7 +397,7 @@ func TestSyncRulesetsCacheBehavior(t *testing.T) {
 		t.Fatalf("expected local cache files to exist")
 	}
 
-	// 2. 二次同步：携带 If-None-Match 命中 304 跳过。
+	// 二次同步：携带 If-None-Match 命中 304 跳过。
 	report, err = SyncRulesets(context.Background(), st, opts)
 	if err != nil {
 		t.Fatalf("304 sync failed: %v", err)
@@ -409,7 +409,7 @@ func TestSyncRulesetsCacheBehavior(t *testing.T) {
 		t.Fatalf("expected If-None-Match \"v1\", got %v", got)
 	}
 
-	// 3. 失败场景（502 与空响应）：必须保留旧缓存。
+	// 失败场景（502 与空响应）：必须保留旧缓存。
 	oldSRSBytes, err := os.ReadFile(LocalSRSPath(cacheDir, "cn"))
 	if err != nil {
 		t.Fatalf("read old srs: %v", err)
@@ -441,7 +441,7 @@ func TestSyncRulesetsCacheBehavior(t *testing.T) {
 	}
 	emptyMode.Store(false)
 
-	// 4. 新版本：原子替换缓存并更新 sidecar。
+	// 新版本：原子替换缓存并更新附属元数据。
 	payloadVersion.Store(2)
 	report, err = SyncRulesets(context.Background(), st, opts)
 	if err != nil {
@@ -466,7 +466,7 @@ func TestSyncRulesetsCacheBehavior(t *testing.T) {
 		t.Fatalf("unexpected sidecar meta: %+v", meta)
 	}
 
-	// 5. HasLocalCache 边界检查。
+	// HasLocalCache 边界检查。
 	emptyFile := LocalSRSPath(cacheDir, "empty")
 	if err := os.WriteFile(emptyFile, nil, 0o644); err != nil {
 		t.Fatalf("create empty file: %v", err)
@@ -488,7 +488,7 @@ func TestSyncRulesetsCacheBehavior(t *testing.T) {
 		}
 	}
 
-	// 6. self-hosted 防回环：同步时应自动改用 github 源拉取。
+	// self-hosted 防回环：同步时应自动改用 GitHub 源拉取。
 	var capturedURL string
 	roundTrip := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		capturedURL = req.URL.String()
@@ -519,7 +519,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestWARPRegisterAndImport(t *testing.T) {
-	// client_id base64 解码测试。
+	// client_id Base64 解码测试。
 	rawReserved := []byte{12, 34, 255}
 	clientID := base64.StdEncoding.EncodeToString(rawReserved)
 	gotReserved, err := DecodeWARPReserved(clientID)
@@ -655,7 +655,7 @@ func TestWARPRegisterAndImport(t *testing.T) {
 func TestRulesCRUDMoveAndPriority(t *testing.T) {
 	st := newTestState(t)
 
-	// 1. 外部出口校验与 CRUD/Move。
+	// 外部出口校验与增删改移动。
 	if err := AddExternalOutbound(st, state.ExternalOutbound{Tag: OutboundDirect, Type: "socks", Server: "127.0.0.1", ServerPort: 1080}); err == nil {
 		t.Fatalf("expected reserved tag to be rejected")
 	}
@@ -726,7 +726,7 @@ func TestRulesCRUDMoveAndPriority(t *testing.T) {
 		t.Fatalf("expected home-b at index 0, got %+v", obs)
 	}
 
-	// 2. WARP 未启用时禁止引用 warp。
+	// WARP 未启用时禁止引用 warp。
 	if err := AddServerRule(st, state.ServerRule{ID: "sr-warp", Outbound: OutboundWARP, RuleSets: []string{"ai"}, Enabled: true}); err == nil {
 		t.Fatalf("expected warp rule to fail when WARP is disabled")
 	}
@@ -757,7 +757,7 @@ func TestRulesCRUDMoveAndPriority(t *testing.T) {
 		t.Fatalf("expected ErrRuleNotFound, got %v", err)
 	}
 
-	// 3. CustomRules 参数校验与 CRUD/Move。
+	// CustomRules 参数校验与增删改移动。
 	if err := AddCustomRule(st, state.CustomRule{ID: "bad-scope", Scope: "invalid", Outbound: OutboundDirect, Domains: []string{"a.com"}, Enabled: true}); err == nil {
 		t.Fatalf("expected invalid scope error")
 	}
@@ -783,7 +783,7 @@ func TestRulesCRUDMoveAndPriority(t *testing.T) {
 		t.Fatalf("move cr-both: %v", err)
 	}
 
-	// 4. 服务端规则优先级契约：private -> custom(server/both) -> server_rules -> final(direct)。
+	// 服务端规则优先级契约：private -> custom(server/both) -> server_rules -> final(direct)。
 	effSrv := EffectiveServerRules(st)
 	wantSrvIDs := []string{"builtin-private", "cr-both", "cr-srv", "sr-home", "sr-warp", "builtin-final"}
 	gotSrvIDs := make([]string, len(effSrv))
@@ -800,7 +800,7 @@ func TestRulesCRUDMoveAndPriority(t *testing.T) {
 		t.Fatalf("unexpected final server rule: %+v", effSrv[len(effSrv)-1])
 	}
 
-	// 5. 客户端规则优先级契约：private -> custom(client/both) -> preset(跳过 private/fakeip-filter) -> final。
+	// 客户端规则优先级契约：private -> custom(client/both) -> preset(跳过 private/fakeip-filter) -> final。
 	st.Routing.ClientProfile.Preset = PresetBalanced
 	st.Routing.ClientProfile.BlockAds = true
 	st.Routing.ClientProfile.FinalPolicy = OutboundDirect
@@ -828,7 +828,7 @@ func TestRulesCRUDMoveAndPriority(t *testing.T) {
 		t.Fatalf("unexpected final client rule: %+v", effCli[len(effCli)-1])
 	}
 
-	// 6. 幂等删除与释放引用后可删除外部出口。
+	// 幂等删除与释放引用后可删除外部出口。
 	if err := DeleteServerRule(st, "missing"); err != nil {
 		t.Fatalf("idempotent delete missing server rule failed: %v", err)
 	}

@@ -30,17 +30,17 @@ func TestPortConflictDetectionAndForce(t *testing.T) {
 		return !occupied[network][port]
 	}
 
-	// 1. TCP 宿主机占用拦截
+	// TCP 宿主机占用拦截
 	if _, err := env.svc.PortSet(ctx, "anytls", 19001); err == nil || app.AsAppError(err).Code != "port_in_use" {
 		t.Fatalf("expected port_in_use for occupied TCP port 19001, got %v", err)
 	}
 
-	// 2. UDP 宿主机占用拦截（hysteria2 使用 UDP）
+	// UDP 宿主机占用拦截（hysteria2 使用 UDP）
 	if _, err := env.svc.PortSet(ctx, "hysteria2", 19002); err == nil || app.AsAppError(err).Code != "port_in_use" {
 		t.Fatalf("expected port_in_use for occupied UDP port 19002, got %v", err)
 	}
 
-	// 3. 已启用协议保持自身原端口不误报宿主机占用
+	// 已启用协议保持自身原端口不误报宿主机占用
 	st, err := env.store.Load()
 	if err != nil {
 		t.Fatalf("load state: %v", err)
@@ -51,7 +51,7 @@ func TestPortConflictDetectionAndForce(t *testing.T) {
 		t.Fatalf("expected self port %d to be exempted, got %v", ownPort, err)
 	}
 
-	// 4. Force 跳过宿主机占用检测，但仍拦截 state.json 内同传输层冲突
+	// Force 跳过宿主机占用检测，但仍拦截 state.json 内同传输层冲突
 	if _, err := env.svc.PortSetWithOptions(ctx, "anytls", 19001, PortSetOptions{Force: true}); err != nil {
 		t.Fatalf("expected --force to bypass host occupancy check, got %v", err)
 	}
@@ -60,7 +60,7 @@ func TestPortConflictDetectionAndForce(t *testing.T) {
 		t.Fatalf("expected state conflict with vless_reality port %d even with force, got %v", vlessPort, err)
 	}
 
-	// 5. ProtoEnable 对未启用协议执行宿主机占用检查，支持 RandomPort 自动换端口
+	// ProtoEnable 对未启用协议执行宿主机占用检查，支持 RandomPort 自动换端口
 	st, _ = env.store.Load()
 	tuicPort := st.Protocols.TUICv5.Port
 	occupied["udp"][tuicPort] = true
@@ -79,7 +79,7 @@ func TestPortConflictDetectionAndForce(t *testing.T) {
 		t.Fatalf("expected tuic_v5 enabled on new port, got enabled=%v port=%d", st.Protocols.TUICv5.Enabled, st.Protocols.TUICv5.Port)
 	}
 
-	// 6. naive 启用 QUIC 时同时检查 TCP 与 UDP 占用（需先配置真实域名证书）
+	// naive 启用 QUIC 时同时检查 TCP 与 UDP 占用（需先配置真实域名证书）
 	st, _ = env.store.Load()
 	st.Certificates.Providers = append(st.Certificates.Providers, state.CertProvider{
 		Tag:       "acme-naive",
@@ -111,7 +111,7 @@ func TestRandomPortAllocationAndCDNWarnings(t *testing.T) {
 		return port >= 10000 && port <= 60000 && port != 12345
 	}
 
-	// 1. 普通随机分配落在 10000..60000
+	// 普通随机分配落在 10000..60000
 	p, err := env.svc.AllocateRandomPort(ctx, "anytls", false)
 	if err != nil {
 		t.Fatalf("AllocateRandomPort: %v", err)
@@ -120,7 +120,7 @@ func TestRandomPortAllocationAndCDNWarnings(t *testing.T) {
 		t.Fatalf("unexpected random port %d", p)
 	}
 
-	// 2. preferCDN 优先选中 Cloudflare 标准端口
+	// preferCDN 优先选中 Cloudflare 标准端口
 	cdnRes, err := env.svc.PortSetRandom(ctx, "vless_httpupgrade_ech", true)
 	if err != nil {
 		t.Fatalf("PortSetRandom CDN: %v", err)
@@ -132,7 +132,7 @@ func TestRandomPortAllocationAndCDNWarnings(t *testing.T) {
 		t.Fatalf("expected no warning for standard CDN port %d, got %v", cdnRes.Port, cdnRes.Warnings)
 	}
 
-	// 3. vless_httpupgrade_ech 非标准端口返回非阻断 warning
+	// vless_httpupgrade_ech 非标准端口返回非阻断 warning
 	applyRes, err := env.svc.PortSet(ctx, "vless_httpupgrade_ech", 15555)
 	if err != nil {
 		t.Fatalf("PortSet non-standard CDN port should succeed: %v", err)
@@ -141,7 +141,7 @@ func TestRandomPortAllocationAndCDNWarnings(t *testing.T) {
 		t.Fatalf("expected Cloudflare port warning, got %v", applyRes.Warnings)
 	}
 
-	// 4. vmess_ws 仅在配置了 CDNHost/CDNAddress 时返回 warning
+	// vmess_ws 仅在配置了 CDNHost/CDNAddress 时返回 warning
 	applyRes, err = env.svc.PortSet(ctx, "vmess_ws", 15556)
 	if err != nil {
 		t.Fatalf("PortSet vmess_ws: %v", err)
@@ -250,7 +250,7 @@ func TestExternalWireGuardOutboundAndGitLabLinks(t *testing.T) {
 	env := newTestEnv(t, true)
 	env.svc.deps.PortAvailable = func(string, int) bool { return true }
 
-	// 1. 外接 WireGuard 出口经 Apply 渲染至顶层 endpoints
+	// 外接 WireGuard 出口经 Apply 渲染至顶层 endpoints
 	_, err := env.svc.RouteOutboundAdd(ctx, state.ExternalOutbound{
 		Tag:        "wg-exit",
 		Type:       "wireguard",
@@ -287,7 +287,7 @@ func TestExternalWireGuardOutboundAndGitLabLinks(t *testing.T) {
 		t.Fatalf("expected wg-exit under top-level endpoints, got: %s", string(rawCfg))
 	}
 
-	// 2. GitLab 推送直链：默认不含明文 token，显式 WithToken=true 才包含 token 与二维码
+	// GitLab 推送直链：默认不含明文 token，显式 WithToken=true 才包含 token 与二维码
 	const secretToken = "glpat-secret-xyz"
 	if _, err := env.svc.SubGitLabSet(ctx, state.GitLabConfig{
 		BaseURL:   "https://gitlab.example.com",

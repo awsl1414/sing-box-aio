@@ -73,7 +73,7 @@ func TestProtocolsVLESSRealitySNIProbeMenuAndApply(t *testing.T) {
 	m.activeTab = viewProtocols
 	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 120, Height: 40})
 
-	// Locate vless_reality row.
+	// 定位 vless_reality 协议行。
 	realityIdx := -1
 	for i, p := range m.protocols {
 		if p.Name == "vless_reality" {
@@ -85,7 +85,7 @@ func TestProtocolsVLESSRealitySNIProbeMenuAndApply(t *testing.T) {
 		t.Fatal("vless_reality not found in protocols list")
 	}
 
-	// Open action menu on vless_reality and verify probe item is present.
+	// 打开 vless_reality 动作菜单，确认包含实测探测项。
 	m.protoCursor = realityIdx
 	_ = m.openProtocolActionMenu(m.protocols[realityIdx])
 	if m.form == nil || m.form.kind != formKindActionMenu {
@@ -102,7 +102,7 @@ func TestProtocolsVLESSRealitySNIProbeMenuAndApply(t *testing.T) {
 		t.Fatalf("expected 实测推荐伪装域名 (SNI) action in menu, got %+v", m.form.menuItems)
 	}
 
-	// Verify non-reality protocol does NOT show SNI probe item.
+	// 确认非 Reality 协议不展示 SNI 实测项。
 	for _, p := range m.protocols {
 		if p.Name == "hysteria2" {
 			m.form = nil
@@ -116,7 +116,7 @@ func TestProtocolsVLESSRealitySNIProbeMenuAndApply(t *testing.T) {
 		}
 	}
 
-	// Trigger probe from vless_reality action menu.
+	// 从 vless_reality 动作菜单触发 SNI 探测。
 	m.form = nil
 	_ = m.openProtocolActionMenu(m.protocols[realityIdx])
 	cmd := m.executeActionMenuItem(probeIdx)
@@ -131,7 +131,7 @@ func TestProtocolsVLESSRealitySNIProbeMenuAndApply(t *testing.T) {
 		t.Fatal("expected offline SNIProber to be called")
 	}
 
-	// Handle loaded results -> clickable result menu.
+	// 处理探测结果消息，弹出可点击结果菜单。
 	m, _ = updateWithCmd(m, probeMsg)
 	if m.form == nil || m.form.kind != formKindActionMenu {
 		t.Fatal("expected SNI probe result menu")
@@ -146,7 +146,7 @@ func TestProtocolsVLESSRealitySNIProbeMenuAndApply(t *testing.T) {
 		t.Fatalf("unexpected failing item label: %q", m.form.menuItems[1].Label)
 	}
 
-	// Clicking unqualified item must NOT update state.json.
+	// 点击不合格项不得更新 state.json。
 	skipCmd := m.executeActionMenuItem(1)
 	if skipCmd == nil {
 		t.Fatal("expected warning notice command for unqualified click")
@@ -167,7 +167,7 @@ func TestProtocolsVLESSRealitySNIProbeMenuAndApply(t *testing.T) {
 		t.Fatalf("unqualified click must not change SNI, got %q", afterSkip.Protocols.VLESSReality.SNI)
 	}
 
-	// Reopen result menu and click qualified item -> updates state.json & reloads.
+	// 重新打开结果菜单并点击合格项，应更新 state.json 并重载。
 	m, _ = updateWithCmd(m, probeMsg)
 	applyCmd := m.executeActionMenuItem(0)
 	if applyCmd == nil {

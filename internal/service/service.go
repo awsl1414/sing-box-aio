@@ -85,7 +85,7 @@ type SubscriptionRefresher interface {
 	Refresh(ctx context.Context, st *state.State) error
 }
 
-// SubscriptionBundle 描述一次本地客户端订阅渲染产物（由 Batch 3 的客户端渲染器产出）。
+// SubscriptionBundle 描述一次本地客户端订阅渲染产物（由客户端渲染器产出）。
 type SubscriptionBundle struct {
 	BaseURL     string              `json:"base_url,omitempty"`
 	URIsText    string              `json:"uris_text,omitempty"`
@@ -302,9 +302,7 @@ func (s *Service) syncCoreBinaryPath(st *state.State) {
 	}
 }
 
-// ============================================================
 // 初始化与全景状态
-// ============================================================
 
 // ProgressEvent 描述初始化部署期间的单条真实进度或日志事件。
 type ProgressEvent struct {
@@ -438,7 +436,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 		return nil, err
 	}
 
-	// Step 0: 前置全端口冲突检测必须在探测外网、安装内核、生成证书、落盘 state.json 与启服务之前完成。
+	// 阶段 0：前置全端口冲突检测必须在探测外网、安装内核、生成证书、落盘 state.json 与启服务之前完成。
 	candidates := buildInitPortCandidates(st)
 	portLabels := make([]string, 0, len(candidates))
 	for _, c := range candidates {
@@ -482,7 +480,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	st.Certificates.SelfSigned.CertPath = filepath.Join(certDir, "self.pem")
 	st.Certificates.SelfSigned.KeyPath = filepath.Join(certDir, "self.key")
 
-	// Step 1: 探测服务器环境与公网网络。
+	// 阶段 1：探测服务器环境与公网网络。
 	emitInitStep(onProgress, 1, "running", "正在识别系统架构、公网地址与防火墙类型")
 	probeOpts := s.deps.ProbeOptions
 	probeOpts.DetectGeo = true
@@ -578,7 +576,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 		res.StatePath = s.deps.Store.Path()
 	}
 
-	// Step 2: 安装与校验 sing-box 内核。
+	// 阶段 2：安装与校验 sing-box 内核。
 	emitInitStep(onProgress, 2, "running", "正在检测本地 sing-box 内核")
 	s.syncCoreBinaryPath(st)
 	if s.deps.Core != nil {
@@ -623,7 +621,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 		emitInitStep(onProgress, 2, "warn", "未配置内核管理器，跳过安装与校验")
 	}
 
-	// Step 3: 生成内置安全证书与协议凭据。
+	// 阶段 3：生成内置安全证书与协议凭据。
 	emitInitStep(onProgress, 3, "running", "正在生成 ECDSA P-256 自签证书与默认协议凭据")
 	ssRes, err := s.deps.SelfSign(cert.SelfSignOptions{
 		SNI:       st.Certificates.SelfSigned.SNI,
@@ -644,7 +642,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	emitInitStep(onProgress, 3, "log", fmt.Sprintf("主力协议端口: VLESS-Reality:%d/tcp · Hysteria2:%d/udp · AnyTLS:%d/tcp", st.Protocols.VLESSReality.Port, st.Protocols.Hysteria2.Port, st.Protocols.AnyTLS.Port))
 	emitInitStep(onProgress, 3, "done", fmt.Sprintf("证书 SNI=%s · 3 个主力协议凭据就绪", st.Certificates.SelfSigned.SNI))
 
-	// Step 4: 渲染服务端配置并静态校验。
+	// 阶段 4：渲染服务端配置并静态校验。
 	emitInitStep(onProgress, 4, "running", fmt.Sprintf("正在写入 state.json 与 %s 并执行 sing-box check", configPathOf(st)))
 	applyRes, err := s.ApplyWithOptions(ctx, st, ApplyOptions{SkipReload: true, SkipSubRefresh: true})
 	if err != nil {
@@ -659,7 +657,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	emitInitStep(onProgress, 4, "log", fmt.Sprintf("已写入服务端配置 %s 并通过 sing-box check 静态校验", applyRes.ConfigPath))
 	emitInitStep(onProgress, 4, "done", fmt.Sprintf("静态校验通过 · 已启用 %d 个主力协议", len(res.EnabledProtocols)))
 
-	// Step 5: 同步防火墙并启动代理与订阅服务。
+	// 阶段 5：同步防火墙并启动代理与订阅服务。
 	emitInitStep(onProgress, 5, "running", "正在同步防火墙并启动代理与订阅服务")
 	if applyRes.FirewallSynced {
 		emitInitStep(onProgress, 5, "log", fmt.Sprintf("防火墙（%s）独立表/链精准放行已同步", applyRes.FirewallBackend))
@@ -917,9 +915,7 @@ func (s *Service) Status(ctx context.Context) (*StatusReport, error) {
 	return report, nil
 }
 
-// ============================================================
 // 协议与端口管理
-// ============================================================
 
 // ProtocolSummary 描述单个协议的开关、端口、证书与就绪度摘要。
 type ProtocolSummary struct {
@@ -1440,9 +1436,7 @@ func (s *Service) PortHopList(_ context.Context, proto string) (*PortHopListResu
 	}
 }
 
-// ============================================================
 // 统一证书管理中心
-// ============================================================
 
 // CertSelfSignOptions 描述自签证书生成参数。
 type CertSelfSignOptions struct {
@@ -2009,9 +2003,7 @@ func (s *Service) CertRemove(ctx context.Context, tag string, force bool) (*Appl
 	return s.Apply(ctx, st)
 }
 
-// ============================================================
 // 原生 Cloudflared 隧道
-// ============================================================
 
 // CloudflaredSetOptions 描述 cloudflared 固定隧道配置项。
 type CloudflaredSetOptions struct {
@@ -2080,9 +2072,7 @@ func (s *Service) TunnelCloudflaredDisable(ctx context.Context) (*ApplyResult, e
 	return s.TunnelCloudflaredSet(ctx, CloudflaredSetOptions{Enabled: &off})
 }
 
-// ============================================================
 // 双端分流、规则集、WARP 与外部出口
-// ============================================================
 
 // RoutePresetInfo 描述客户端内置分流预设信息。
 type RoutePresetInfo struct {
@@ -2583,9 +2573,7 @@ func (s *Service) RouteIPStrategySet(ctx context.Context, strategy string) (*App
 	return s.Apply(ctx, st)
 }
 
-// ============================================================
 // 内核与控制 API
-// ============================================================
 
 // CoreInstallResult 汇总内核安装或升级结果。
 type CoreInstallResult struct {
@@ -2816,9 +2804,7 @@ func (s *Service) CoreDashboardInfo(_ context.Context) (*DashboardInfo, error) {
 	return info, nil
 }
 
-// ============================================================
 // 订阅管理与外部推送
-// ============================================================
 
 // SubServerActionResult 描述订阅服务配置变更与运行态动作结果。
 type SubServerActionResult struct {
@@ -3265,9 +3251,7 @@ func (s *Service) SubTelegramPush(ctx context.Context, message string) (*Telegra
 	return out, nil
 }
 
-// ============================================================
 // 内部辅助函数
-// ============================================================
 
 func enabledProtocolNames(st *state.State) []string {
 	if st == nil {

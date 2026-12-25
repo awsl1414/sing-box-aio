@@ -741,7 +741,7 @@ func TestTelegramSendMessage(t *testing.T) {
 			t.Fatalf("NewTelegramClient: %v", err)
 		}
 
-		// Each emoji occupies 2 UTF-16 code units; 2500 emojis = 5000 UTF-16 code units.
+		// 每个 emoji 占 2 个 UTF-16 码元；2500 个 emoji 共 5000 个 UTF-16 码元。
 		line := strings.Repeat("A", 1500)
 		text := strings.Join([]string{line, line, line}, "\n") + "\n" + strings.Repeat("🚀", 2500)
 		if err := client.SendMessage(context.Background(), text, ""); err != nil {
