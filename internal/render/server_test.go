@@ -19,7 +19,6 @@ var forbiddenKeys = map[string]bool{
 	"independent_cache":              true,
 	"store_rdrc":                     true,
 	"rule_set_ip_cidr_accept_empty":  true,
-	"allowed_ips":                    true,
 	"acme":                           true,
 	"stack":                          true,
 	"quic_session_receive_window":    true,
@@ -81,6 +80,29 @@ func assertZeroDeprecationCompliance(t *testing.T, raw []byte) map[string]any {
 			if m, ok := item.(map[string]any); ok {
 				if kt, ok := m["key_type"].(string); ok && strings.Contains(strings.ToLower(kt), "ed25519") {
 					t.Errorf("forbidden ed25519 key_type in certificate_providers: %+v", m)
+				}
+			}
+		}
+	}
+	// sing-box 1.14.11 强制要求 endpoints[].peers[] 包含非空 allowed_ips，且严禁出现未知字段 peers[].tag。
+	if eps, ok := doc["endpoints"].([]any); ok {
+		for _, epItem := range eps {
+			ep, ok := epItem.(map[string]any)
+			if !ok || ep["type"] != "wireguard" {
+				continue
+			}
+			peers, _ := ep["peers"].([]any)
+			for _, pItem := range peers {
+				peer, ok := pItem.(map[string]any)
+				if !ok {
+					continue
+				}
+				if _, hasTag := peer["tag"]; hasTag {
+					t.Errorf("forbidden wireguard peer field \"tag\" found in endpoint %v: %+v", ep["tag"], peer)
+				}
+				allowed, ok := peer["allowed_ips"].([]any)
+				if !ok || len(allowed) == 0 {
+					t.Errorf("wireguard endpoint %v peer missing non-empty allowed_ips: %+v", ep["tag"], peer)
 				}
 			}
 		}
@@ -269,15 +291,21 @@ func TestRenderServerConfigAllFeaturesAndCompliance(t *testing.T) {
 		t.Fatalf("unexpected cloudflare origin ca extra fields: %+v", cfOrigin)
 	}
 
-	// 验证 WARP endpoint 使用 tag="warp" 与 peers.tag，且不含 allowed_ips。
+	// 验证 WARP endpoint 使用 tag="warp"，peer 含 allowed_ips 且不含 tag。
 	endpoints := doc["endpoints"].([]any)
 	if len(endpoints) != 1 {
 		t.Fatalf("endpoints count = %d, want 1", len(endpoints))
 	}
 	ep := endpoints[0].(map[string]any)
 	peer := ep["peers"].([]any)[0].(map[string]any)
-	if ep["type"] != "wireguard" || ep["tag"] != "warp" || peer["tag"] != "warp-peer" {
+	if ep["type"] != "wireguard" || ep["tag"] != "warp" {
 		t.Fatalf("unexpected warp endpoint: %+v", ep)
+	}
+	if _, hasTag := peer["tag"]; hasTag {
+		t.Fatalf("warp peer must not contain tag: %+v", peer)
+	}
+	if allowed := peer["allowed_ips"].([]any); len(allowed) != 2 || allowed[0] != "0.0.0.0/0" || allowed[1] != "::/0" {
+		t.Fatalf("unexpected warp peer allowed_ips: %+v", allowed)
 	}
 
 	// 验证 kTLS 与 ECH key_path。
@@ -585,13 +613,16 @@ func TestRenderServerConfigExternalWireGuardEndpoint(t *testing.T) {
 		t.Fatalf("unexpected wg-home address: %+v", addrs)
 	}
 	peer := wgEP["peers"].([]any)[0].(map[string]any)
-	if peer["tag"] != "wg-home-peer" || peer["address"] != "203.0.113.55" || peer["port"] != float64(51820) ||
+	if peer["address"] != "203.0.113.55" || peer["port"] != float64(51820) ||
 		peer["public_key"] != "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=" ||
 		peer["pre_shared_key"] != "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE=" {
 		t.Fatalf("unexpected wg-home peer: %+v", peer)
 	}
-	if _, hasAllowed := peer["allowed_ips"]; hasAllowed {
-		t.Fatalf("wg-home peer must not contain allowed_ips: %+v", peer)
+	if _, hasTag := peer["tag"]; hasTag {
+		t.Fatalf("wg-home peer must not contain tag: %+v", peer)
+	}
+	if allowed := peer["allowed_ips"].([]any); len(allowed) != 1 || allowed[0] != "0.0.0.0/0" {
+		t.Fatalf("unexpected wg-home peer allowed_ips: %+v", allowed)
 	}
 
 	// 验证 server_rules 可直接引用顶层 endpoint tag。
@@ -675,4 +706,164 @@ func TestApplyMergePatchRFC7396(t *testing.T) {
 	if _, exists := target["c"].(map[string]any)["f"]; !exists {
 		t.Fatalf("target nested map mutated: %+v", target)
 	}
+}
+
+func TestRenderServerConfigGeneralizedExternalOutboundsAndDetour(t *testing.T) {
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Routing.WARP = state.WARPConfig{
+		Enabled:    true,
+		PrivateKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		LocalV4:    "172.16.0.2/32",
+		Endpoint:   "162.159.192.1:2408",
+	}
+	st.Routing.ExternalOutbounds = []state.ExternalOutbound{
+		{
+			Tag:        "hop-ss",
+			Type:       "shadowsocks",
+			Server:     "198.51.100.1",
+			ServerPort: 8388,
+			Password:   "ss-secret",
+			Detour:     "warp",
+			Options: map[string]any{
+				"method":          "aes-256-gcm",
+				"domain_strategy": "ipv4_only",
+			},
+		},
+		{
+			Tag:        "hop-vless",
+			Type:       "vless",
+			Server:     "198.51.100.2",
+			ServerPort: 443,
+			Detour:     "hop-ss",
+			Options: map[string]any{
+				"uuid":               "11111111-1111-1111-1111-111111111111",
+				"flow":               "xtls-rprx-vision",
+				"server_name":        "example.com",
+				"utls_fingerprint":   "chrome",
+				"reality_public_key": "pub-key",
+				"reality_short_id":   "deadbeef",
+			},
+		},
+		{
+			Tag:        "hop-hy2",
+			Type:       "hysteria2",
+			Server:     "198.51.100.3",
+			ServerPort: 443,
+			Password:   "hy2-pw",
+			Detour:     "hop-vless",
+			Options: map[string]any{
+				"server_name":   "hy2.example.com",
+				"up_mbps":       50,
+				"down_mbps":     200,
+				"obfs_type":     "salamander",
+				"obfs_password": "obfs-pw",
+			},
+		},
+		{
+			Tag:        "hop-anytls",
+			Type:       "anytls",
+			Server:     "198.51.100.4",
+			ServerPort: 443,
+			Password:   "any-pw",
+			Options: map[string]any{
+				"server_name": "any.example.com",
+			},
+		},
+		{
+			Tag:        "wg-detour",
+			Type:       "wireguard",
+			Server:     "198.51.100.5",
+			ServerPort: 51820,
+			Detour:     "hop-anytls",
+			Options: map[string]any{
+				"private_key":     "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+				"peer_public_key": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
+				"local_address":   []string{"10.99.0.2/32"},
+			},
+		},
+	}
+
+	raw, err := RenderServerConfig(st, ServerRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderServerConfig: %v", err)
+	}
+	doc := assertZeroDeprecationCompliance(t, raw)
+
+	byTag := map[string]map[string]any{}
+	for _, item := range doc["outbounds"].([]any) {
+		m := item.(map[string]any)
+		byTag[m["tag"].(string)] = m
+	}
+	for _, want := range []string{"hop-ss", "hop-vless", "hop-hy2", "hop-anytls"} {
+		if _, ok := byTag[want]; !ok {
+			t.Fatalf("missing outbound %q in %+v", want, byTag)
+		}
+	}
+	if byTag["hop-ss"]["detour"] != "warp" || byTag["hop-ss"]["method"] != "aes-256-gcm" {
+		t.Fatalf("unexpected hop-ss: %+v", byTag["hop-ss"])
+	}
+	if byTag["hop-vless"]["detour"] != "hop-ss" || byTag["hop-vless"]["uuid"] != "11111111-1111-1111-1111-111111111111" {
+		t.Fatalf("unexpected hop-vless: %+v", byTag["hop-vless"])
+	}
+	vlessTLS := byTag["hop-vless"]["tls"].(map[string]any)
+	if vlessTLS["reality"].(map[string]any)["public_key"] != "pub-key" {
+		t.Fatalf("unexpected hop-vless reality tls: %+v", vlessTLS)
+	}
+	if byTag["hop-hy2"]["up_mbps"] != float64(50) || byTag["hop-hy2"]["down_mbps"] != float64(200) || byTag["hop-hy2"]["detour"] != "hop-vless" {
+		t.Fatalf("unexpected hop-hy2: %+v", byTag["hop-hy2"])
+	}
+	if byTag["hop-anytls"]["password"] != "any-pw" {
+		t.Fatalf("unexpected hop-anytls: %+v", byTag["hop-anytls"])
+	}
+
+	var wgEP map[string]any
+	for _, item := range doc["endpoints"].([]any) {
+		m := item.(map[string]any)
+		if m["tag"] == "wg-detour" {
+			wgEP = m
+		}
+	}
+	if wgEP == nil || wgEP["detour"] != "hop-anytls" {
+		t.Fatalf("expected wg-detour endpoint with detour=hop-anytls, got %+v", wgEP)
+	}
+	peer := wgEP["peers"].([]any)[0].(map[string]any)
+	if allowed := peer["allowed_ips"].([]any); len(allowed) != 2 || allowed[0] != "0.0.0.0/0" || allowed[1] != "::/0" {
+		t.Fatalf("expected default allowed_ips on wg-detour peer, got %+v", allowed)
+	}
+}
+
+func TestRenderServerConfigHysteria2Brutal(t *testing.T) {
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Protocols.Hysteria2.UpMbps = 80
+	st.Protocols.Hysteria2.DownMbps = 300
+
+	raw, err := RenderServerConfig(st, ServerRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderServerConfig: %v", err)
+	}
+	doc := assertZeroDeprecationCompliance(t, raw)
+
+	for _, item := range doc["inbounds"].([]any) {
+		m := item.(map[string]any)
+		if m["type"] != "hysteria2" {
+			continue
+		}
+		if m["up_mbps"] != float64(80) || m["down_mbps"] != float64(300) {
+			t.Fatalf("expected up_mbps=80 down_mbps=300, got %+v", m)
+		}
+		if _, hasIgnore := m["ignore_client_bandwidth"]; hasIgnore {
+			t.Fatalf("hysteria2 server must never set ignore_client_bandwidth: %+v", m)
+		}
+		if _, hasBBR := m["bbr_profile"]; hasBBR {
+			t.Fatalf("hysteria2 server with Brutal should omit bbr_profile: %+v", m)
+		}
+		return
+	}
+	t.Fatalf("hysteria2 inbound not found")
 }

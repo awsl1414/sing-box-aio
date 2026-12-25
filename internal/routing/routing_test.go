@@ -845,3 +845,84 @@ func TestRulesCRUDMoveAndPriority(t *testing.T) {
 		t.Fatalf("idempotent delete missing outbound failed: %v", err)
 	}
 }
+
+func TestExternalOutboundDetourChainsAndTypes(t *testing.T) {
+	st := newTestState(t)
+
+	if err := AddExternalOutbound(st, state.ExternalOutbound{
+		Tag:        "base-ss",
+		Type:       "shadowsocks",
+		Server:     "198.51.100.1",
+		ServerPort: 8388,
+		Password:   "pw",
+		Options:    map[string]any{"method": "aes-256-gcm"},
+	}); err != nil {
+		t.Fatalf("add base-ss: %v", err)
+	}
+	if err := AddExternalOutbound(st, state.ExternalOutbound{
+		Tag:        "mid-vless",
+		Type:       "vless",
+		Server:     "198.51.100.2",
+		ServerPort: 443,
+		Detour:     "base-ss",
+		Options:    map[string]any{"uuid": "11111111-1111-1111-1111-111111111111"},
+	}); err != nil {
+		t.Fatalf("add mid-vless: %v", err)
+	}
+	if err := AddExternalOutbound(st, state.ExternalOutbound{
+		Tag:        "top-hy2",
+		Type:       "hysteria2",
+		Server:     "198.51.100.3",
+		ServerPort: 443,
+		Password:   "pw",
+		Detour:     "mid-vless",
+	}); err != nil {
+		t.Fatalf("add top-hy2: %v", err)
+	}
+	// 更新 base-ss 指向 top-hy2 应触发成环拦截，且不得破坏原状态。
+	if err := AddExternalOutbound(st, state.ExternalOutbound{
+		Tag:        "base-ss",
+		Type:       "shadowsocks",
+		Server:     "198.51.100.1",
+		ServerPort: 8388,
+		Password:   "pw",
+		Detour:     "top-hy2",
+		Options:    map[string]any{"method": "aes-256-gcm"},
+	}); err == nil {
+		t.Fatalf("expected detour cycle to be rejected")
+	}
+	// 自引用与未定义目标应被拒绝。
+	if err := AddExternalOutbound(st, state.ExternalOutbound{
+		Tag:        "self-anytls",
+		Type:       "anytls",
+		Server:     "198.51.100.4",
+		ServerPort: 443,
+		Password:   "pw",
+		Detour:     "self-anytls",
+	}); err == nil {
+		t.Fatalf("expected self detour to be rejected")
+	}
+	if err := AddExternalOutbound(st, state.ExternalOutbound{
+		Tag:        "bad-target",
+		Type:       "anytls",
+		Server:     "198.51.100.4",
+		ServerPort: 443,
+		Password:   "pw",
+		Detour:     "warp",
+	}); err == nil {
+		t.Fatalf("expected detour to disabled warp to be rejected")
+	}
+	// 被 detour 引用的节点不可删除。
+	if err := DeleteExternalOutbound(st, "base-ss"); err == nil {
+		t.Fatalf("expected deleting detour-referenced outbound to fail")
+	}
+	if err := DeleteExternalOutbound(st, "top-hy2"); err != nil {
+		t.Fatalf("delete top-hy2: %v", err)
+	}
+	if err := DeleteExternalOutbound(st, "mid-vless"); err != nil {
+		t.Fatalf("delete mid-vless: %v", err)
+	}
+	if err := DeleteExternalOutbound(st, "base-ss"); err != nil {
+		t.Fatalf("delete base-ss: %v", err)
+	}
+}

@@ -67,6 +67,9 @@ func (s *State) Validate() error {
 	if s.Server.PreferOutputIP != "v4" && s.Server.PreferOutputIP != "v6" {
 		return fmt.Errorf("%w: server.prefer_output_ip must be \"v4\" or \"v6\", got %q", ErrValidation, s.Server.PreferOutputIP)
 	}
+	if err := validateIPMode("server.output_ip_mode", s.Server.OutputIPMode); err != nil {
+		return err
+	}
 	if nat64DNS := strings.TrimSpace(s.Server.NAT64DNS); nat64DNS != "" && !isValidIPOrHost(nat64DNS) {
 		return fmt.Errorf("%w: server.nat64_dns %q must be a valid IP address or hostname", ErrValidation, s.Server.NAT64DNS)
 	}
@@ -178,6 +181,32 @@ func (s *State) validateProtocols() error {
 	default:
 		return fmt.Errorf("%w: protocols.hysteria2.bbr_profile %q is invalid", ErrValidation, p.Hysteria2.BBRProfile)
 	}
+	if err := validateHysteria2Bandwidth(p.Hysteria2.UpMbps, p.Hysteria2.DownMbps); err != nil {
+		return err
+	}
+
+	ipModeChecks := []struct {
+		field string
+		mode  string
+	}{
+		{"protocols.vless_reality.ip_mode", p.VLESSReality.IPMode},
+		{"protocols.hysteria2.ip_mode", p.Hysteria2.IPMode},
+		{"protocols.anytls.ip_mode", p.AnyTLS.IPMode},
+		{"protocols.tuic_v5.ip_mode", p.TUICv5.IPMode},
+		{"protocols.shadowtls_ss2022.ip_mode", p.ShadowTLSSS2022.IPMode},
+	}
+	for _, mc := range ipModeChecks {
+		if err := validateIPMode(mc.field, mc.mode); err != nil {
+			return err
+		}
+	}
+
+	if err := validateCDNAddresses("protocols.vmess_ws.cdn_addresses", p.VMessWS.CDNAddresses); err != nil {
+		return err
+	}
+	if err := validateCDNAddresses("protocols.vless_httpupgrade_ech.cdn_addresses", p.VLESSHTTPUpgradeECH.CDNAddresses); err != nil {
+		return err
+	}
 
 	for i, ep := range p.TUICv5.ExtraPorts {
 		if err := validatePort(fmt.Sprintf("protocols.tuic_v5.extra_ports[%d]", i), true, ep); err != nil {
@@ -189,6 +218,9 @@ func (s *State) validateProtocols() error {
 
 func (s *State) validateTunnel() error {
 	cf := s.Tunnel.Cloudflared
+	if err := validateCDNAddresses("tunnel.cloudflared.cdn_addresses", cf.CDNAddresses); err != nil {
+		return err
+	}
 	if !cf.Enabled {
 		return nil
 	}
@@ -232,19 +264,12 @@ func (s *State) validateRouting() error {
 		return fmt.Errorf("%w: routing.client_profile.final_policy %q is invalid", ErrValidation, r.ClientProfile.FinalPolicy)
 	}
 	for i, ob := range r.ExternalOutbounds {
-		obType := strings.ToLower(strings.TrimSpace(ob.Type))
-		switch obType {
-		case "":
-		case "wireguard":
-			if err := ValidateExternalOutboundWireGuard(ob); err != nil {
-				return fmt.Errorf("%w: routing.external_outbounds[%d]: %v", ErrValidation, i, err)
-			}
-		case "dns":
-			return fmt.Errorf("%w: routing.external_outbounds[%d].type \"dns\" is forbidden (removed legacy outbound)", ErrValidation, i)
-		case "socks", "http":
-		default:
-			return fmt.Errorf("%w: routing.external_outbounds[%d].type %q is unsupported (allowed: socks, http, wireguard)", ErrValidation, i, ob.Type)
+		if err := ValidateExternalOutbound(ob); err != nil {
+			return fmt.Errorf("%w: routing.external_outbounds[%d]: %v", ErrValidation, i, err)
 		}
+	}
+	if err := ValidateExternalOutboundDetours(r.ExternalOutbounds, r.WARP.Enabled); err != nil {
+		return err
 	}
 	for i, cr := range r.CustomRules {
 		switch cr.Scope {
@@ -279,14 +304,179 @@ func validatePort(field string, enabled bool, port int) error {
 	return nil
 }
 
-// ValidateExternalOutboundWireGuard 校验自定义外部 WireGuard 出口的必填参数与 CIDR 地址。
-func ValidateExternalOutboundWireGuard(ob ExternalOutbound) error {
+func validateIPMode(field, mode string) error {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "v4", "v6", "both":
+		return nil
+	default:
+		return fmt.Errorf("%w: %s must be \"v4\", \"v6\", or \"both\", got %q", ErrValidation, field, mode)
+	}
+}
+
+func validateCDNAddresses(field string, addrs []string) error {
+	for i, addr := range addrs {
+		if addr == "" || strings.TrimSpace(addr) == "" {
+			return fmt.Errorf("%w: %s[%d] must not be empty", ErrValidation, field, i)
+		}
+		if strings.ContainsAny(addr, " \t\r\n") {
+			return fmt.Errorf("%w: %s[%d] %q must not contain whitespace", ErrValidation, field, i, addr)
+		}
+	}
+	return nil
+}
+
+func validateHysteria2Bandwidth(upMbps, downMbps int) error {
+	if upMbps < 0 || downMbps < 0 {
+		return fmt.Errorf("%w: protocols.hysteria2 up_mbps (%d) and down_mbps (%d) must be non-negative", ErrValidation, upMbps, downMbps)
+	}
+	if (upMbps > 0) != (downMbps > 0) {
+		return fmt.Errorf("%w: protocols.hysteria2 up_mbps (%d) and down_mbps (%d) must both be 0 or both be > 0", ErrValidation, upMbps, downMbps)
+	}
+	return nil
+}
+
+// ValidateExternalOutbound 校验外部出口类型及其协议必填字段。
+func ValidateExternalOutbound(ob ExternalOutbound) error {
+	obType := strings.ToLower(strings.TrimSpace(ob.Type))
+	switch obType {
+	case "":
+		return nil
+	case "dns":
+		return fmt.Errorf("%w: type \"dns\" is forbidden (removed legacy outbound)", ErrValidation)
+	case "socks", "http":
+		return nil
+	case "wireguard":
+		return ValidateExternalOutboundWireGuard(ob)
+	case "vless":
+		if err := validateExternalEndpoint(ob, obType); err != nil {
+			return err
+		}
+		if _, ok := nonEmptyOptionString(ob.Options, "uuid"); !ok {
+			return fmt.Errorf("%w: vless outbound %q requires non-empty options.uuid", ErrValidation, ob.Tag)
+		}
+		return nil
+	case "hysteria2", "anytls":
+		if err := validateExternalEndpoint(ob, obType); err != nil {
+			return err
+		}
+		if strings.TrimSpace(ob.Password) == "" {
+			if _, ok := nonEmptyOptionString(ob.Options, "password"); !ok {
+				return fmt.Errorf("%w: %s outbound %q requires non-empty password", ErrValidation, obType, ob.Tag)
+			}
+		}
+		return nil
+	case "shadowsocks":
+		if err := validateExternalEndpoint(ob, obType); err != nil {
+			return err
+		}
+		if _, ok := nonEmptyOptionString(ob.Options, "method"); !ok {
+			return fmt.Errorf("%w: shadowsocks outbound %q requires non-empty options.method", ErrValidation, ob.Tag)
+		}
+		if strings.TrimSpace(ob.Password) == "" {
+			if _, ok := nonEmptyOptionString(ob.Options, "password"); !ok {
+				return fmt.Errorf("%w: shadowsocks outbound %q requires non-empty password", ErrValidation, ob.Tag)
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: type %q is unsupported (allowed: socks, http, wireguard, vless, hysteria2, anytls, shadowsocks)", ErrValidation, ob.Type)
+	}
+}
+
+func validateExternalEndpoint(ob ExternalOutbound, obType string) error {
 	server := strings.TrimSpace(ob.Server)
 	if server == "" || !isValidIPOrHost(server) {
-		return fmt.Errorf("%w: wireguard outbound %q requires valid server", ErrValidation, ob.Tag)
+		return fmt.Errorf("%w: %s outbound %q requires valid server", ErrValidation, obType, ob.Tag)
 	}
 	if ob.ServerPort < 1 || ob.ServerPort > 65535 {
-		return fmt.Errorf("%w: wireguard outbound %q requires server_port between 1 and 65535, got %d", ErrValidation, ob.Tag, ob.ServerPort)
+		return fmt.Errorf("%w: %s outbound %q requires server_port between 1 and 65535, got %d", ErrValidation, obType, ob.Tag, ob.ServerPort)
+	}
+	return nil
+}
+
+// ValidateExternalOutboundDetours 校验外部出口 detour 目标存在性、禁止自引用与任意长度环路。
+func ValidateExternalOutboundDetours(outbounds []ExternalOutbound, warpEnabled bool) error {
+	byTag := make(map[string]ExternalOutbound, len(outbounds))
+	for i, ob := range outbounds {
+		tag := strings.TrimSpace(ob.Tag)
+		if tag == "" {
+			continue
+		}
+		if _, dup := byTag[tag]; dup {
+			return fmt.Errorf("%w: routing.external_outbounds[%d]: duplicate tag %q", ErrValidation, i, tag)
+		}
+		byTag[tag] = ob
+	}
+
+	for i, ob := range outbounds {
+		tag := strings.TrimSpace(ob.Tag)
+		detour := strings.TrimSpace(ob.Detour)
+		if detour == "" {
+			continue
+		}
+		if tag != "" && detour == tag {
+			return fmt.Errorf("%w: routing.external_outbounds[%d] %q cannot detour to itself", ErrValidation, i, tag)
+		}
+		if detour == "warp" {
+			if !warpEnabled {
+				return fmt.Errorf("%w: routing.external_outbounds[%d] %q detour targets \"warp\" while WARP is disabled", ErrValidation, i, tag)
+			}
+			continue
+		}
+		if _, exists := byTag[detour]; !exists {
+			return fmt.Errorf("%w: routing.external_outbounds[%d] %q detour target %q does not exist", ErrValidation, i, tag, detour)
+		}
+	}
+
+	// 三色 DFS 检出任意长度 detour 环路：0 未访问，1 当前栈中，2 已完成。
+	color := make(map[string]int, len(byTag))
+	var stack []string
+	var visit func(tag string) error
+	visit = func(tag string) error {
+		color[tag] = 1
+		stack = append(stack, tag)
+		next := strings.TrimSpace(byTag[tag].Detour)
+		if next != "" && next != "warp" {
+			if _, ok := byTag[next]; ok {
+				switch color[next] {
+				case 1:
+					cycleStart := 0
+					for idx, item := range stack {
+						if item == next {
+							cycleStart = idx
+							break
+						}
+					}
+					cycle := append(append([]string(nil), stack[cycleStart:]...), next)
+					return fmt.Errorf("%w: external outbound detour cycle detected: %s", ErrValidation, strings.Join(cycle, " -> "))
+				case 0:
+					if err := visit(next); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		stack = stack[:len(stack)-1]
+		color[tag] = 2
+		return nil
+	}
+
+	for _, ob := range outbounds {
+		tag := strings.TrimSpace(ob.Tag)
+		if tag == "" || color[tag] != 0 {
+			continue
+		}
+		if err := visit(tag); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateExternalOutboundWireGuard 校验自定义外部 WireGuard 出口的必填参数与 CIDR 地址。
+func ValidateExternalOutboundWireGuard(ob ExternalOutbound) error {
+	if err := validateExternalEndpoint(ob, "wireguard"); err != nil {
+		return err
 	}
 	if len(ob.Options) == 0 {
 		return fmt.Errorf("%w: wireguard outbound %q requires options with private_key, peer_public_key, and local_address", ErrValidation, ob.Tag)
@@ -303,6 +493,11 @@ func ValidateExternalOutboundWireGuard(ob ExternalOutbound) error {
 	}
 	if _, err := ParseWireGuardLocalAddresses(rawAddrs); err != nil {
 		return fmt.Errorf("%w: wireguard outbound %q has invalid options.local_address: %v", ErrValidation, ob.Tag, err)
+	}
+	if rawAllowed, ok := ob.Options["allowed_ips"]; ok && rawAllowed != nil {
+		if _, err := ParseWireGuardLocalAddresses(rawAllowed); err != nil {
+			return fmt.Errorf("%w: wireguard outbound %q has invalid options.allowed_ips: %v", ErrValidation, ob.Tag, err)
+		}
 	}
 	return nil
 }

@@ -23,7 +23,7 @@ globs: ["internal/protocol/**", "internal/render/**", "internal/cert/**", "inter
   - 协议嗅探与 IP 策略通过 `route.rules` 的 `action: sniff` / `action: resolve`（`strategy`）配置，`fallback_delay` 使用时间字符串（如 `"300ms"`）。
 - **隧道与 WireGuard**：
   - Cloudflare 固定隧道使用原生 `cloudflared` inbound，不依赖外部 `cloudflared` 二进制。
-  - WARP / WireGuard 使用顶层 `endpoints`（`type: wireguard`）并采用 `peers.tag` 规范，禁止硬编码默认回退账户。
+  - WARP / WireGuard 使用顶层 `endpoints`（`type: wireguard`），且 `peers[]` 必须包含 `allowed_ips`（如 `["0.0.0.0/0", "::/0"]`）；禁止硬编码默认回退账户。
 - **客户端 TUN**：省略 `stack` 字段，启用新版内置高性能 TCP/IP 栈。
 
 ## 严禁生成的已移除 / 将弃用写法
@@ -32,4 +32,4 @@ globs: ["internal/protocol/**", "internal/render/**", "internal/cert/**", "inter
 - inbound 内联 `sniff` / `sniff_override_destination` / `domain_strategy`、outbound `domain_strategy`、`dns` 特殊 outbound。
 - 旧版 DNS server 字符串格式、outbound DNS 规则项、`independent_cache`、`store_rdrc`、DNS rule `strategy`、旧版地址过滤字段、`rule_set_ip_cidr_accept_empty`。
 - 内联 `tls.acme`、`download_detour`、隐式 HTTP client、布尔型 `fragment` / `record_fragment`、数值型 `fallback_delay`。
-- TUN `stack`、Naive `quic_session_receive_window`、WireGuard `peers.allowed_ips`、Hysteria v1 调优字段。
+- TUN `stack`、Naive `quic_session_receive_window`、WireGuard `peers[].tag`（`sing-box 1.14.x` 报 `unknown field`）、Hysteria v1 调优字段。

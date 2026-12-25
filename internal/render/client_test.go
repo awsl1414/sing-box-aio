@@ -604,3 +604,283 @@ func TestRenderShareLinksBase64AndQR(t *testing.T) {
 		t.Errorf("expected error for empty QR content")
 	}
 }
+
+func TestRenderClientCDNMultiAddresses(t *testing.T) {
+	st := makeFullClientTestState(t)
+	st.Protocols.VMessWS.CDNAddress = "legacy.example.com"
+	st.Protocols.VMessWS.CDNAddresses = []string{"edge1.example.com", "edge2.example.com", "edge1.example.com"}
+	st.Protocols.VLESSHTTPUpgradeECH.CDNAddresses = []string{"only.example.com"}
+	st.Tunnel.Cloudflared.CDNAddresses = []string{"cf1.example.com", "cf2.example.com"}
+
+	sbRaw, err := RenderClientSingBox(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox: %v", err)
+	}
+	sbDoc := assertClientSingBoxZeroDeprecation(t, sbRaw)
+	sbByTag := map[string]map[string]any{}
+	for _, item := range sbDoc["outbounds"].([]any) {
+		m := item.(map[string]any)
+		sbByTag[m["tag"].(string)] = m
+	}
+
+	// 多地址去重展开为 <tag>-cdn-1 / -cdn-2，单地址保持原 tag。
+	for _, want := range []string{"sg01-vmess-ws-cdn-1", "sg01-vmess-ws-cdn-2", "sg01-vless-hu-ech", "sg01-cf-tunnel-cdn-1", "sg01-cf-tunnel-cdn-2"} {
+		if _, ok := sbByTag[want]; !ok {
+			t.Errorf("missing expanded CDN node %q in sing-box outbounds", want)
+		}
+	}
+	if _, dup := sbByTag["sg01-vmess-ws-cdn-3"]; dup {
+		t.Errorf("duplicate CDN address should be deduplicated")
+	}
+	if sbByTag["sg01-vmess-ws-cdn-1"]["server"] != "edge1.example.com" || sbByTag["sg01-vmess-ws-cdn-2"]["server"] != "edge2.example.com" {
+		t.Errorf("unexpected expanded vmess servers")
+	}
+	if sbByTag["sg01-vless-hu-ech"]["server"] != "only.example.com" {
+		t.Errorf("single-entry cdn_addresses should keep original tag and override legacy cdn_address")
+	}
+
+	// 验证 Auto-CDN 组包含全部 CDN 节点。
+	autoCDN, ok := sbByTag["Auto-CDN"]
+	if !ok {
+		t.Fatalf("expected Auto-CDN urltest outbound")
+	}
+	if autoCDN["type"] != "urltest" || autoCDN["idle_timeout"] != "30m" || autoCDN["tolerance"] != float64(150) {
+		t.Errorf("unexpected Auto-CDN config: %+v", autoCDN)
+	}
+	cdnMembers := autoCDN["outbounds"].([]any)
+	if len(cdnMembers) != 5 {
+		t.Errorf("Auto-CDN members count = %d, want 5: %+v", len(cdnMembers), cdnMembers)
+	}
+
+	// 验证 Mihomo 同样展开。
+	mhRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo: %v", err)
+	}
+	var mh map[string]any
+	if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
+		t.Fatalf("yaml.Unmarshal mihomo: %v", err)
+	}
+	mhNames := map[string]bool{}
+	for _, rawP := range mh["proxies"].([]any) {
+		pm := rawP.(map[string]any)
+		mhNames[pm["name"].(string)] = true
+	}
+	for _, want := range []string{"sg01-vmess-ws-cdn-1", "sg01-vmess-ws-cdn-2", "sg01-vless-hu-ech", "sg01-cf-tunnel-cdn-1", "sg01-cf-tunnel-cdn-2"} {
+		if !mhNames[want] {
+			t.Errorf("missing expanded CDN node %q in mihomo proxies", want)
+		}
+	}
+
+	// 验证分享链接同样展开。
+	links, err := RenderShareLinks(st, ClientRenderOptions{Protocols: []string{"vmess_ws", "cloudflared"}})
+	if err != nil {
+		t.Fatalf("RenderShareLinks: %v", err)
+	}
+	if len(links) != 4 {
+		t.Errorf("share links count = %d, want 4: %v", len(links), links)
+	}
+}
+
+func TestRenderClientDualStackGroupsAndAntiMisselection(t *testing.T) {
+	st := makeFullClientTestState(t)
+	st.Server.OutputIPMode = "both"
+
+	sbRaw, err := RenderClientSingBox(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox: %v", err)
+	}
+	sbDoc := assertClientSingBoxZeroDeprecation(t, sbRaw)
+
+	byTag := map[string]map[string]any{}
+	for _, item := range sbDoc["outbounds"].([]any) {
+		m := item.(map[string]any)
+		if m["type"] == "fallback" {
+			t.Fatalf("sing-box must NEVER emit nonexistent outbound type \"fallback\": %+v", m)
+		}
+		if m["type"] == "urltest" {
+			if m["idle_timeout"] != "30m" || m["tolerance"] != float64(150) {
+				t.Errorf("urltest %v must set idle_timeout=30m & tolerance=150, got %+v", m["tag"], m)
+			}
+		}
+		byTag[m["tag"].(string)] = m
+	}
+
+	for _, want := range []string{"sg01-vless-reality-v4", "sg01-vless-reality-v6", "sg01-hysteria2-v4", "sg01-hysteria2-v6", "Auto-v4", "Auto-v6", "Auto-CDN"} {
+		if _, ok := byTag[want]; !ok {
+			t.Errorf("missing expected dual-stack outbound %q", want)
+		}
+	}
+
+	// proxy selector 必须以 Auto-v4、Auto-v6、Auto-CDN 开头，默认 Auto-v4。
+	proxySel := byTag["proxy"]
+	if proxySel["default"] != "Auto-v4" {
+		t.Errorf("proxy default = %v, want Auto-v4", proxySel["default"])
+	}
+	proxyMembers := proxySel["outbounds"].([]any)
+	if len(proxyMembers) < 3 || proxyMembers[0] != "Auto-v4" || proxyMembers[1] != "Auto-v6" || proxyMembers[2] != "Auto-CDN" {
+		t.Errorf("unexpected proxy selector order: %+v", proxyMembers)
+	}
+
+	// Auto-v4 仅包含 v4 节点，Auto-v6 仅包含 v6 节点。
+	for _, m := range byTag["Auto-v4"]["outbounds"].([]any) {
+		if strings.HasSuffix(m.(string), "-v6") {
+			t.Errorf("Auto-v4 leaked v6 node %v", m)
+		}
+	}
+	for _, m := range byTag["Auto-v6"]["outbounds"].([]any) {
+		if strings.HasSuffix(m.(string), "-v4") {
+			t.Errorf("Auto-v6 leaked v4 node %v", m)
+		}
+	}
+
+	// 验证 Mihomo Fallback 严格满足 v4 -> CDN -> v6 顺序。
+	mhRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo: %v", err)
+	}
+	var mh map[string]any
+	if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
+		t.Fatalf("yaml.Unmarshal mihomo: %v", err)
+	}
+	var fbProxies []string
+	for _, rawG := range mh["proxy-groups"].([]any) {
+		gm := rawG.(map[string]any)
+		if gm["name"] == "Fallback" {
+			for _, p := range gm["proxies"].([]any) {
+				fbProxies = append(fbProxies, p.(string))
+			}
+		}
+	}
+	firstV6 := -1
+	for i, name := range fbProxies {
+		if strings.HasSuffix(name, "-v6") {
+			firstV6 = i
+			break
+		}
+	}
+	if firstV6 <= 0 {
+		t.Fatalf("expected v4/CDN nodes before v6 in Mihomo Fallback, got %v", fbProxies)
+	}
+	for i := firstV6; i < len(fbProxies); i++ {
+		if !strings.HasSuffix(fbProxies[i], "-v6") {
+			t.Errorf("non-v6 node %q appeared after v6 node in Fallback: %v", fbProxies[i], fbProxies)
+		}
+	}
+
+	// 单栈机器在 output_ip_mode=both 下自动降级为可用栈且不添加 -v4/-v6 后缀。
+	stSingle, _ := state.DefaultState()
+	stSingle.Server.IPv4 = "198.51.100.7"
+	stSingle.Server.IPv6 = ""
+	stSingle.Server.OutputIPMode = "both"
+	singleRaw, err := RenderClientSingBox(stSingle, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox single-stack: %v", err)
+	}
+	singleDoc := assertClientSingBoxZeroDeprecation(t, singleRaw)
+	for _, item := range singleDoc["outbounds"].([]any) {
+		tag := item.(map[string]any)["tag"].(string)
+		if strings.HasSuffix(tag, "-v4") || strings.HasSuffix(tag, "-v6") {
+			t.Errorf("single-stack degradation must not emit -v4/-v6 suffix, got %q", tag)
+		}
+	}
+}
+
+func TestRenderClientIPv6SwitchAndHy2Brutal(t *testing.T) {
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Server.IPv4 = "198.51.100.7"
+	st.Server.IPv6 = "2001:db8::7"
+	ipv6False := false
+	st.Server.ClientIPv6 = &ipv6False
+	st.Protocols.Hysteria2.IPMode = "both"
+	st.Protocols.Hysteria2.UpMbps = 60
+	st.Protocols.Hysteria2.DownMbps = 250
+
+	sbRaw, err := RenderClientSingBox(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox: %v", err)
+	}
+	sbDoc := assertClientSingBoxZeroDeprecation(t, sbRaw)
+
+	// 验证 TUN 仅配置 IPv4 地址。
+	for _, item := range sbDoc["inbounds"].([]any) {
+		m := item.(map[string]any)
+		if m["type"] == "tun" {
+			addrs := m["address"].([]any)
+			if len(addrs) != 1 || addrs[0] != "172.19.0.1/30" {
+				t.Errorf("expected IPv4-only TUN address when client_ipv6=false, got %+v", addrs)
+			}
+		}
+	}
+	// 验证 FakeIP 省略 inet6_range，且 fakeip 规则仅匹配 A。
+	dnsObj := sbDoc["dns"].(map[string]any)
+	for _, s := range dnsObj["servers"].([]any) {
+		m := s.(map[string]any)
+		if m["type"] == "fakeip" {
+			if _, hasV6 := m["inet6_range"]; hasV6 {
+				t.Errorf("fakeip must omit inet6_range when client_ipv6=false: %+v", m)
+			}
+		}
+	}
+	for _, r := range dnsObj["rules"].([]any) {
+		m := r.(map[string]any)
+		if m["server"] == "dns-fakeip" {
+			qts := m["query_type"].([]any)
+			if len(qts) != 1 || qts[0] != "A" {
+				t.Errorf("fakeip dns rule query_type = %+v, want [A]", qts)
+			}
+		}
+	}
+
+	// 验证单协议 ip_mode=both 与 Brutal up_mbps/down_mbps。
+	var sawHy2V4, sawHy2V6 bool
+	for _, item := range sbDoc["outbounds"].([]any) {
+		m := item.(map[string]any)
+		if m["type"] == "hysteria2" {
+			tag := m["tag"].(string)
+			if strings.HasSuffix(tag, "-v4") {
+				sawHy2V4 = true
+			}
+			if strings.HasSuffix(tag, "-v6") {
+				sawHy2V6 = true
+			}
+			if m["up_mbps"] != float64(60) || m["down_mbps"] != float64(250) {
+				t.Errorf("hysteria2 %s missing Brutal bandwidth: %+v", tag, m)
+			}
+			if _, hasBBR := m["bbr_profile"]; hasBBR {
+				t.Errorf("hysteria2 %s with Brutal should omit bbr_profile", tag)
+			}
+		}
+	}
+	if !sawHy2V4 || !sawHy2V6 {
+		t.Errorf("expected both hysteria2 -v4 and -v6 nodes: v4=%v v6=%v", sawHy2V4, sawHy2V6)
+	}
+
+	// 验证 Mihomo ipv6: false 与 Hy2 Brutal 字符串带宽。
+	mhRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo: %v", err)
+	}
+	var mh map[string]any
+	if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
+		t.Fatalf("yaml.Unmarshal mihomo: %v", err)
+	}
+	if mh["ipv6"] != false || mh["dns"].(map[string]any)["ipv6"] != false {
+		t.Errorf("expected mihomo ipv6=false and dns.ipv6=false")
+	}
+	var sawMihomoBrutal bool
+	for _, rawP := range mh["proxies"].([]any) {
+		pm := rawP.(map[string]any)
+		if pm["type"] == "hysteria2" {
+			if pm["up"] == "60 Mbps" && pm["down"] == "250 Mbps" {
+				sawMihomoBrutal = true
+			}
+		}
+	}
+	if !sawMihomoBrutal {
+		t.Errorf("expected mihomo hysteria2 up/down Brutal strings")
+	}
+}
