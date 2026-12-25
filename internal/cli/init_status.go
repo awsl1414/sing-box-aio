@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -59,6 +60,12 @@ func newInitCommand(opts *Options) *cobra.Command {
 				v := enableKTLS
 				initOpts.EnableKTLS = &v
 			}
+			if !opts.JSON {
+				out := cmd.OutOrStdout()
+				initOpts.OnProgress = func(ev service.ProgressEvent) {
+					_, _ = fmt.Fprintln(out, formatCLIProgressLine(ev))
+				}
+			}
 			res, err := opts.service().Init(cmd.Context(), initOpts)
 			if err != nil {
 				var conflictErr *service.InitPortConflictError
@@ -91,6 +98,52 @@ func newInitCommand(opts *Options) *cobra.Command {
 	f.StringVar(&configPath, "config", "", "sing-box 服务端配置文件路径（默认 /etc/sing-box/config.json）")
 	f.BoolVar(&force, "force", false, "强制覆盖现有配置重新初始化")
 	return cmd
+}
+
+func formatCLIProgressLine(ev service.ProgressEvent) string {
+	ts := ev.Timestamp
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	clock := ts.Local().Format("15:04:05")
+	msg := strings.TrimSpace(ev.Message)
+
+	if ev.StepIndex < 0 || ev.StepTotal <= 0 {
+		if msg == "" {
+			return fmt.Sprintf("         %s", clock)
+		}
+		return fmt.Sprintf("         %s  │ %s", clock, msg)
+	}
+
+	stepTag := fmt.Sprintf("[%d/%d]", ev.StepIndex+1, ev.StepTotal)
+	title := strings.TrimSpace(ev.StepTitle)
+	switch ev.Status {
+	case "running":
+		if msg != "" {
+			return fmt.Sprintf("%s %s  ▸ %s… — %s", stepTag, clock, title, msg)
+		}
+		return fmt.Sprintf("%s %s  ▸ %s…", stepTag, clock, title)
+	case "done":
+		if msg != "" {
+			return fmt.Sprintf("%s %s  ✓ %s：%s", stepTag, clock, title, msg)
+		}
+		return fmt.Sprintf("%s %s  ✓ %s", stepTag, clock, title)
+	case "warn":
+		if msg != "" {
+			return fmt.Sprintf("%s %s  ⚠ %s：%s", stepTag, clock, title, msg)
+		}
+		return fmt.Sprintf("%s %s  ⚠ %s", stepTag, clock, title)
+	case "error":
+		if msg != "" {
+			return fmt.Sprintf("%s %s  ✗ %s：%s", stepTag, clock, title, msg)
+		}
+		return fmt.Sprintf("%s %s  ✗ %s", stepTag, clock, title)
+	default:
+		if msg == "" {
+			return fmt.Sprintf("         %s  │ %s", clock, title)
+		}
+		return fmt.Sprintf("         %s  │ %s", clock, msg)
+	}
 }
 
 func renderInitHumanSummary(w io.Writer, fallbackStatePath string, res *service.InitResult) error {

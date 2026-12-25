@@ -530,8 +530,13 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// 2. 分步进度卡片阻断滚轮操作。
+	// 2. 部署控制台活跃时滚轮回看实时部署日志。
 	if m.busy && len(m.busySteps) > 0 {
+		if delta < 0 {
+			m.busyLogVP.ScrollUp(wheelScrollLines)
+		} else {
+			m.busyLogVP.ScrollDown(wheelScrollLines)
+		}
 		return m, nil
 	}
 

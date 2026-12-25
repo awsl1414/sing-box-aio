@@ -113,12 +113,16 @@ type Model struct {
 	helpID    string
 	lastKey   string
 
-	busy          bool
-	busyWrite     bool
-	busyLabel     string
-	busySteps     []string
-	busyStartedAt time.Time
-	spinner       spinner.Model
+	busy           bool
+	busyWrite      bool
+	busyLabel      string
+	busySteps      []string
+	busyStepStates []busyStepState
+	busyLogs       []string
+	busyLogVP      viewport.Model
+	progressCh     <-chan service.ProgressEvent
+	busyStartedAt  time.Time
+	spinner        spinner.Model
 
 	notice      notice
 	noticeSeq   int
@@ -182,6 +186,7 @@ func NewModel(opts Options) Model {
 	subVP := viewport.New(viewport.WithWidth(80), viewport.WithHeight(14))
 	logVP := viewport.New(viewport.WithWidth(80), viewport.WithHeight(14))
 	ovVP := viewport.New(viewport.WithWidth(80), viewport.WithHeight(12))
+	busyLogVP := viewport.New(viewport.WithWidth(64), viewport.WithHeight(14))
 
 	return Model{
 		opts:         opts,
@@ -199,6 +204,7 @@ func NewModel(opts Options) Model {
 		subViewport:  subVP,
 		logViewport:  logVP,
 		coreOverride: ovVP,
+		busyLogVP:    busyLogVP,
 	}
 }
 
@@ -222,7 +228,16 @@ func (m *Model) beginBusy(label string, steps []string) tea.Cmd {
 	m.busyWrite = true
 	m.busyLabel = label
 	m.busySteps = steps
+	m.busyStepStates = make([]busyStepState, len(steps))
+	for i, title := range steps {
+		m.busyStepStates[i] = busyStepState{title: title, status: "pending"}
+	}
+	m.busyLogs = nil
+	m.busyLogVP.SetContent("")
+	m.busyLogVP.GotoTop()
+	m.progressCh = nil
 	m.busyStartedAt = time.Now()
+	m.syncViewports()
 	if alreadyBusy {
 		return nil
 	}
@@ -238,6 +253,10 @@ func (m *Model) beginRefresh() tea.Cmd {
 	m.busyWrite = false
 	m.busyLabel = "正在刷新状态..."
 	m.busySteps = nil
+	m.busyStepStates = nil
+	m.busyLogs = nil
+	m.busyLogVP.SetContent("")
+	m.progressCh = nil
 	m.busyStartedAt = time.Now()
 	if alreadyBusy {
 		return nil
@@ -250,6 +269,10 @@ func (m *Model) finishBusy() {
 	m.busyWrite = false
 	m.busyLabel = ""
 	m.busySteps = nil
+	m.busyStepStates = nil
+	m.busyLogs = nil
+	m.busyLogVP.SetContent("")
+	m.progressCh = nil
 	m.busyStartedAt = time.Time{}
 }
 
@@ -287,6 +310,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.scheduleBusyTick()
+
+	case initProgressMsg:
+		if !m.busy || m.progressCh == nil {
+			return m, nil
+		}
+		m.applyProgressEvent(msg.event)
+		return m, waitProgressCmd(m.progressCh)
+
+	case initProgressClosedMsg:
+		m.progressCh = nil
+		return m, nil
 
 	case clearNoticeMsg:
 		if msg.seq == m.noticeSeq {
@@ -772,8 +806,7 @@ func (m Model) renderLayout() string {
 		isModal = true
 		body = m.renderInitSuccessCard(w)
 	case m.busy && len(m.busySteps) > 0:
-		isModal = true
-		body = m.renderBusyOverlay(w)
+		body = m.renderBusyConsole(cw)
 	default:
 		switch m.activeTab {
 		case viewDashboard:
@@ -982,21 +1015,348 @@ func (m Model) renderFormOverlay(w int) string {
 	return centerBlock(box, w, max(m.availBodyHeight(), 12))
 }
 
-func (m Model) renderBusyOverlay(w int) string {
+const (
+	maxBusyLogs         = 200
+	progressChanBufSize = 64
+)
+
+type busyConsoleLayout struct {
+	topCardH     int
+	mainH        int
+	isWide       bool
+	leftW        int
+	rightW       int
+	stepsInnerH  int
+	logsInnerH   int
+	stepsShowSub bool
+}
+
+func (m Model) busyConsoleMetrics(ctx layoutContext) busyConsoleLayout {
+	cw := ctx.contentW
+	topCardH := 5
+	if !ctx.isWide {
+		topCardH = 4
+	}
+	stepCount := max(len(m.busyStepStates), len(m.busySteps))
+	mainH := max(ctx.bodyH-topCardH, 2*cardChromeLines+2)
+	if ctx.isWide {
+		leftW, rightW := splitWidths(cw, deployStepsRatio, 0, 0)
+		innerH := max(mainH-cardChromeLines, 1)
+		return busyConsoleLayout{
+			topCardH:     topCardH,
+			mainH:        mainH,
+			isWide:       true,
+			leftW:        leftW,
+			rightW:       rightW,
+			stepsInnerH:  innerH,
+			logsInnerH:   innerH,
+			stepsShowSub: stepCount > 0 && stepCount*2 <= innerH,
+		}
+	}
+
+	stepsInnerH := max(stepCount, 1)
+	maxStepsInner := max(mainH-2*cardChromeLines-2, 1)
+	if stepsInnerH > maxStepsInner {
+		stepsInnerH = maxStepsInner
+	}
+	logsInnerH := max(mainH-(stepsInnerH+cardChromeLines)-cardChromeLines, 1)
+	return busyConsoleLayout{
+		topCardH:     topCardH,
+		mainH:        mainH,
+		isWide:       false,
+		leftW:        cw,
+		rightW:       cw,
+		stepsInnerH:  stepsInnerH,
+		logsInnerH:   logsInnerH,
+		stepsShowSub: false,
+	}
+}
+
+func sendProgressNonBlocking(ch chan service.ProgressEvent, ev service.ProgressEvent) {
+	select {
+	case ch <- ev:
+		return
+	default:
+	}
+	// 缓冲满时丢弃最旧一条，保证后台部署 goroutine 永不被慢 UI 阻塞。
+	select {
+	case <-ch:
+	default:
+	}
+	select {
+	case ch <- ev:
+	default:
+	}
+}
+
+func waitProgressCmd(ch <-chan service.ProgressEvent) tea.Cmd {
+	if ch == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		ev, ok := <-ch
+		if !ok {
+			return initProgressClosedMsg{}
+		}
+		return initProgressMsg{event: ev}
+	}
+}
+
+func (m *Model) applyProgressEvent(ev service.ProgressEvent) {
+	ts := ev.Timestamp
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+
+	if ev.StepIndex >= 0 {
+		for len(m.busyStepStates) <= ev.StepIndex {
+			idx := len(m.busyStepStates)
+			title := ev.StepTitle
+			if idx < len(m.busySteps) && m.busySteps[idx] != "" {
+				title = m.busySteps[idx]
+			}
+			m.busyStepStates = append(m.busyStepStates, busyStepState{
+				title:  title,
+				status: "pending",
+			})
+		}
+		st := &m.busyStepStates[ev.StepIndex]
+		if ev.StepTitle != "" {
+			st.title = ev.StepTitle
+		}
+		switch ev.Status {
+		case "running":
+			st.status = "running"
+			if st.startedAt.IsZero() {
+				st.startedAt = ts
+			}
+			if msg := strings.TrimSpace(ev.Message); msg != "" {
+				st.detail = msg
+			}
+		case "done", "warn", "error":
+			st.status = ev.Status
+			if !st.startedAt.IsZero() {
+				st.elapsed = max(ts.Sub(st.startedAt), 0)
+			}
+			if msg := strings.TrimSpace(ev.Message); msg != "" {
+				st.detail = msg
+			}
+		}
+	}
+
+	line := formatBusyLogLine(ev, ts)
+	if line != "" {
+		wasAtBottom := len(m.busyLogs) == 0 || m.busyLogVP.AtBottom()
+		m.busyLogs = append(m.busyLogs, line)
+		if len(m.busyLogs) > maxBusyLogs {
+			m.busyLogs = m.busyLogs[len(m.busyLogs)-maxBusyLogs:]
+		}
+		wrapW := max(m.busyLogVP.Width(), 24)
+		m.busyLogVP.SetContent(wrapTextVisual(strings.Join(m.busyLogs, "\n"), wrapW))
+		if wasAtBottom {
+			m.busyLogVP.GotoBottom()
+		}
+	}
+}
+
+func formatBusyLogLine(ev service.ProgressEvent, ts time.Time) string {
+	clock := ts.Local().Format("15:04:05")
+	msg := strings.TrimSpace(ev.Message)
+	title := strings.TrimSpace(ev.StepTitle)
+	sym := "·"
+	switch ev.Status {
+	case "running":
+		sym = "▸"
+	case "done":
+		sym = "✓"
+	case "warn":
+		sym = "⚠"
+	case "error":
+		sym = "✗"
+	}
+	if ev.StepIndex >= 0 && ev.Status != "log" {
+		if msg != "" {
+			return fmt.Sprintf("[%s] %s %s：%s", clock, sym, title, msg)
+		}
+		return fmt.Sprintf("[%s] %s %s", clock, sym, title)
+	}
+	if msg == "" {
+		return ""
+	}
+	return fmt.Sprintf("[%s] %s %s", clock, sym, msg)
+}
+
+func (m Model) busyStepList() []busyStepState {
+	if len(m.busyStepStates) > 0 {
+		return m.busyStepStates
+	}
+	out := make([]busyStepState, len(m.busySteps))
+	for i, s := range m.busySteps {
+		out[i] = busyStepState{title: s, status: "pending"}
+	}
+	return out
+}
+
+func (m Model) renderBusyConsole(cw int) string {
+	ctx := m.layoutContext()
+	bc := m.busyConsoleMetrics(ctx)
+	steps := m.busyStepList()
+	total := max(len(steps), 1)
+	doneCount := 0
+	runningTitle := ""
+	for _, st := range steps {
+		switch st.status {
+		case "done", "warn":
+			doneCount++
+		case "running":
+			if runningTitle == "" {
+				runningTitle = st.title
+			}
+		}
+	}
+	pct := 0
+	if len(steps) > 0 {
+		pct = doneCount * 100 / total
+	}
+
 	elapsed := 0
 	if !m.busyStartedAt.IsZero() {
 		elapsed = int(time.Since(m.busyStartedAt).Seconds())
 	}
-	lines := []string{
-		fmt.Sprintf("%s %s", m.spinner.View(), m.theme.cardTitle.Render(m.busyLabel)),
-		m.theme.muted.Render(fmt.Sprintf("已用时 %ds · 请勿关闭终端", elapsed)),
-		"",
+
+	topInnerW := max(cw-cardHorizChrome, 20)
+	titleLeft := fmt.Sprintf("%s %s", m.spinner.View(), m.theme.cardTitle.Render(m.busyLabel))
+	elapsedRight := m.theme.muted.Render(fmt.Sprintf("已用时 %ds", elapsed))
+	if !bc.isWide {
+		elapsedRight = m.theme.muted.Render(fmt.Sprintf("%ds", elapsed))
 	}
-	for i, step := range m.busySteps {
-		lines = append(lines, m.theme.rowIdle.Render(fmt.Sprintf("%d. %s", i+1, step)))
+	topGap := max(topInnerW-lipgloss.Width(titleLeft)-lipgloss.Width(elapsedRight), 1)
+	headerRow := truncateVisual(titleLeft+strings.Repeat(" ", topGap)+elapsedRight, topInnerW)
+
+	progressSuffix := fmt.Sprintf("  %d/%d · %d%%", doneCount, len(steps), pct)
+	if !bc.isWide {
+		progressSuffix = fmt.Sprintf(" %d/%d · %d%% · 请勿关闭终端", doneCount, len(steps), pct)
 	}
-	box := m.zones.mark("modal:box", m.theme.modal.Width(min(max(w-8, 48), 76)).Render(strings.Join(lines, "\n")))
-	return centerBlock(box, w, max(m.availBodyHeight(), 12))
+	barW := max(topInnerW-lipgloss.Width(progressSuffix)-1, 10)
+	if !bc.isWide {
+		barW = max(topInnerW-lipgloss.Width(progressSuffix), 8)
+	}
+	filled := 0
+	if len(steps) > 0 {
+		filled = barW * doneCount / total
+	}
+	if filled > barW {
+		filled = barW
+	}
+	barStr := m.theme.accent.Render(strings.Repeat("█", filled)) +
+		m.theme.muted.Render(strings.Repeat("░", barW-filled)) +
+		m.theme.cardTitle.Render(progressSuffix)
+
+	var topLines []string
+	if bc.isWide {
+		warnRow := m.theme.warnText.Render("⚠ 部署进行中，请勿关闭终端")
+		if runningTitle != "" {
+			warnRow += m.theme.muted.Render(" · 当前阶段：" + runningTitle)
+		}
+		topLines = []string{headerRow, barStr, truncateVisual(warnRow, topInnerW)}
+	} else {
+		topLines = []string{headerRow, truncateVisual(barStr, topInnerW)}
+	}
+	topCard := m.theme.renderCardSized("", strings.Join(topLines, "\n"), cw, bc.topCardH, true)
+
+	// 左栏（宽屏 42%）/ 上卡（窄屏）：部署阶段进度。
+	stepsInnerW := viewportContentWidth(bc.leftW)
+	var stepLines []string
+	for i, st := range steps {
+		var icon string
+		var badge string
+		var titleStyle lipgloss.Style
+		switch st.status {
+		case "done":
+			icon = m.theme.okText.Render("✓")
+			titleStyle = m.theme.rowIdle
+			badge = m.theme.okText.Render(formatStepDuration(st.elapsed, "完成"))
+		case "running":
+			icon = m.spinner.View()
+			titleStyle = m.theme.accent
+			dur := time.Duration(0)
+			if !st.startedAt.IsZero() {
+				dur = time.Since(st.startedAt)
+			}
+			badge = m.theme.accent.Render(formatStepDuration(dur, "进行中"))
+		case "warn":
+			icon = m.theme.warnText.Render("⚠")
+			titleStyle = m.theme.warnText
+			badge = m.theme.warnText.Render("警告")
+		case "error":
+			icon = m.theme.errText.Render("✗")
+			titleStyle = m.theme.errText
+			badge = m.theme.errText.Render("失败")
+		default:
+			icon = m.theme.muted.Render("○")
+			titleStyle = m.theme.muted
+			badge = m.theme.muted.Render("等待")
+		}
+		prefix := fmt.Sprintf("%s %d. ", icon, i+1)
+		badgeW := lipgloss.Width(badge)
+		prefixW := lipgloss.Width(prefix)
+		titleMaxW := max(stepsInnerW-prefixW-badgeW-2, 8)
+		titleTxt := titleStyle.Render(truncateVisual(st.title, titleMaxW))
+		rowLeft := prefix + titleTxt
+		rowGap := max(stepsInnerW-lipgloss.Width(rowLeft)-badgeW, 1)
+		stepLines = append(stepLines, truncateVisual(rowLeft+strings.Repeat(" ", rowGap)+badge, stepsInnerW))
+
+		if bc.stepsShowSub {
+			subText := strings.TrimSpace(st.detail)
+			if subText == "" {
+				if st.status == "running" {
+					subText = "正在执行…"
+				} else {
+					subText = "等待前置步骤完成"
+				}
+			}
+			stepLines = append(stepLines, m.theme.muted.Render("   "+truncateVisual(subText, max(stepsInnerW-3, 8))))
+		}
+	}
+	stepsBody := clampLinesCount(strings.Join(stepLines, "\n"), bc.stepsInnerH)
+
+	// 右栏（宽屏 58%）/ 下卡（窄屏）：实时滚动日志。
+	logsTitle := "实时部署日志"
+	if len(m.busyLogs) > 0 {
+		logsTitle = fmt.Sprintf("实时部署日志（%d 条）", len(m.busyLogs))
+	}
+	var logsBody string
+	if len(m.busyLogs) == 0 {
+		logsBody = centerBlock(m.theme.muted.Render("等待真实部署事件输出…"), viewportContentWidth(bc.rightW), bc.logsInnerH)
+	} else {
+		logsBody = clampLinesCount(m.busyLogVP.View(), bc.logsInnerH)
+	}
+	if pad := bc.logsInnerH - lipgloss.Height(logsBody); pad > 0 {
+		logsBody += strings.Repeat("\n", pad)
+	}
+
+	stepsPane := paneSpec{title: "部署阶段进度", body: stepsBody, active: false}
+	logsPane := paneSpec{title: logsTitle, body: logsBody, active: true}
+	var splitBlock string
+	if bc.isWide {
+		splitBlock = renderSplitPanes(m.theme, cw, bc.mainH, deployStepsRatio, stepsPane, logsPane)
+	} else {
+		splitBlock = renderSplitPanes(m.theme, cw, 0, deployStepsRatio, stepsPane, logsPane)
+	}
+	return topCard + "\n" + splitBlock
+}
+
+func formatStepDuration(d time.Duration, fallback string) string {
+	if d <= 0 {
+		return fallback
+	}
+	if d < 100*time.Millisecond {
+		return "<0.1s"
+	}
+	if d < 10*time.Second {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	return fmt.Sprintf("%ds", int(d.Seconds()))
 }
 
 func (m Model) renderInitSuccessCard(w int) string {
@@ -1037,6 +1397,15 @@ func (m *Model) syncViewports() {
 	if m.form != nil {
 		m.form.setWidth(m.width)
 		m.form.setHeight(m.height)
+	}
+
+	// 部署控制台实时日志视口尺寸与 renderBusyConsole 共享同一布局度量。
+	bc := m.busyConsoleMetrics(ctx)
+	newLogW := viewportContentWidth(bc.rightW)
+	m.busyLogVP.SetWidth(newLogW)
+	m.busyLogVP.SetHeight(bc.logsInnerH)
+	if len(m.busyLogs) > 0 {
+		m.busyLogVP.SetContent(wrapTextVisual(strings.Join(m.busyLogs, "\n"), max(newLogW, 24)))
 	}
 }
 

@@ -306,6 +306,61 @@ func (s *Service) syncCoreBinaryPath(st *state.State) {
 // 初始化与全景状态
 // ============================================================
 
+// ProgressEvent 描述初始化部署期间的单条真实进度或日志事件。
+type ProgressEvent struct {
+	StepIndex int       `json:"step_index"` // 0..StepTotal-1；-1 表示纯日志行
+	StepTotal int       `json:"step_total"`
+	StepTitle string    `json:"step_title"`
+	Status    string    `json:"status"` // "running" | "done" | "warn" | "error" | "log"
+	Message   string    `json:"message"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+// InitProgressSteps 定义 Service.Init 按真实执行顺序发射的 6 个部署阶段标题。
+var InitProgressSteps = [6]string{
+	"检查端口可用性",
+	"探测服务器环境与公网网络",
+	"安装与校验 sing-box 内核",
+	"生成内置安全证书与协议凭据",
+	"渲染服务端配置并静态校验",
+	"同步防火墙并启动代理与订阅服务",
+}
+
+func emitProgress(fn func(ProgressEvent), ev ProgressEvent) {
+	if fn == nil {
+		return
+	}
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now()
+	}
+	fn(ev)
+}
+
+func emitInitStep(fn func(ProgressEvent), idx int, status, msg string) {
+	if fn == nil {
+		return
+	}
+	title := ""
+	if idx >= 0 && idx < len(InitProgressSteps) {
+		title = InitProgressSteps[idx]
+	}
+	emitProgress(fn, ProgressEvent{
+		StepIndex: idx,
+		StepTotal: len(InitProgressSteps),
+		StepTitle: title,
+		Status:    status,
+		Message:   msg,
+	})
+}
+
+func shortDigestPrefix(s string, n int) string {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) <= n || n <= 0 {
+		return trimmed
+	}
+	return trimmed[:n]
+}
+
 // InitOptions 控制一键初始化行为。
 type InitOptions struct {
 	Force            bool
@@ -329,6 +384,8 @@ type InitOptions struct {
 	SkipCoreInstall  bool
 	// PortAvailable 为可注入的端口可用性探测钩子；为空时默认尝试 net.Listen 并立即关闭。
 	PortAvailable func(network string, port int) bool
+	// OnProgress 在各真实阶段推进与关键明细产生时被回调；为 nil 时零开销且完全向后兼容。
+	OnProgress func(ProgressEvent)
 }
 
 // InitResult 汇总一键初始化执行结果。
@@ -352,6 +409,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	onProgress := opts.OnProgress
 
 	var st *state.State
 	if s.deps.Store != nil {
@@ -380,18 +438,39 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 		return nil, err
 	}
 
-	// 前置全端口冲突检测必须在探测外网、安装内核、生成证书、落盘 state.json 与启服务之前完成。
+	// Step 0: 前置全端口冲突检测必须在探测外网、安装内核、生成证书、落盘 state.json 与启服务之前完成。
+	candidates := buildInitPortCandidates(st)
+	portLabels := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		portLabels = append(portLabels, fmt.Sprintf("%d/%s", c.port, c.network))
+	}
+	portListText := strings.Join(portLabels, ", ")
+	emitInitStep(onProgress, 0, "running", "待检测端口: "+portListText)
+
 	conflicts, err := detectInitPortConflicts(st, s.portAvailableFunc(opts.PortAvailable))
 	if err != nil {
+		emitInitStep(onProgress, 0, "error", err.Error())
 		return nil, err
 	}
 	var portWarnings []string
 	if len(conflicts) > 0 {
+		conflictParts := make([]string, 0, len(conflicts))
+		for _, c := range conflicts {
+			conflictParts = append(conflictParts, fmt.Sprintf("%s %d/%s", c.DisplayName, c.Port, c.Network))
+		}
+		conflictSummary := strings.Join(conflictParts, ", ")
 		if !opts.AutoResolvePorts {
 			conflictErr := &InitPortConflictError{Conflicts: conflicts}
+			emitInitStep(onProgress, 0, "error", "检测到端口冲突: "+conflictSummary)
 			return nil, app.ValidationError("port_in_use", conflictErr.Error(), conflictErr)
 		}
 		portWarnings = applyInitPortConflictResolutions(st, conflicts)
+		for _, warn := range portWarnings {
+			emitInitStep(onProgress, 0, "log", warn)
+		}
+		emitInitStep(onProgress, 0, "warn", "存在冲突并已按授权调整: "+conflictSummary)
+	} else {
+		emitInitStep(onProgress, 0, "done", "全部端口可用: "+portListText)
 	}
 
 	if sni := strings.TrimSpace(opts.SelfSignSNI); sni != "" {
@@ -403,10 +482,13 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	st.Certificates.SelfSigned.CertPath = filepath.Join(certDir, "self.pem")
 	st.Certificates.SelfSigned.KeyPath = filepath.Join(certDir, "self.key")
 
+	// Step 1: 探测服务器环境与公网网络。
+	emitInitStep(onProgress, 1, "running", "正在识别系统架构、公网地址与防火墙类型")
 	probeOpts := s.deps.ProbeOptions
 	probeOpts.DetectGeo = true
 	hostInfo, err := s.deps.HostProber(ctx, probeOpts)
 	if err != nil {
+		emitInitStep(onProgress, 1, "error", fmt.Sprintf("探测宿主机环境失败: %v", err))
 		return nil, app.SystemError("init_probe_failed", fmt.Sprintf("探测宿主机环境失败: %v", err), err)
 	}
 	st.Server.IPv4 = hostInfo.PublicIPv4
@@ -436,6 +518,57 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	}
 	st.Server.KTLSEnabled = opts.EnableKTLS != nil && *opts.EnableKTLS && hostInfo.KTLSSupported
 
+	if onProgress != nil {
+		osLabel := strings.TrimSpace(strings.TrimSpace(hostInfo.OSName + " " + hostInfo.OSVersion))
+		if osLabel == "" {
+			osLabel = "Linux"
+		}
+		archLabel := firstNonEmpty(hostInfo.Arch, "unknown")
+		fwLabel := "未检测到"
+		if s.deps.Firewall != nil {
+			if b := strings.TrimSpace(string(s.deps.Firewall.Backend())); b != "" {
+				fwLabel = b
+			}
+		}
+		emitInitStep(onProgress, 1, "log", fmt.Sprintf("系统与防火墙: %s (%s) · 防火墙=%s", osLabel, archLabel, fwLabel))
+
+		var ipParts []string
+		if v4 := strings.TrimSpace(hostInfo.PublicIPv4); v4 != "" {
+			ipParts = append(ipParts, "IPv4 "+v4)
+		}
+		if v6 := strings.TrimSpace(hostInfo.PublicIPv6); v6 != "" {
+			ipParts = append(ipParts, "IPv6 "+v6)
+		}
+		addrSummary := strings.Join(ipParts, " · ")
+		if addrSummary == "" {
+			addrSummary = "未检测到公网 IP"
+		}
+		var geoParts []string
+		for _, g := range []string{st.Server.GeoCountry, st.Server.GeoRegion, st.Server.GeoASN, st.Server.GeoOrg} {
+			if trimmed := strings.TrimSpace(g); trimmed != "" {
+				geoParts = append(geoParts, trimmed)
+			}
+		}
+		if len(geoParts) > 0 {
+			emitInitStep(onProgress, 1, "log", fmt.Sprintf("公网网络: %s（%s）", addrSummary, strings.Join(geoParts, " / ")))
+		} else {
+			emitInitStep(onProgress, 1, "log", "公网网络: "+addrSummary)
+		}
+		if isIPv6Only {
+			if st.Server.NAT64Enabled {
+				emitInitStep(onProgress, 1, "log", fmt.Sprintf("检测到纯 IPv6 环境，已开启 NAT64 兼容（DNS64: %s）", st.Server.NAT64DNS))
+			} else {
+				emitInitStep(onProgress, 1, "log", "检测到纯 IPv6 环境（已按参数关闭 NAT64 兼容）")
+			}
+		}
+		summaryParts := []string{fmt.Sprintf("%s (%s)", osLabel, archLabel)}
+		if addrSummary != "" {
+			summaryParts = append(summaryParts, addrSummary)
+		}
+		summaryParts = append(summaryParts, fwLabel)
+		emitInitStep(onProgress, 1, "done", strings.Join(summaryParts, " · "))
+	}
+
 	res := &InitResult{
 		Host:       hostInfo,
 		ConfigPath: configPathOf(st),
@@ -445,17 +578,27 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 		res.StatePath = s.deps.Store.Path()
 	}
 
+	// Step 2: 安装与校验 sing-box 内核。
+	emitInitStep(onProgress, 2, "running", "正在检测本地 sing-box 内核")
 	s.syncCoreBinaryPath(st)
 	if s.deps.Core != nil {
 		ver, verErr := s.deps.Core.Version(ctx)
 		needInstall := opts.ForceInstallCore || verErr != nil || !ver.AtLeast(core.MinVersion)
 		if needInstall && !opts.SkipCoreInstall {
+			targetDesc := "官方最新稳定版"
+			if v := strings.TrimSpace(opts.CoreVersion); v != "" {
+				targetDesc = "v" + strings.TrimPrefix(v, "v")
+			} else if opts.CoreBeta {
+				targetDesc = "最新测试版"
+			}
+			emitInitStep(onProgress, 2, "log", fmt.Sprintf("正在下载并校验官方 sing-box 内核（%s）", targetDesc))
 			installRes, installErr := s.deps.Core.Install(ctx, core.InstallOptions{
 				Version: opts.CoreVersion,
 				Beta:    opts.CoreBeta,
 				Arch:    hostInfo.Arch,
 			})
 			if installErr != nil {
+				emitInitStep(onProgress, 2, "error", fmt.Sprintf("安装 sing-box 内核失败: %v", installErr))
 				return nil, fmt.Errorf("安装 sing-box 内核失败: %w", installErr)
 			}
 			st.Core.Version = installRes.Version
@@ -464,14 +607,24 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 			}
 			res.CoreInstalled = true
 			res.CoreVersion = installRes.Version
+			binPath := firstNonEmpty(installRes.BinaryPath, st.Core.BinaryPath)
+			emitInitStep(onProgress, 2, "log", fmt.Sprintf("内核已就绪: v%s（%s）", strings.TrimPrefix(installRes.Version, "v"), binPath))
+			emitInitStep(onProgress, 2, "done", fmt.Sprintf("已安装 v%s · %s", strings.TrimPrefix(installRes.Version, "v"), binPath))
 		} else if verErr == nil {
 			st.Core.Version = ver.String()
 			res.CoreVersion = ver.String()
+			emitInitStep(onProgress, 2, "done", fmt.Sprintf("复用已有内核 v%s · %s", strings.TrimPrefix(ver.String(), "v"), st.Core.BinaryPath))
 		} else {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("跳过内核安装，当前探测结果: %v", verErr))
+			emitInitStep(onProgress, 2, "log", fmt.Sprintf("跳过安装（当前探测结果: %v）", verErr))
+			emitInitStep(onProgress, 2, "warn", "已跳过内核安装，请确认宿主机已安装 sing-box >= 1.14")
 		}
+	} else {
+		emitInitStep(onProgress, 2, "warn", "未配置内核管理器，跳过安装与校验")
 	}
 
+	// Step 3: 生成内置安全证书与协议凭据。
+	emitInitStep(onProgress, 3, "running", "正在生成 ECDSA P-256 自签证书与默认协议凭据")
 	ssRes, err := s.deps.SelfSign(cert.SelfSignOptions{
 		SNI:       st.Certificates.SelfSigned.SNI,
 		ValidDays: cert.DefaultSelfSignedValidDays,
@@ -480,42 +633,74 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 		Now:       s.now,
 	})
 	if err != nil {
+		emitInitStep(onProgress, 3, "error", fmt.Sprintf("生成 ECDSA P-256 自签证书失败: %v", err))
 		return nil, fmt.Errorf("生成 ECDSA P-256 自签证书失败: %w", err)
 	}
 	st.Certificates.SelfSigned.SHA256 = ssRes.SHA256
 	st.Certificates.SelfSigned.PubKeySHA256 = ssRes.PubKeySHA256
 	res.SelfSignedSHA256 = ssRes.SHA256
+	emitInitStep(onProgress, 3, "log", fmt.Sprintf("ECDSA P-256 自签证书已生成: SNI=%s · 指纹=%s…", st.Certificates.SelfSigned.SNI, shortDigestPrefix(ssRes.SHA256, 12)))
+	emitInitStep(onProgress, 3, "log", fmt.Sprintf("Reality 密钥对已就绪: SNI=%s · 公钥=%s…", st.Protocols.VLESSReality.SNI, shortDigestPrefix(st.Protocols.VLESSReality.PublicKey, 12)))
+	emitInitStep(onProgress, 3, "log", fmt.Sprintf("主力协议端口: VLESS-Reality:%d/tcp · Hysteria2:%d/udp · AnyTLS:%d/tcp", st.Protocols.VLESSReality.Port, st.Protocols.Hysteria2.Port, st.Protocols.AnyTLS.Port))
+	emitInitStep(onProgress, 3, "done", fmt.Sprintf("证书 SNI=%s · 3 个主力协议凭据就绪", st.Certificates.SelfSigned.SNI))
 
+	// Step 4: 渲染服务端配置并静态校验。
+	emitInitStep(onProgress, 4, "running", fmt.Sprintf("正在写入 state.json 与 %s 并执行 sing-box check", configPathOf(st)))
 	applyRes, err := s.ApplyWithOptions(ctx, st, ApplyOptions{SkipReload: true, SkipSubRefresh: true})
 	if err != nil {
+		emitInitStep(onProgress, 4, "error", fmt.Sprintf("渲染或校验配置失败: %v", err))
 		return nil, err
 	}
 	res.Apply = applyRes
 	res.EnabledProtocols = enabledProtocolNames(st)
+	if res.StatePath != "" {
+		emitInitStep(onProgress, 4, "log", "已写入状态文件: "+res.StatePath)
+	}
+	emitInitStep(onProgress, 4, "log", fmt.Sprintf("已写入服务端配置 %s 并通过 sing-box check 静态校验", applyRes.ConfigPath))
+	emitInitStep(onProgress, 4, "done", fmt.Sprintf("静态校验通过 · 已启用 %d 个主力协议", len(res.EnabledProtocols)))
+
+	// Step 5: 同步防火墙并启动代理与订阅服务。
+	emitInitStep(onProgress, 5, "running", "正在同步防火墙并启动代理与订阅服务")
+	if applyRes.FirewallSynced {
+		emitInitStep(onProgress, 5, "log", fmt.Sprintf("防火墙（%s）独立表/链精准放行已同步", applyRes.FirewallBackend))
+	} else if s.deps.Firewall == nil {
+		emitInitStep(onProgress, 5, "log", "未检测到可托管防火墙后端，已跳过放行同步")
+	}
 
 	if s.deps.ServiceManager != nil {
 		sbSpec := sys.DefaultSingBoxServiceSpec(st.Core.BinaryPath, configPathOf(st))
 		if err := s.deps.ServiceManager.Install(ctx, sbSpec); err != nil {
+			emitInitStep(onProgress, 5, "error", fmt.Sprintf("安装 sing-box 服务单元失败: %v", err))
 			return nil, app.SystemError("init_install_singbox_failed", fmt.Sprintf("安装 sing-box 服务单元失败: %v", err), err)
 		}
 		if err := s.deps.ServiceManager.Start(ctx, sys.SingBoxServiceName); err != nil {
+			emitInitStep(onProgress, 5, "error", fmt.Sprintf("启动 sing-box 服务失败: %v", err))
 			return nil, app.SystemError("init_start_singbox_failed", fmt.Sprintf("启动 sing-box 服务失败: %v", err), err)
 		}
 		if err := s.probeServiceHealth(ctx, st); err != nil {
+			emitInitStep(onProgress, 5, "error", fmt.Sprintf("sing-box 启动后探活失败: %v", err))
 			return nil, app.SystemError("init_probe_singbox_failed", fmt.Sprintf("sing-box 启动后探活失败: %v", err), err)
 		}
 		res.SingBoxStarted = true
+		emitInitStep(onProgress, 5, "log", "sing-box 服务已启动并通过探活")
 
 		if st.Subscription.Server.Enabled {
 			subSpec := sys.DefaultSubServerServiceSpec(s.selfBinaryPath(), res.StatePath)
 			if err := s.deps.ServiceManager.Install(ctx, subSpec); err != nil {
+				emitInitStep(onProgress, 5, "error", fmt.Sprintf("安装订阅服务单元失败: %v", err))
 				return nil, app.SystemError("init_install_sub_failed", fmt.Sprintf("安装订阅服务单元失败: %v", err), err)
 			}
 			if err := s.deps.ServiceManager.Start(ctx, sys.SubServerServiceName); err != nil {
+				emitInitStep(onProgress, 5, "error", fmt.Sprintf("启动订阅服务失败: %v", err))
 				return nil, app.SystemError("init_start_sub_failed", fmt.Sprintf("启动订阅服务失败: %v", err), err)
 			}
 			res.SubServerStarted = true
+			emitInitStep(onProgress, 5, "log", fmt.Sprintf("内置订阅服务已启动（监听 %s）", st.Subscription.Server.Listen))
+		} else {
+			emitInitStep(onProgress, 5, "log", "已按配置禁用内置订阅服务")
 		}
+	} else {
+		emitInitStep(onProgress, 5, "log", "未配置服务管理器，跳过服务安装与启动")
 	}
 
 	if s.deps.ScheduleManager != nil {
@@ -524,8 +709,10 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 				execCmd := buildScheduleExec(s.selfBinaryPath(), res.StatePath, "cert sync")
 				if err := s.deps.ScheduleManager.SetSchedule(ctx, sys.CertSyncScheduleName, interval, execCmd); err != nil {
 					res.Warnings = append(res.Warnings, fmt.Sprintf("配置证书定时同步失败: %v", err))
+					emitInitStep(onProgress, 5, "log", fmt.Sprintf("⚠ 配置证书定时同步失败: %v", err))
 				} else {
 					res.SchedulesConfigured = append(res.SchedulesConfigured, sys.CertSyncScheduleName)
+					emitInitStep(onProgress, 5, "log", "已配置证书定时同步任务")
 				}
 			}
 		}
@@ -534,12 +721,29 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 				execCmd := buildScheduleExec(s.selfBinaryPath(), res.StatePath, "route ruleset sync")
 				if err := s.deps.ScheduleManager.SetSchedule(ctx, sys.RulesetSyncScheduleName, interval, execCmd); err != nil {
 					res.Warnings = append(res.Warnings, fmt.Sprintf("配置规则集定时同步失败: %v", err))
+					emitInitStep(onProgress, 5, "log", fmt.Sprintf("⚠ 配置规则集定时同步失败: %v", err))
 				} else {
 					res.SchedulesConfigured = append(res.SchedulesConfigured, sys.RulesetSyncScheduleName)
+					emitInitStep(onProgress, 5, "log", "已配置规则集定时同步任务")
 				}
 			}
 		}
 	}
+
+	var doneParts []string
+	if applyRes.FirewallSynced {
+		doneParts = append(doneParts, "防火墙("+applyRes.FirewallBackend+")")
+	}
+	if res.SingBoxStarted {
+		doneParts = append(doneParts, "sing-box 已启动")
+	}
+	if res.SubServerStarted {
+		doneParts = append(doneParts, "订阅服务("+st.Subscription.Server.Listen+") 已启动")
+	}
+	if len(doneParts) == 0 {
+		doneParts = append(doneParts, "服务同步步骤完成")
+	}
+	emitInitStep(onProgress, 5, "done", strings.Join(doneParts, " · "))
 
 	return res, nil
 }

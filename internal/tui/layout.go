@@ -34,6 +34,7 @@ const (
 	routeListRatio    = 0.54
 	routeTunnelRatio  = 0.50
 	coreDetailRatio   = 0.52
+	deployStepsRatio  = 0.42
 	subFormatBarRows  = 2 // 格式标签行 + 空行
 )
 

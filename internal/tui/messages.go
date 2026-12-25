@@ -70,6 +70,20 @@ type busyTickMsg struct {
 	startedAt time.Time
 }
 
+type busyStepState struct {
+	title     string
+	status    string // "pending" | "running" | "done" | "warn" | "error"
+	startedAt time.Time
+	elapsed   time.Duration
+	detail    string
+}
+
+type initProgressMsg struct {
+	event service.ProgressEvent
+}
+
+type initProgressClosedMsg struct{}
+
 type logsLoadedMsg struct {
 	content string
 	err     error

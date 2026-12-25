@@ -217,9 +217,14 @@ func (m *Model) invokeModalCallback(owner *Model, fn func() tea.Cmd) tea.Cmd {
 		m.busyWrite = owner.busyWrite
 		m.busyLabel = owner.busyLabel
 		m.busySteps = owner.busySteps
+		m.busyStepStates = owner.busyStepStates
+		m.busyLogs = owner.busyLogs
+		m.busyLogVP = owner.busyLogVP
+		m.progressCh = owner.progressCh
 		m.busyStartedAt = owner.busyStartedAt
 		owner.busy = false
 		owner.busyWrite = false
+		owner.progressCh = nil
 	}
 	return cmd
 }
