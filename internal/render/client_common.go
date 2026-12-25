@@ -1,0 +1,339 @@
+package render
+
+import (
+	"fmt"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/awsl1414/sing-box-aio/internal/app"
+	"github.com/awsl1414/sing-box-aio/internal/routing"
+	"github.com/awsl1414/sing-box-aio/internal/state"
+)
+
+const (
+	// DefaultClientMixedPort 是客户端本地 mixed 入站的默认监听端口。
+	DefaultClientMixedPort = 7890
+
+	// DefaultURLTestURL 是客户端自动测速组默认探活地址。
+	DefaultURLTestURL = "https://www.gstatic.com/generate_204"
+
+	// DefaultProxyHTTPClientTag 是客户端经代理下载远程规则集时的显式 HTTP 客户端标签。
+	DefaultProxyHTTPClientTag = "http-client-proxy"
+
+	// ClientFakeIPRulesetTag 是客户端 DNS 防污染规则集的逻辑名。
+	ClientFakeIPRulesetTag = "fakeip-filter"
+)
+
+// ClientRenderOptions 控制客户端订阅渲染（Sing-box 1.14+ JSON、Mihomo YAML、分享 URI / Base64 / QR）。
+type ClientRenderOptions struct {
+	// ServerAddress 显式覆盖节点连接地址；留空时按 state.Server.PreferOutputIP 从 IPv4/IPv6 选择。
+	ServerAddress string
+	// PublicBaseURL 为 sub-server 对外可达基础 URL（如 https://sub.example.com），用于 mirror == "self-hosted"。
+	PublicBaseURL string
+	// Protocols 仅渲染指定协议名列表；留空表示输出全部已启用协议。
+	Protocols []string
+	// NodePrefix 可选节点名称前缀；留空时使用 state.Server.HostnameTag。
+	NodePrefix string
+	// RuleSetOverrides 可选覆盖指定逻辑规则集的下载 URL。
+	RuleSetOverrides map[string]string
+}
+
+func validateClientState(st *state.State) error {
+	if st == nil {
+		return app.ValidationError("state_nil", "state must not be nil", nil)
+	}
+	if err := st.Validate(); err != nil {
+		return app.ValidationError("state_invalid", fmt.Sprintf("validate state: %v", err), err)
+	}
+	return nil
+}
+
+func resolveClientServerAddr(st *state.State, opts ClientRenderOptions) string {
+	if addr := strings.TrimSpace(opts.ServerAddress); addr != "" {
+		return addr
+	}
+	v4 := strings.TrimSpace(st.Server.IPv4)
+	v6 := strings.TrimSpace(st.Server.IPv6)
+	if st.Server.PreferOutputIP == "v6" && v6 != "" {
+		return v6
+	}
+	if v4 != "" {
+		return v4
+	}
+	if v6 != "" {
+		return v6
+	}
+	return "127.0.0.1"
+}
+
+func nodeLabel(st *state.State, opts ClientRenderOptions, suffix string) string {
+	prefix := strings.TrimSpace(opts.NodePrefix)
+	if prefix == "" {
+		prefix = strings.TrimSpace(st.Server.HostnameTag)
+	}
+	if prefix == "" {
+		return suffix
+	}
+	return prefix + "-" + suffix
+}
+
+func formatHostPort(host string, port int) string {
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+// resolveClientCertInfo 解析节点引用的 TLS 证书 SNI 与可用于客户端钉扎的 SHA-256 指纹（小写无冒号）。
+// 原生 ACME / Origin CA provider 由公信或指定 CA 签发，不附加本地自签指纹钉扎。
+func resolveClientCertInfo(st *state.State, certRef string) (sni string, sha256Hex string) {
+	ref := strings.TrimSpace(certRef)
+	if ref == "" || ref == "self_signed" {
+		ss := st.Certificates.SelfSigned
+		return strings.TrimSpace(ss.SNI), normalizeSHA256Hex(ss.SHA256)
+	}
+	for _, p := range st.Certificates.Providers {
+		if p.Tag == ref {
+			if len(p.Domains) > 0 {
+				return strings.TrimSpace(p.Domains[0]), ""
+			}
+			return "", ""
+		}
+	}
+	for _, m := range st.Certificates.Managed {
+		if m.Tag == ref {
+			return "", normalizeSHA256Hex(m.SHA256)
+		}
+	}
+	return "", ""
+}
+
+func normalizeSHA256Hex(raw string) string {
+	cleaned := strings.ReplaceAll(strings.TrimSpace(raw), ":", "")
+	return strings.ToLower(cleaned)
+}
+
+// normalizeHopPortsDash 将 "20000:30000" 形式的端口段统一规范化为 sing-box / Mihomo / Hy2 URI 要求的连字符形式 "20000-30000"。
+func normalizeHopPortsDash(ports []string) []string {
+	if len(ports) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ports))
+	for _, p := range ports {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		out = append(out, strings.ReplaceAll(trimmed, ":", "-"))
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// resolveHopIntervals 根据 hop_interval_max 推导兼容 sing-box 1.14 的 (hop_interval, hop_interval_max) 对，确保 max >= interval。
+func resolveHopIntervals(hopIntervalMax string) (interval, maxInterval string) {
+	maxStr := strings.TrimSpace(hopIntervalMax)
+	if maxStr == "" {
+		return "", ""
+	}
+	d, err := time.ParseDuration(maxStr)
+	if err != nil || d <= 0 {
+		return "30s", maxStr
+	}
+	if d < 30*time.Second {
+		return maxStr, maxStr
+	}
+	return "30s", maxStr
+}
+
+func normalizeProtoName(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "vless_reality", "vless-reality", "reality":
+		return "vless_reality"
+	case "hysteria2", "hy2", "hysteria-2":
+		return "hysteria2"
+	case "anytls":
+		return "anytls"
+	case "tuic_v5", "tuic-v5", "tuic":
+		return "tuic_v5"
+	case "vmess_ws", "vmess-ws", "vmess":
+		return "vmess_ws"
+	case "naive", "naiveproxy":
+		return "naive"
+	case "shadowtls_ss2022", "shadowtls-ss2022", "shadowtls", "ss2022", "ss":
+		return "shadowtls_ss2022"
+	case "vless_httpupgrade_ech", "vless-httpupgrade-ech", "httpupgrade", "ech":
+		return "vless_httpupgrade_ech"
+	case "cloudflared", "cf", "tunnel":
+		return "cloudflared"
+	default:
+		return strings.ToLower(strings.TrimSpace(name))
+	}
+}
+
+func buildProtocolFilter(opts ClientRenderOptions) map[string]bool {
+	if len(opts.Protocols) == 0 {
+		return nil
+	}
+	filter := make(map[string]bool, len(opts.Protocols))
+	for _, p := range opts.Protocols {
+		if norm := normalizeProtoName(p); norm != "" {
+			filter[norm] = true
+		}
+	}
+	if len(filter) == 0 {
+		return nil
+	}
+	return filter
+}
+
+func allowsProto(filter map[string]bool, name string) bool {
+	if filter == nil {
+		return true
+	}
+	return filter[name]
+}
+
+func collectClientRuleSetTags(st *state.State) []string {
+	seen := make(map[string]struct{})
+	tags := make([]string, 0, 12)
+	add := func(tag string) {
+		t := strings.TrimSpace(tag)
+		if t == "" {
+			return
+		}
+		if _, ok := seen[t]; ok {
+			return
+		}
+		seen[t] = struct{}{}
+		tags = append(tags, t)
+	}
+	add(ClientFakeIPRulesetTag)
+	for _, r := range routing.EffectiveClientRules(st) {
+		for _, tag := range r.RuleSets {
+			add(tag)
+		}
+	}
+	slices.Sort(tags)
+	return tags
+}
+
+func resolveClientRulesets(st *state.State, opts ClientRenderOptions, tags []string) ([]routing.ResolvedRuleset, error) {
+	baseURL := strings.TrimSpace(opts.PublicBaseURL)
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(st.Subscription.Server.PublicURL)
+	}
+	out := make([]routing.ResolvedRuleset, 0, len(tags))
+	for _, tag := range tags {
+		if opts.RuleSetOverrides != nil {
+			if override := strings.TrimSpace(opts.RuleSetOverrides[tag]); override != "" {
+				kind := routing.KindDomain
+				if def, ok := routing.LookupLogicalRuleset(tag); ok {
+					kind = def.Kind
+				}
+				out = append(out, routing.ResolvedRuleset{
+					LogicalName: tag,
+					Kind:        kind,
+					SRSURL:      override,
+					MRSURL:      override,
+				})
+				continue
+			}
+		}
+		rs, err := routing.ResolveRuleset(tag, st.Routing.Ruleset, baseURL, st.Subscription.Server.Token)
+		if err != nil {
+			return nil, fmt.Errorf("resolve client ruleset %q: %w", tag, err)
+		}
+		out = append(out, rs)
+	}
+	return out, nil
+}
+
+func resolveCloudflaredParams(st *state.State) (host, edgeAddr, uuid, wsPath, transport string, ok bool) {
+	cf := st.Tunnel.Cloudflared
+	if !cf.Enabled || strings.TrimSpace(cf.Domain) == "" {
+		return "", "", "", "", "", false
+	}
+	host = strings.TrimSpace(cf.Domain)
+	edgeAddr = strings.TrimSpace(cf.CDNAddress)
+	if edgeAddr == "" {
+		edgeAddr = "cloudflare-ech.com"
+	}
+	switch {
+	case st.Protocols.VMessWS.Enabled && strings.TrimSpace(st.Protocols.VMessWS.UUID) != "":
+		p := strings.TrimSpace(st.Protocols.VMessWS.Path)
+		if p == "" {
+			p = "/ws"
+		}
+		return host, edgeAddr, st.Protocols.VMessWS.UUID, p, "vmess-ws", true
+	case st.Protocols.VLESSHTTPUpgradeECH.Enabled && strings.TrimSpace(st.Protocols.VLESSHTTPUpgradeECH.UUID) != "":
+		p := strings.TrimSpace(st.Protocols.VLESSHTTPUpgradeECH.Path)
+		if p == "" {
+			p = "/hu"
+		}
+		return host, edgeAddr, st.Protocols.VLESSHTTPUpgradeECH.UUID, p, "vless-httpupgrade", true
+	default:
+		u := strings.TrimSpace(st.Protocols.VLESSReality.UUID)
+		if u == "" {
+			u = strings.TrimSpace(st.Protocols.VMessWS.UUID)
+		}
+		if u == "" {
+			return "", "", "", "", "", false
+		}
+		return host, edgeAddr, u, "/ws", "vless-ws", true
+	}
+}
+
+func normalizeClientFinalPolicy(st *state.State) string {
+	switch strings.ToLower(strings.TrimSpace(st.Routing.ClientProfile.FinalPolicy)) {
+	case routing.OutboundDirect:
+		return routing.OutboundDirect
+	default:
+		return routing.OutboundProxy
+	}
+}
+
+func presetServiceGroups(st *state.State) []string {
+	seen := make(map[string]struct{})
+	var groups []string
+	for _, r := range routing.EffectiveClientRules(st) {
+		if r.Source != routing.SourcePreset {
+			continue
+		}
+		ob := strings.TrimSpace(r.Outbound)
+		if ob == "" || ob == routing.OutboundDirect || ob == routing.OutboundProxy || ob == routing.OutboundReject || ob == routing.OutboundBlock {
+			continue
+		}
+		if _, ok := seen[ob]; ok {
+			continue
+		}
+		seen[ob] = struct{}{}
+		groups = append(groups, ob)
+	}
+	return groups
+}
+
+func isIPRuleset(tag string) bool {
+	if def, ok := routing.LookupLogicalRuleset(tag); ok {
+		return def.Kind == routing.KindIP
+	}
+	return strings.HasSuffix(strings.ToLower(tag), "ip")
+}
+
+func buildClientTLS(serverName, sha256Hex string, alpn []string) map[string]any {
+	tls := map[string]any{
+		"enabled": true,
+	}
+	if serverName != "" {
+		tls["server_name"] = serverName
+	}
+	if len(alpn) > 0 {
+		tls["alpn"] = alpn
+	}
+	if sha256Hex != "" {
+		tls["certificate_sha256"] = []string{sha256Hex}
+	}
+	return tls
+}

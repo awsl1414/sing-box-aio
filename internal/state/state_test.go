@@ -305,6 +305,34 @@ func TestValidateBoundaries(t *testing.T) {
 			wantErr: true,
 			errSub:  "tls_mode",
 		},
+		{
+			name: "subscription cert_ref required when enabled and tls_mode is cert_ref",
+			mutate: func(s *State) {
+				s.Subscription.Server.Enabled = true
+				s.Subscription.Server.TLSMode = "cert_ref"
+				s.Subscription.Server.CertRef = ""
+			},
+			wantErr: true,
+			errSub:  "cert_ref",
+		},
+		{
+			name: "subscription cert_ref accepted when set",
+			mutate: func(s *State) {
+				s.Subscription.Server.Enabled = true
+				s.Subscription.Server.TLSMode = "cert_ref"
+				s.Subscription.Server.CertRef = "managed-sub"
+			},
+			wantErr: false,
+		},
+		{
+			name: "subscription empty cert_ref allowed when disabled",
+			mutate: func(s *State) {
+				s.Subscription.Server.Enabled = false
+				s.Subscription.Server.TLSMode = "cert_ref"
+				s.Subscription.Server.CertRef = ""
+			},
+			wantErr: false,
+		},
 	}
 
 	for _, tc := range tests {

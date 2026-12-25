@@ -324,6 +324,7 @@ type SubServerConfig struct {
 	Listen    string `json:"listen"`
 	Token     string `json:"token"`
 	TLSMode   string `json:"tls_mode"`
+	CertRef   string `json:"cert_ref"`
 	PublicURL string `json:"public_url"`
 }
 

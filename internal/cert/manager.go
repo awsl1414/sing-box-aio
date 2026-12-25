@@ -613,7 +613,9 @@ func (m *Manager) BoundTargets(st *state.State, tag string) []string {
 	if st.Protocols.VLESSHTTPUpgradeECH.CertRef == tag {
 		targets = append(targets, "vless_httpupgrade_ech")
 	}
-	if tag == SelfSignedRef && st.Subscription.Server.TLSMode == "self_signed" {
+	if tag == SelfSignedRef && (st.Subscription.Server.TLSMode == "self_signed" || (st.Subscription.Server.TLSMode == "cert_ref" && st.Subscription.Server.CertRef == tag)) {
+		targets = append(targets, "sub-server")
+	} else if tag != SelfSignedRef && st.Subscription.Server.TLSMode == "cert_ref" && st.Subscription.Server.CertRef == tag {
 		targets = append(targets, "sub-server")
 	}
 	return targets
@@ -654,11 +656,16 @@ func (m *Manager) Bind(st *state.State, target, tag string) error {
 	case "vless_httpupgrade_ech":
 		st.Protocols.VLESSHTTPUpgradeECH.CertRef = tag
 	case "sub-server":
-		if tag != SelfSignedRef {
-			// state.SubServerConfig 尚未定义 cert_ref 字段，避免伪造未持久化绑定。
-			return app.ValidationError("cert_sub_server_ref_unsupported", "state.subscription.server 尚未定义 cert_ref 字段，当前 sub-server 仅支持绑定 self_signed", nil)
+		if resolved.Kind == "provider" {
+			return app.ValidationError("cert_sub_server_provider_unsupported", "sub-server 仅支持绑定 self_signed 或本地/托管证书（managed），不支持原生 provider", nil)
 		}
-		st.Subscription.Server.TLSMode = "self_signed"
+		if resolved.Kind == "self_signed" {
+			st.Subscription.Server.TLSMode = "self_signed"
+			st.Subscription.Server.CertRef = SelfSignedRef
+		} else {
+			st.Subscription.Server.TLSMode = "cert_ref"
+			st.Subscription.Server.CertRef = tag
+		}
 	default:
 		return app.ValidationError("cert_bind_invalid_target", fmt.Sprintf("不支持绑定证书的目标 %q", target), nil)
 	}
@@ -721,7 +728,7 @@ func (m *Manager) enabledBoundTargets(st *state.State, tag string) []string {
 	if st.Protocols.VLESSHTTPUpgradeECH.Enabled && st.Protocols.VLESSHTTPUpgradeECH.CertRef == tag {
 		targets = append(targets, "vless_httpupgrade_ech")
 	}
-	if tag == SelfSignedRef && st.Subscription.Server.Enabled && st.Subscription.Server.TLSMode == "self_signed" {
+	if st.Subscription.Server.Enabled && ((tag == SelfSignedRef && st.Subscription.Server.TLSMode == "self_signed") || (st.Subscription.Server.TLSMode == "cert_ref" && st.Subscription.Server.CertRef == tag)) {
 		targets = append(targets, "sub-server")
 	}
 	return targets
@@ -834,5 +841,11 @@ func clearCertRef(st *state.State, tag string) {
 	}
 	if st.Protocols.VLESSHTTPUpgradeECH.CertRef == tag {
 		st.Protocols.VLESSHTTPUpgradeECH.CertRef = ""
+	}
+	if st.Subscription.Server.CertRef == tag {
+		st.Subscription.Server.CertRef = ""
+		if st.Subscription.Server.TLSMode == "cert_ref" {
+			st.Subscription.Server.TLSMode = "none"
+		}
 	}
 }
