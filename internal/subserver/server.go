@@ -1,0 +1,702 @@
+package subserver
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/awsl1414/sing-box-aio/internal/cert"
+	"github.com/awsl1414/sing-box-aio/internal/render"
+	"github.com/awsl1414/sing-box-aio/internal/routing"
+	"github.com/awsl1414/sing-box-aio/internal/state"
+)
+
+const (
+	contentTypeJSON = "application/json; charset=utf-8"
+	contentTypeYAML = "text/yaml; charset=utf-8"
+	contentTypeText = "text/plain; charset=utf-8"
+	contentTypeBin  = "application/octet-stream"
+
+	defaultReadHeaderTimeout = 5 * time.Second
+	defaultReadTimeout       = 15 * time.Second
+	defaultWriteTimeout      = 30 * time.Second
+	defaultIdleTimeout       = 60 * time.Second
+)
+
+var validRuleFilePattern = regexp.MustCompile(`^[a-z0-9_-]+\.(srs|mrs)$`)
+
+// Options 配置独立 HTTP/TLS 订阅守护服务。
+type Options struct {
+	// InitialState 可直接注入初始状态（主要用于单测或已加载状态场景）；留空时从 Store 加载。
+	InitialState *state.State
+	// DefaultServerAddress 可选覆盖节点连接地址。
+	DefaultServerAddress string
+	// DefaultPublicBaseURL 可选覆盖 self-hosted 规则集的默认公开 URL。
+	DefaultPublicBaseURL string
+	// RuleSetOverrides 可选覆盖规则集下载 URL。
+	RuleSetOverrides map[string]string
+}
+
+type subSnapshot struct {
+	state       *state.State
+	token       string
+	tlsMode     string
+	certRef     string
+	publicURL   string
+	cacheDir    string
+	mirror      string
+	singboxJSON []byte
+	mihomoYAML  []byte
+	linksTXT    []byte
+	base64TXT   []byte
+}
+
+type cachedCert struct {
+	certPath  string
+	keyPath   string
+	certMtime time.Time
+	certSize  int64
+	keyMtime  time.Time
+	keySize   int64
+	tlsCert   *tls.Certificate
+}
+
+type cachedRuleETag struct {
+	modTime time.Time
+	size    int64
+	etag    string
+}
+
+// Server 实现独立的轻量 HTTP/TLS 订阅分发与 /rules/<token>/ 自托管规则集服务。
+type Server struct {
+	store   *state.Store
+	certMgr *cert.Manager
+	opts    Options
+
+	mu       sync.RWMutex
+	snapshot *subSnapshot
+	httpSrv  *http.Server
+
+	certMu     sync.RWMutex
+	cachedCert *cachedCert
+
+	etagMu    sync.RWMutex
+	etagCache map[string]cachedRuleETag
+}
+
+// New 创建并初始化订阅服务实例。
+func New(store *state.Store, certMgr *cert.Manager, opts Options) (*Server, error) {
+	if certMgr == nil {
+		certMgr = cert.NewManager()
+	}
+	s := &Server{
+		store:     store,
+		certMgr:   certMgr,
+		opts:      opts,
+		etagCache: make(map[string]cachedRuleETag),
+	}
+
+	var st *state.State
+	var err error
+	if opts.InitialState != nil {
+		st = opts.InitialState
+	} else if store != nil {
+		st, err = store.Load()
+		if err != nil {
+			return nil, fmt.Errorf("load initial subscription state: %w", err)
+		}
+	} else {
+		return nil, errors.New("subserver requires either store or Options.InitialState")
+	}
+
+	if err := s.Refresh(st); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Handler 返回实现严格鉴权与路由的 HTTP Handler。
+func (s *Server) Handler() http.Handler {
+	return s
+}
+
+// Refresh 使用新状态重建内存快照并热更新预渲染订阅缓存。
+func (s *Server) Refresh(st *state.State) error {
+	if st == nil {
+		return errors.New("subserver refresh state must not be nil")
+	}
+	cloned, err := cloneState(st)
+	if err != nil {
+		return fmt.Errorf("clone state for subserver: %w", err)
+	}
+	if err := cloned.Validate(); err != nil {
+		return fmt.Errorf("validate state for subserver: %w", err)
+	}
+
+	cacheDir := strings.TrimSpace(cloned.Routing.Ruleset.CacheDir)
+	if cacheDir == "" {
+		cacheDir = routing.DefaultCacheDir
+	}
+	publicURL := strings.TrimRight(strings.TrimSpace(s.opts.DefaultPublicBaseURL), "/")
+	if publicURL == "" {
+		publicURL = strings.TrimRight(strings.TrimSpace(cloned.Subscription.Server.PublicURL), "/")
+	}
+	mirror := strings.ToLower(strings.TrimSpace(cloned.Routing.Ruleset.Mirror))
+
+	snap := &subSnapshot{
+		state:     cloned,
+		token:     strings.TrimSpace(cloned.Subscription.Server.Token),
+		tlsMode:   strings.ToLower(strings.TrimSpace(cloned.Subscription.Server.TLSMode)),
+		certRef:   strings.TrimSpace(cloned.Subscription.Server.CertRef),
+		publicURL: publicURL,
+		cacheDir:  cacheDir,
+		mirror:    mirror,
+	}
+
+	baseOpts := s.renderOptions(publicURL)
+	links, err := render.RenderShareLinks(cloned, baseOpts)
+	if err != nil {
+		return fmt.Errorf("render share links cache: %w", err)
+	}
+	snap.linksTXT = []byte(strings.Join(links, "\n") + "\n")
+	b64, err := render.RenderBase64Subscription(cloned, baseOpts)
+	if err != nil {
+		return fmt.Errorf("render base64 cache: %w", err)
+	}
+	snap.base64TXT = []byte(b64)
+
+	// self-hosted 且未配置固定 public_url（如 behind_proxy）时延迟到请求期按转发头渲染。
+	if mirror != routing.MirrorSelfHosted || publicURL != "" {
+		sbRaw, err := render.RenderClientSingBox(cloned, baseOpts)
+		if err != nil {
+			return fmt.Errorf("render sing-box client cache: %w", err)
+		}
+		mhRaw, err := render.RenderClientMihomo(cloned, baseOpts)
+		if err != nil {
+			return fmt.Errorf("render mihomo client cache: %w", err)
+		}
+		snap.singboxJSON = sbRaw
+		snap.mihomoYAML = mhRaw
+	}
+
+	s.mu.Lock()
+	s.snapshot = snap
+	s.mu.Unlock()
+
+	// 清理已失效的证书缓存元数据，避免引用变更后仍命中旧路径。
+	if snap.tlsMode != "self_signed" && snap.tlsMode != "cert_ref" {
+		s.certMu.Lock()
+		s.cachedCert = nil
+		s.certMu.Unlock()
+	}
+	return nil
+}
+
+// Reload 从底层 state.Store 重新加载状态并刷新内存缓存。
+func (s *Server) Reload() error {
+	if s.store == nil {
+		return errors.New("subserver store is nil")
+	}
+	st, err := s.store.Load()
+	if err != nil {
+		return fmt.Errorf("reload state from store: %w", err)
+	}
+	return s.Refresh(st)
+}
+
+// TLSConfig 根据当前模式返回支持证书热加载的 *tls.Config；非 TLS 模式返回 nil。
+func (s *Server) TLSConfig() *tls.Config {
+	snap := s.currentSnapshot()
+	if snap == nil {
+		return nil
+	}
+	if snap.tlsMode != "self_signed" && snap.tlsMode != "cert_ref" {
+		return nil
+	}
+	return &tls.Config{
+		MinVersion:     tls.VersionTLS12,
+		GetCertificate: s.GetCertificate,
+	}
+}
+
+// GetCertificate 在每次 TLS 握手时检查磁盘证书的 mtime/size，变更时自动热加载新证书。
+func (s *Server) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	snap := s.currentSnapshot()
+	if snap == nil {
+		return nil, errors.New("subserver state not initialized")
+	}
+
+	var ref string
+	switch snap.tlsMode {
+	case "self_signed":
+		ref = cert.SelfSignedRef
+	case "cert_ref":
+		ref = snap.certRef
+	default:
+		return nil, fmt.Errorf("subserver tls_mode %q does not use server TLS certificate", snap.tlsMode)
+	}
+
+	resolved, err := s.certMgr.ResolveCertRef(snap.state, ref)
+	if err != nil {
+		return nil, fmt.Errorf("resolve subserver cert %q: %w", ref, err)
+	}
+	if resolved.Kind == "provider" {
+		return nil, fmt.Errorf("subserver cert %q is a runtime provider without local PEM files", ref)
+	}
+	if strings.TrimSpace(resolved.CertPath) == "" || strings.TrimSpace(resolved.KeyPath) == "" {
+		return nil, fmt.Errorf("subserver cert %q missing cert_path or key_path", ref)
+	}
+
+	cInfo, err := os.Stat(resolved.CertPath)
+	if err != nil {
+		return nil, fmt.Errorf("stat subserver cert %s: %w", resolved.CertPath, err)
+	}
+	kInfo, err := os.Stat(resolved.KeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("stat subserver key %s: %w", resolved.KeyPath, err)
+	}
+
+	s.certMu.RLock()
+	cc := s.cachedCert
+	if cc != nil &&
+		cc.certPath == resolved.CertPath &&
+		cc.keyPath == resolved.KeyPath &&
+		cc.certMtime.Equal(cInfo.ModTime()) &&
+		cc.certSize == cInfo.Size() &&
+		cc.keyMtime.Equal(kInfo.ModTime()) &&
+		cc.keySize == kInfo.Size() {
+		out := cc.tlsCert
+		s.certMu.RUnlock()
+		return out, nil
+	}
+	s.certMu.RUnlock()
+
+	pair, err := tls.LoadX509KeyPair(resolved.CertPath, resolved.KeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("load subserver tls keypair (%s, %s): %w", resolved.CertPath, resolved.KeyPath, err)
+	}
+
+	s.certMu.Lock()
+	s.cachedCert = &cachedCert{
+		certPath:  resolved.CertPath,
+		keyPath:   resolved.KeyPath,
+		certMtime: cInfo.ModTime(),
+		certSize:  cInfo.Size(),
+		keyMtime:  kInfo.ModTime(),
+		keySize:   kInfo.Size(),
+		tlsCert:   &pair,
+	}
+	s.certMu.Unlock()
+	return &pair, nil
+}
+
+// ListenAndServe 根据当前 state.Subscription.Server.Listen 与 TLSMode 启动订阅服务，直至 ctx 取消或出错。
+func (s *Server) ListenAndServe(ctx context.Context) error {
+	snap := s.currentSnapshot()
+	if snap == nil {
+		return errors.New("subserver state not initialized")
+	}
+	addr := strings.TrimSpace(snap.state.Subscription.Server.Listen)
+	if addr == "" {
+		return errors.New("subscription.server.listen must not be empty")
+	}
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", addr, err)
+	}
+
+	if tlsCfg := s.TLSConfig(); tlsCfg != nil {
+		ln = tls.NewListener(ln, tlsCfg)
+	}
+
+	srv := &http.Server{
+		Handler:           s,
+		ReadHeaderTimeout: defaultReadHeaderTimeout,
+		ReadTimeout:       defaultReadTimeout,
+		WriteTimeout:      defaultWriteTimeout,
+		IdleTimeout:       defaultIdleTimeout,
+	}
+
+	s.mu.Lock()
+	s.httpSrv = srv
+	s.mu.Unlock()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Serve(ln)
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.Shutdown(shutdownCtx)
+		if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+// Shutdown 优雅关闭正在运行的 HTTP/TLS 订阅服务。
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.mu.RLock()
+	srv := s.httpSrv
+	s.mu.RUnlock()
+	if srv == nil {
+		return nil
+	}
+	return srv.Shutdown(ctx)
+}
+
+// ServeHTTP 实现严格鉴权、UA 内容协商、显式格式路由与自托管规则集分发；所有未匹配或非法请求均返回 404。
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.NotFound(w, r)
+		return
+	}
+
+	snap := s.currentSnapshot()
+	if snap == nil || snap.token == "" {
+		http.NotFound(w, r)
+		return
+	}
+
+	// 检查原始编码路径，阻断 %2e%2e 或未归一化的路径穿越请求。
+	rawPath := r.URL.RawPath
+	if rawPath == "" {
+		rawPath = r.URL.Path
+	}
+	if strings.Contains(strings.ToLower(rawPath), "%2e") || strings.Contains(rawPath, "..") || strings.Contains(rawPath, `\`) {
+		http.NotFound(w, r)
+		return
+	}
+
+	path := r.URL.Path
+	switch {
+	case strings.HasPrefix(path, "/sub/"):
+		s.handleSub(w, r, snap, strings.TrimPrefix(path, "/sub/"))
+	case strings.HasPrefix(path, "/rules/"):
+		s.handleRules(w, r, snap, strings.TrimPrefix(path, "/rules/"))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s *Server) handleSub(w http.ResponseWriter, r *http.Request, snap *subSnapshot, rest string) {
+	if rest == "" || strings.HasPrefix(rest, "/") {
+		http.NotFound(w, r)
+		return
+	}
+
+	parts := strings.Split(rest, "/")
+	if len(parts) > 2 {
+		http.NotFound(w, r)
+		return
+	}
+	if !constantTimeEqual(parts[0], snap.token) {
+		http.NotFound(w, r)
+		return
+	}
+
+	format := ""
+	disposition := ""
+	if len(parts) == 1 {
+		format = negotiateFormat(r.Header.Get("User-Agent"))
+	} else {
+		switch parts[1] {
+		case "singbox.json":
+			format = "singbox"
+			disposition = `inline; filename="singbox.json"`
+		case "mihomo.yaml":
+			format = "mihomo"
+			disposition = `inline; filename="mihomo.yaml"`
+		case "links.txt":
+			format = "links"
+			disposition = `inline; filename="links.txt"`
+		case "base64.txt":
+			format = "base64"
+			disposition = `inline; filename="base64.txt"`
+		default:
+			http.NotFound(w, r)
+			return
+		}
+	}
+
+	baseURL := s.resolveRequestPublicBaseURL(r, snap)
+	var body []byte
+	var contentType string
+	var err error
+
+	switch format {
+	case "singbox":
+		contentType = contentTypeJSON
+		if snap.singboxJSON != nil && (snap.mirror != routing.MirrorSelfHosted || baseURL == snap.publicURL) {
+			body = snap.singboxJSON
+		} else {
+			body, err = render.RenderClientSingBox(snap.state, s.renderOptions(baseURL))
+		}
+	case "mihomo":
+		contentType = contentTypeYAML
+		if snap.mihomoYAML != nil && (snap.mirror != routing.MirrorSelfHosted || baseURL == snap.publicURL) {
+			body = snap.mihomoYAML
+		} else {
+			body, err = render.RenderClientMihomo(snap.state, s.renderOptions(baseURL))
+		}
+	case "links":
+		contentType = contentTypeText
+		body = snap.linksTXT
+	default:
+		contentType = contentTypeText
+		body = snap.base64TXT
+	}
+
+	if err != nil {
+		http.Error(w, "render subscription failed", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-store")
+	if disposition != "" {
+		w.Header().Set("Content-Disposition", disposition)
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(body)
+	}
+}
+
+func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, snap *subSnapshot, rest string) {
+	parts := strings.Split(rest, "/")
+	if len(parts) != 2 {
+		http.NotFound(w, r)
+		return
+	}
+	if !constantTimeEqual(parts[0], snap.token) {
+		http.NotFound(w, r)
+		return
+	}
+	fileName := parts[1]
+	if !validRuleFilePattern.MatchString(fileName) {
+		http.NotFound(w, r)
+		return
+	}
+
+	cleanDir := filepath.Clean(snap.cacheDir)
+	target := filepath.Clean(filepath.Join(cleanDir, fileName))
+	if filepath.Dir(target) != cleanDir {
+		http.NotFound(w, r)
+		return
+	}
+
+	info, err := os.Stat(target)
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+
+	etag, err := s.ruleETag(target, info)
+	if err != nil {
+		http.Error(w, "read ruleset failed", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.Header().Set("Content-Type", contentTypeBin)
+
+	if matchETag(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	data, err := os.ReadFile(target)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(data)
+	}
+}
+
+func (s *Server) ruleETag(path string, info os.FileInfo) (string, error) {
+	s.etagMu.RLock()
+	if cached, ok := s.etagCache[path]; ok && cached.modTime.Equal(info.ModTime()) && cached.size == info.Size() {
+		s.etagMu.RUnlock()
+		return cached.etag, nil
+	}
+	s.etagMu.RUnlock()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+
+	s.etagMu.Lock()
+	s.etagCache[path] = cachedRuleETag{
+		modTime: info.ModTime(),
+		size:    info.Size(),
+		etag:    etag,
+	}
+	s.etagMu.Unlock()
+	return etag, nil
+}
+
+func (s *Server) renderOptions(publicBaseURL string) render.ClientRenderOptions {
+	return render.ClientRenderOptions{
+		ServerAddress:    s.opts.DefaultServerAddress,
+		PublicBaseURL:    publicBaseURL,
+		RuleSetOverrides: s.opts.RuleSetOverrides,
+	}
+}
+
+func (s *Server) resolveRequestPublicBaseURL(r *http.Request, snap *subSnapshot) string {
+	if snap.tlsMode == "behind_proxy" {
+		if base := deriveForwardedBaseURL(r); base != "" {
+			return base
+		}
+	}
+	if snap.publicURL != "" {
+		return snap.publicURL
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if host := sanitizeHostHeader(r.Host); host != "" {
+		return scheme + "://" + host
+	}
+	return ""
+}
+
+func deriveForwardedBaseURL(r *http.Request) string {
+	rawProto := firstHeaderValue(r.Header.Get("X-Forwarded-Proto"))
+	rawHost := firstHeaderValue(r.Header.Get("X-Forwarded-Host"))
+	if rawProto == "" && rawHost == "" {
+		return ""
+	}
+	proto := strings.ToLower(rawProto)
+	if proto != "http" && proto != "https" {
+		if r.TLS != nil {
+			proto = "https"
+		} else {
+			proto = "http"
+		}
+	}
+	host := sanitizeHostHeader(rawHost)
+	if host == "" {
+		host = sanitizeHostHeader(r.Host)
+	}
+	if host == "" {
+		return ""
+	}
+	return proto + "://" + host
+}
+
+func firstHeaderValue(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	first, _, _ := strings.Cut(raw, ",")
+	return strings.TrimSpace(first)
+}
+
+func sanitizeHostHeader(raw string) string {
+	h := strings.TrimSpace(raw)
+	if h == "" {
+		return ""
+	}
+	if strings.ContainsAny(h, " \t\r\n/\\?#@") {
+		return ""
+	}
+	u, err := url.Parse("http://" + h)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Host
+}
+
+func negotiateFormat(userAgent string) string {
+	ua := strings.ToLower(userAgent)
+	for _, kw := range []string{"sing-box", "sfa", "sfi", "sfm", "sfw", "sfl"} {
+		if strings.Contains(ua, kw) {
+			return "singbox"
+		}
+	}
+	for _, kw := range []string{"clash", "mihomo", "stash", "meta"} {
+		if strings.Contains(ua, kw) {
+			return "mihomo"
+		}
+	}
+	return "base64"
+}
+
+func constantTimeEqual(a, b string) bool {
+	if len(a) != len(b) || len(a) == 0 {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func matchETag(header, etag string) bool {
+	if header == "" || etag == "" {
+		return false
+	}
+	for _, part := range strings.Split(header, ",") {
+		candidate := strings.TrimSpace(part)
+		if candidate == "*" {
+			return true
+		}
+		candidate = strings.TrimPrefix(candidate, "W/")
+		if candidate == etag {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) currentSnapshot() *subSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.snapshot
+}
+
+func cloneState(st *state.State) (*state.State, error) {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return nil, err
+	}
+	var cp state.State
+	if err := json.Unmarshal(raw, &cp); err != nil {
+		return nil, err
+	}
+	if cp.CustomOverride == nil {
+		cp.CustomOverride = map[string]any{}
+	}
+	return &cp, nil
+}

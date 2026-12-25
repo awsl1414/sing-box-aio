@@ -949,20 +949,39 @@ func TestLocalModesBindingsWarningsAndRemoveProtection(t *testing.T) {
 	err = mgr.Remove(st, "self_signed", false)
 	assertAppErrorCode(t, err, "cert_builtin_protected")
 
-	err = mgr.Bind(st, "sub-server", "local-copy")
-	assertAppErrorCode(t, err, "cert_sub_server_ref_unsupported")
-
-	// sub-server 绑定 self_signed 应出现在 BoundTargets
+	// sub-server 绑定托管证书应切换 tls_mode 为 cert_ref 并记录 cert_ref，且受删除引用保护。
+	if err := mgr.Bind(st, "sub-server", "local-copy"); err != nil {
+		t.Fatalf("Bind sub-server local-copy failed: %v", err)
+	}
+	if st.Subscription.Server.TLSMode != "cert_ref" || st.Subscription.Server.CertRef != "local-copy" {
+		t.Errorf("unexpected sub-server cert binding: mode=%q ref=%q", st.Subscription.Server.TLSMode, st.Subscription.Server.CertRef)
+	}
+	if targets := mgr.BoundTargets(st, "local-copy"); !contains(targets, "sub-server") {
+		t.Errorf("expected sub-server in BoundTargets(local-copy), got %v", targets)
+	}
+	// sub-server 拒绝绑定原生 provider。
+	err = mgr.Bind(st, "sub-server", "acme-main")
+	assertAppErrorCode(t, err, "cert_sub_server_provider_unsupported")
+	// 恢复 self_signed 绑定以验证 BoundTargets(self_signed)。
+	if err := mgr.Bind(st, "sub-server", "self_signed"); err != nil {
+		t.Fatalf("Bind sub-server self_signed failed: %v", err)
+	}
 	if targets := mgr.BoundTargets(st, "self_signed"); !contains(targets, "sub-server") {
 		t.Errorf("expected sub-server in BoundTargets(self_signed), got %v", targets)
 	}
 
-	// force 删除应清理条目并清除悬空引用
+	// 再次绑定 local-copy 后执行 force 删除，确认悬空 cert_ref 被清空。
+	if err := mgr.Bind(st, "sub-server", "local-copy"); err != nil {
+		t.Fatalf("re-bind sub-server local-copy failed: %v", err)
+	}
 	if err := mgr.Remove(st, "local-copy", true); err != nil {
 		t.Fatalf("force Remove failed: %v", err)
 	}
 	if st.Protocols.Hysteria2.CertRef != "" {
 		t.Errorf("expected hysteria2.cert_ref cleared after force remove, got %q", st.Protocols.Hysteria2.CertRef)
+	}
+	if st.Subscription.Server.CertRef != "" || st.Subscription.Server.TLSMode != "none" {
+		t.Errorf("expected sub-server cert_ref cleared and tls_mode reset to none, got mode=%q ref=%q", st.Subscription.Server.TLSMode, st.Subscription.Server.CertRef)
 	}
 }
 

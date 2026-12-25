@@ -218,10 +218,14 @@ func (s *State) validateRouting() error {
 }
 
 func (s *State) validateSubscription() error {
-	switch s.Subscription.Server.TLSMode {
+	srv := s.Subscription.Server
+	switch srv.TLSMode {
 	case "", "none", "self_signed", "cert_ref", "behind_proxy":
 	default:
-		return fmt.Errorf("%w: subscription.server.tls_mode %q is invalid", ErrValidation, s.Subscription.Server.TLSMode)
+		return fmt.Errorf("%w: subscription.server.tls_mode %q is invalid", ErrValidation, srv.TLSMode)
+	}
+	if srv.Enabled && srv.TLSMode == "cert_ref" && strings.TrimSpace(srv.CertRef) == "" {
+		return fmt.Errorf("%w: subscription.server.cert_ref must not be empty when tls_mode is \"cert_ref\" and sub-server is enabled", ErrValidation)
 	}
 	return nil
 }
