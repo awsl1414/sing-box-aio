@@ -195,21 +195,21 @@ func (m *Model) runInitCmd(opts service.InitOptions) tea.Cmd {
 }
 
 func (m *Model) runInitCmdWithNotes(opts service.InitOptions, preWarnings []string) tea.Cmd {
-	steps := []string{"检测服务器环境与公网网络"}
-	if !opts.SkipCoreInstall {
-		steps = append(steps, "自动下载并安装 sing-box 程序")
-	}
-	steps = append(steps,
-		"生成内置安全证书与主力 3 协议配置",
-		"检查端口可用性",
-		"启动代理服务、订阅服务并同步防火墙",
-	)
+	steps := make([]string, len(service.InitProgressSteps))
+	copy(steps, service.InitProgressSteps[:])
 	tick := m.beginBusy("正在执行一键部署…", steps)
+	ch := make(chan service.ProgressEvent, progressChanBufSize)
+	m.progressCh = ch
 	svc := m.svc
 	fallbackStatePath := m.statePath
 	notes := append([]string(nil), preWarnings...)
 	work := func() tea.Msg {
-		res, err := svc.Init(context.Background(), opts)
+		defer close(ch)
+		runOpts := opts
+		runOpts.OnProgress = func(ev service.ProgressEvent) {
+			sendProgressNonBlocking(ch, ev)
+		}
+		res, err := svc.Init(context.Background(), runOpts)
 		if err != nil {
 			return initSuccessMsg{Opts: opts, Err: err}
 		}
@@ -236,7 +236,7 @@ func (m *Model) runInitCmdWithNotes(opts service.InitOptions, preWarnings []stri
 		}
 		return out
 	}
-	return tea.Batch(tick, work)
+	return tea.Batch(tick, waitProgressCmd(ch), work)
 }
 
 func (m *Model) openInitForm() tea.Cmd {
