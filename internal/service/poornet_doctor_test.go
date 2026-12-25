@@ -200,20 +200,24 @@ func TestServerNetworkSetAndPreferLinkage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ServerNetworkSet v6 apply: %v", err)
 	}
-	if res.OutputIPMode != "v6" || res.PreferOutputIP != "v6" || res.Apply == nil {
-		t.Fatalf("expected PreferOutputIP linked to v6 and Apply result, got %+v", res)
+	if res.OutputIPMode != "v6" || res.Apply == nil {
+		t.Fatalf("expected OutputIPMode=v6 and Apply result, got %+v", res)
 	}
 
 	bad := "dualstack"
 	if _, err := env.svc.ServerNetworkSet(ctx, ServerNetworkOptions{OutputIPMode: &bad}); err == nil {
 		t.Fatalf("expected validation error for invalid output_ip_mode")
 	}
+	emptyMode := ""
+	if _, err := env.svc.ServerNetworkSet(ctx, ServerNetworkOptions{OutputIPMode: &emptyMode}); err == nil {
+		t.Fatalf("expected validation error for empty output_ip_mode")
+	}
 
 	st, err := env.store.Load()
 	if err != nil {
 		t.Fatalf("load state: %v", err)
 	}
-	if st.Server.OutputIPMode != "v6" || st.Server.PreferOutputIP != "v6" || st.Server.ClientIPv6 == nil || *st.Server.ClientIPv6 {
+	if st.Server.OutputIPMode != "v6" || st.Server.ClientIPv6 == nil || *st.Server.ClientIPv6 {
 		t.Fatalf("unexpected persisted server network state: %+v", st.Server)
 	}
 }

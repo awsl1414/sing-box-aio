@@ -4,14 +4,12 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
-	"github.com/awsl1414/sing-box-aio/internal/cert"
 	"github.com/awsl1414/sing-box-aio/internal/routing"
 	"github.com/awsl1414/sing-box-aio/internal/state"
 )
@@ -95,7 +93,7 @@ func clientGroupTarget(outbound string) string {
 
 // ClientRenderOptions 控制客户端订阅渲染（Sing-box 1.14+ JSON、Mihomo YAML、分享 URI / Base64 / QR）。
 type ClientRenderOptions struct {
-	// ServerAddress 显式覆盖节点连接地址；留空时按 state.Server.PreferOutputIP 从 IPv4/IPv6 选择。
+	// ServerAddress 显式覆盖节点连接地址；留空时按 state.Server.OutputIPMode 从 IPv4/IPv6 选择。
 	ServerAddress string
 	// PublicBaseURL 为 sub-server 对外可达基础 URL（如 https://sub.example.com），用于 mirror == "self-hosted"。
 	PublicBaseURL string
@@ -150,9 +148,6 @@ func resolveClientStackTargets(st *state.State, opts ClientRenderOptions, protoI
 		mode = strings.ToLower(strings.TrimSpace(st.Server.OutputIPMode))
 	}
 	if mode == "" {
-		mode = strings.ToLower(strings.TrimSpace(st.Server.PreferOutputIP))
-	}
-	if mode == "" {
 		mode = "v4"
 	}
 
@@ -193,7 +188,7 @@ func resolveClientStackTargets(st *state.State, opts ClientRenderOptions, protoI
 	}
 }
 
-func resolveCDNAddresses(list []string, legacy, fallback string) []string {
+func resolveCDNAddresses(list []string, fallback string) []string {
 	var out []string
 	seen := make(map[string]struct{}, len(list))
 	for _, raw := range list {
@@ -209,9 +204,6 @@ func resolveCDNAddresses(list []string, legacy, fallback string) []string {
 	}
 	if len(out) > 0 {
 		return out
-	}
-	if addr := strings.TrimSpace(legacy); addr != "" {
-		return []string{addr}
 	}
 	if fb := strings.TrimSpace(fallback); fb != "" {
 		return []string{fb}
@@ -258,14 +250,14 @@ func formatHostPort(host string, port int) string {
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
-// resolveClientCertInfo 解析节点引用的 TLS 证书 SNI、叶子证书 SHA-256 指纹（小写无冒号 hex，供 Mihomo/URI）
-// 以及 SPKI DER SHA-256 指纹（标准 Base64，供 sing-box 1.14+ certificate_public_key_sha256）。
+// resolveClientCertInfo 纯从 state.State 解析节点引用的 TLS 证书 SNI、叶子证书 SHA-256 指纹（小写无冒号 hex，供 Mihomo/URI）
+// 以及 SPKI DER SHA-256 指纹（标准 Base64，供 sing-box 1.14+ certificate_public_key_sha256），不执行任何磁盘 I/O。
 // 原生 ACME / Origin CA provider 及外部公信 CA 签发且具备有效 SNI 的托管证书不附加本地指纹钉扎，以兼容自动续期。
 func resolveClientCertInfo(st *state.State, certRef string) (sni, sha256Hex, pubKeySHA256Base64 string) {
 	ref := strings.TrimSpace(certRef)
 	if ref == "" || ref == "self_signed" {
 		ss := st.Certificates.SelfSigned
-		return strings.TrimSpace(ss.SNI), normalizeSHA256Hex(ss.SHA256), resolvePubKeySHA256Pin(ss.PubKeySHA256, ss.CertPath)
+		return strings.TrimSpace(ss.SNI), normalizeSHA256Hex(ss.SHA256), normalizePubKeySHA256Base64(ss.PubKeySHA256)
 	}
 	for _, p := range st.Certificates.Providers {
 		if p.Tag == ref {
@@ -279,46 +271,14 @@ func resolveClientCertInfo(st *state.State, certRef string) (sni, sha256Hex, pub
 		if m.Tag != ref {
 			continue
 		}
-		sni = strings.TrimSpace(m.Domain)
-		isCA := m.CAIssued
-		if (sni == "" || !isCA) && strings.TrimSpace(m.CertPath) != "" {
-			if leaf, err := cert.ParseLeafCertFile(strings.TrimSpace(m.CertPath)); err == nil {
-				if !isCA {
-					isCA = !cert.IsSelfSignedCert(leaf)
-				}
-				if sni == "" {
-					if pubURL := strings.TrimSpace(st.Subscription.Server.PublicURL); pubURL != "" {
-						if u, parseErr := url.Parse(pubURL); parseErr == nil {
-							if pubHost := strings.TrimSpace(u.Hostname()); pubHost != "" && net.ParseIP(pubHost) == nil && leaf.VerifyHostname(pubHost) == nil {
-								sni = pubHost
-							}
-						}
-					}
-					if sni == "" {
-						sni = cert.FirstNonWildcardDNSName(leaf.DNSNames)
-					}
-				}
-			}
-		}
+		sni := strings.TrimSpace(m.Domain)
 		// 外部 CA 签发且已确定合法 SNI 时省略叶子/公钥钉扎，避免 90 天自动续期后全员断网。
-		if isCA && sni != "" {
+		if m.CAIssued && sni != "" {
 			return sni, "", ""
 		}
-		return sni, normalizeSHA256Hex(m.SHA256), resolvePubKeySHA256Pin(m.PubKeySHA256, m.CertPath)
+		return sni, normalizeSHA256Hex(m.SHA256), normalizePubKeySHA256Base64(m.PubKeySHA256)
 	}
 	return "", "", ""
-}
-
-func resolvePubKeySHA256Pin(stored, certPath string) string {
-	if pin := normalizePubKeySHA256Base64(stored); pin != "" {
-		return pin
-	}
-	if p := strings.TrimSpace(certPath); p != "" {
-		if derived, err := cert.PubKeySHA256Base64FromFile(p); err == nil {
-			return normalizePubKeySHA256Base64(derived)
-		}
-	}
-	return ""
 }
 
 // normalizePubKeySHA256Base64 校验并返回规范的 32 字节标准 Base64 字符串（44 字符），拒绝 hex 等非法值。
@@ -502,7 +462,7 @@ func resolveCloudflaredMultiParams(st *state.State) (host string, edgeAddrs []st
 		return "", nil, "", "", "", false
 	}
 	host = strings.TrimSpace(cf.Domain)
-	edgeAddrs = resolveCDNAddresses(cf.CDNAddresses, cf.CDNAddress, "cloudflare-ech.com")
+	edgeAddrs = resolveCDNAddresses(cf.CDNAddresses, "cloudflare-ech.com")
 	switch {
 	case st.Protocols.VMessWS.Enabled && strings.TrimSpace(st.Protocols.VMessWS.UUID) != "":
 		p := strings.TrimSpace(st.Protocols.VMessWS.Path)

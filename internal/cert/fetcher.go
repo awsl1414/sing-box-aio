@@ -42,11 +42,9 @@ type Fetcher interface {
 }
 
 type FetchOptions struct {
-	HTTPClient    *http.Client
-	AllowInsecure bool
-	Timeout       time.Duration
-	S3PathStyle   bool
-	Now           func() time.Time
+	HTTPClient *http.Client
+	Timeout    time.Duration
+	Now        func() time.Time
 }
 
 func NewFetcher(sourceType string, opts FetchOptions) (Fetcher, error) {
@@ -68,22 +66,18 @@ func NewFetcher(sourceType string, opts FetchOptions) (Fetcher, error) {
 		return &localFetcher{}, nil
 	case "http":
 		return &httpFetcher{
-			client:        client,
-			allowInsecure: opts.AllowInsecure,
-			authMode:      "auto",
+			client:   client,
+			authMode: "auto",
 		}, nil
 	case "webdav":
 		return &httpFetcher{
-			client:        client,
-			allowInsecure: opts.AllowInsecure,
-			authMode:      "basic",
+			client:   client,
+			authMode: "basic",
 		}, nil
 	case "s3":
 		return &s3Fetcher{
-			client:        client,
-			allowInsecure: opts.AllowInsecure,
-			pathStyle:     opts.S3PathStyle,
-			now:           nowFn,
+			client: client,
+			now:    nowFn,
 		}, nil
 	default:
 		return nil, app.ValidationError("cert_source_invalid", fmt.Sprintf("不支持的证书来源类型 %q", sourceType), nil)
@@ -145,9 +139,8 @@ func (f *localFetcher) Fetch(_ context.Context, req FetchRequest) (*FetchResult,
 }
 
 type httpFetcher struct {
-	client        *http.Client
-	allowInsecure bool
-	authMode      string // "auto" (http) 或 "basic" (webdav)
+	client   *http.Client
+	authMode string // "auto" (http) 或 "basic" (webdav)
 }
 
 func (f *httpFetcher) Fetch(ctx context.Context, req FetchRequest) (*FetchResult, error) {
@@ -162,7 +155,7 @@ func (f *httpFetcher) Fetch(ctx context.Context, req FetchRequest) (*FetchResult
 	if err != nil {
 		return nil, err
 	}
-	allowInsecure := f.allowInsecure || req.Cert.Remote.AllowInsecure
+	allowInsecure := req.Cert.Remote.AllowInsecure
 	if err := enforceHTTPS(certURL, allowInsecure); err != nil {
 		return nil, err
 	}
@@ -188,25 +181,22 @@ func (f *httpFetcher) Fetch(ctx context.Context, req FetchRequest) (*FetchResult
 }
 
 type s3Fetcher struct {
-	client        *http.Client
-	allowInsecure bool
-	pathStyle     bool
-	now           func() time.Time
+	client *http.Client
+	now    func() time.Time
 }
 
 func (f *s3Fetcher) Fetch(ctx context.Context, req FetchRequest) (*FetchResult, error) {
 	if req.Cert.Remote == nil {
 		return nil, app.ValidationError("cert_remote_missing", "S3 远端拉取参数 remote 不能为空", nil)
 	}
-	allowInsecure := f.allowInsecure || req.Cert.Remote.AllowInsecure
-	pathStyle := f.pathStyle || req.Cert.Remote.PathStyle
+	allowInsecure := req.Cert.Remote.AllowInsecure
 	cfg := S3Config{
 		Endpoint:  req.Cert.Remote.Endpoint,
 		Bucket:    req.Cert.Remote.Bucket,
 		Region:    req.Cert.Remote.Region,
 		AccessKey: req.Cert.Remote.AccessKey,
 		SecretKey: req.Cert.Remote.SecretKey,
-		PathStyle: pathStyle,
+		PathStyle: req.Cert.Remote.PathStyle,
 	}
 
 	certURLStr, err := BuildS3ObjectURL(cfg, req.Cert.Remote.CertKey)

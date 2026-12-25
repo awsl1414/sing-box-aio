@@ -124,8 +124,7 @@ sing-box-aio/
   "server": {
     "ipv4": "1.2.3.4",
     "ipv6": "",
-    "prefer_output_ip": "v4",           // v4 | v6
-    "output_ip_mode": "",               // 可选：v4 | v6 | both（双栈独立输出）
+    "output_ip_mode": "v4",             // 必填：v4 | v6 | both（双栈独立输出）
     "client_ipv6": null,                // 可选布尔值：客户端配置是否启用 IPv6（默认视为 true）
     "hostname_tag": "sg-vps-01",
     "ktls_enabled": false,              // 默认关闭；按需开启 Linux TLS 1.3 kernel_tx/rx
@@ -164,10 +163,10 @@ sing-box-aio/
     "hysteria2":             { "enabled": true,  "port": "<random 10000..60000>", "password": "...", "cert_ref": "self_signed", "obfs": { "type": "", "password": "...", "min_packet_size": 0, "max_packet_size": 0 }, "hop_ports": ["<random start:end>"], "hop_interval_max": "60s", "bbr_profile": "standard", "up_mbps": 0, "down_mbps": 0, "ip_mode": "" },
     "anytls":                { "enabled": true,  "port": "<random 10000..60000>", "password": "...", "cert_ref": "self_signed", "ip_mode": "" },
     "tuic_v5":               { "enabled": false, "port": "<random 10000..60000>", "uuid": "...", "password": "...", "cert_ref": "self_signed", "extra_ports": [], "ip_mode": "" },
-    "vmess_ws":              { "enabled": false, "port": "<random CF HTTP>",      "uuid": "...", "path": "/ws", "tls": false, "cert_ref": "", "cdn_host": "", "cdn_address": "", "cdn_addresses": [] },
+    "vmess_ws":              { "enabled": false, "port": "<random CF HTTP>",      "uuid": "...", "path": "/ws", "tls": false, "cert_ref": "", "cdn_host": "", "cdn_addresses": [] },
     "naive":                 { "enabled": false, "port": "<random 10000..60000>", "username": "...", "password": "...", "cert_ref": "", "quic": true },
     "shadowtls_ss2022":      { "enabled": false, "port": "<random 10000..60000>", "sni": "www.microsoft.com", "stls_password": "...", "ss_method": "2022-blake3-aes-128-gcm", "ss_password": "...", "ip_mode": "" },
-    "vless_httpupgrade_ech": { "enabled": false, "port": "<random CF HTTPS>",     "uuid": "...", "path": "/hu", "cert_ref": "", "ech_enabled": false, "ech_key": "", "ech_config": "", "cdn_host": "", "cdn_address": "", "cdn_addresses": [] }
+    "vless_httpupgrade_ech": { "enabled": false, "port": "<random CF HTTPS>",     "uuid": "...", "path": "/hu", "cert_ref": "", "ech_enabled": false, "ech_key": "", "ech_config": "", "cdn_host": "", "cdn_addresses": [] }
   },
   "tunnel": {
     "cloudflared": {
@@ -176,8 +175,7 @@ sing-box-aio/
       "domain": "",
       "protocol": "auto",
       "post_quantum": true,
-      "cdn_address": "cloudflare-ech.com",
-      "cdn_addresses": []
+      "cdn_addresses": ["cloudflare-ech.com"]
     }
   },
   "routing": {

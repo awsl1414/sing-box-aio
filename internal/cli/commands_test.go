@@ -372,7 +372,7 @@ func TestProtoAndPortCommands(t *testing.T) {
 
 	code, out, errOut = env.exec("proto", "set", "vmess_ws",
 		"--uuid", "55555555-5555-4555-8555-555555555555", "--path", "/ws2", "--tls=true",
-		"--cdn-host", "cdn.test", "--cdn-address", "1.1.1.1")
+		"--cdn-host", "cdn.test", "--cdn-addresses", "1.1.1.1")
 	mustOK(t, code, out, errOut, "proto set vmess_ws")
 
 	code, out, errOut = env.exec("proto", "set", "vless_httpupgrade_ech", "--ech-enabled=true", "--path", "/hu2")
@@ -703,7 +703,7 @@ func TestTunnelAndRouteCommands(t *testing.T) {
 	env := newCLITestEnv(t, true)
 
 	// Cloudflared 固定隧道
-	code, out, errOut := env.exec("tunnel", "cloudflared", "set", "--token", "cf-tok", "--domain", "cf.example.com", "--protocol", "auto", "--post-quantum=true", "--cdn-address", "cloudflare-ech.com")
+	code, out, errOut := env.exec("tunnel", "cloudflared", "set", "--token", "cf-tok", "--domain", "cf.example.com", "--protocol", "auto", "--post-quantum=true", "--cdn-addresses", "cloudflare-ech.com")
 	mustOK(t, code, out, errOut, "tunnel cloudflared set")
 	code, out, errOut = env.exec("tunnel", "cloudflared", "enable")
 	mustOK(t, code, out, errOut, "tunnel cloudflared enable")

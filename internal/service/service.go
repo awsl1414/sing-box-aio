@@ -575,7 +575,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 		st.Server.NAT64DNS = sys.DefaultNAT64DNS
 	}
 	if hostInfo.PreferOutputIP == "v4" || hostInfo.PreferOutputIP == "v6" {
-		st.Server.PreferOutputIP = hostInfo.PreferOutputIP
+		st.Server.OutputIPMode = hostInfo.PreferOutputIP
 	}
 	if tag := strings.TrimSpace(opts.HostnameTag); tag != "" {
 		st.Server.HostnameTag = tag
@@ -904,7 +904,11 @@ func (s *Service) Status(ctx context.Context) (*StatusReport, error) {
 	if hostInfo, hErr := s.deps.HostProber(ctx, probeOpts); hErr == nil {
 		hostInfo.PublicIPv4 = st.Server.IPv4
 		hostInfo.PublicIPv6 = st.Server.IPv6
-		hostInfo.PreferOutputIP = st.Server.PreferOutputIP
+		if st.Server.OutputIPMode == "v4" || st.Server.OutputIPMode == "v6" {
+			hostInfo.PreferOutputIP = st.Server.OutputIPMode
+		} else {
+			hostInfo.PreferOutputIP = sys.DefaultPreferOutputIP(st.Server.IPv4, st.Server.IPv6)
+		}
 		hostInfo.IPv6Only = sys.IsIPv6Only(st.Server.IPv4, st.Server.IPv6)
 		hostInfo.Geo = sys.GeoInfo{
 			Country: st.Server.GeoCountry,
@@ -1013,7 +1017,6 @@ type ProtoSetOptions struct {
 	SNI               *string
 	Path              *string
 	CDNHost           *string
-	CDNAddress        *string
 	CDNAddresses      *[]string
 	TLS               *bool
 	CertRef           *string
@@ -1282,9 +1285,6 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		if opts.CDNHost != nil {
 			cfg.CDNHost = strings.TrimSpace(*opts.CDNHost)
 		}
-		if opts.CDNAddress != nil {
-			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
-		}
 		if opts.CDNAddresses != nil {
 			addrs, err := cleanCDNAddresses("protocols.vmess_ws.cdn_addresses", *opts.CDNAddresses)
 			if err != nil {
@@ -1338,9 +1338,6 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		if opts.CDNHost != nil {
 			cfg.CDNHost = strings.TrimSpace(*opts.CDNHost)
 		}
-		if opts.CDNAddress != nil {
-			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
-		}
 		if opts.CDNAddresses != nil {
 			addrs, err := cleanCDNAddresses("protocols.vless_httpupgrade_ech.cdn_addresses", *opts.CDNAddresses)
 			if err != nil {
@@ -1380,7 +1377,11 @@ func (s *Service) ensureECHKeypair(ctx context.Context, st *state.State) error {
 		return nil
 	}
 	s.syncCoreBinaryPath(st)
-	serverName := firstNonEmpty(cfg.CDNHost, cfg.CDNAddress, st.Certificates.SelfSigned.SNI, core.DefaultECHServerName)
+	firstCDNAddr := ""
+	if len(cfg.CDNAddresses) > 0 {
+		firstCDNAddr = cfg.CDNAddresses[0]
+	}
+	serverName := firstNonEmpty(cfg.CDNHost, firstCDNAddr, st.Certificates.SelfSigned.SNI, core.DefaultECHServerName)
 	keyPEM, configPEM, err := gen.GenerateECHKeypair(ctx, serverName)
 	if err != nil {
 		return fmt.Errorf("自动生成 ECH 密钥对失败: %w", err)
@@ -2119,7 +2120,6 @@ type CloudflaredSetOptions struct {
 	Domain       *string
 	Protocol     *string
 	PostQuantum  *bool
-	CDNAddress   *string
 	CDNAddresses *[]string
 	Enabled      *bool
 }
@@ -2142,9 +2142,6 @@ func (s *Service) TunnelCloudflaredSet(ctx context.Context, opts CloudflaredSetO
 	}
 	if opts.PostQuantum != nil {
 		cf.PostQuantum = *opts.PostQuantum
-	}
-	if opts.CDNAddress != nil {
-		cf.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
 	}
 	if opts.CDNAddresses != nil {
 		addrs, err := cleanCDNAddresses("tunnel.cloudflared.cdn_addresses", *opts.CDNAddresses)
@@ -3165,18 +3162,9 @@ type GitLabPushOutput struct {
 	Links  []GitLabDirectLink       `json:"links,omitempty"`
 }
 
-// SubGitLabPush 通过注入的 SubRenderer 渲染订阅产物并推送至 GitLab 仓库（向后兼容签名）。
-func (s *Service) SubGitLabPush(ctx context.Context, commitMessage string) (*notify.GitLabPushResult, error) {
-	out, err := s.SubGitLabPushWithOptions(ctx, GitLabPushOptions{CommitMessage: commitMessage})
-	if err != nil {
-		return nil, err
-	}
-	return out.Result, nil
-}
-
-// SubGitLabPushWithOptions 渲染并推送订阅产物至 GitLab，并生成 Raw 订阅直链与可选二维码。
+// SubGitLabPush 渲染并推送订阅产物至 GitLab，并生成 Raw 订阅直链与可选二维码。
 // 默认 opts.WithToken=false 时绝不在直链中嵌入明文 token。
-func (s *Service) SubGitLabPushWithOptions(ctx context.Context, opts GitLabPushOptions) (*GitLabPushOutput, error) {
+func (s *Service) SubGitLabPush(ctx context.Context, opts GitLabPushOptions) (*GitLabPushOutput, error) {
 	st, err := s.loadState()
 	if err != nil {
 		return nil, err

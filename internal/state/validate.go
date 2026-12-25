@@ -59,11 +59,10 @@ func (s *State) Validate() error {
 		return fmt.Errorf("%w: schema_version must be %d, got %d", ErrUnsupportedSchemaVersion, CurrentSchemaVersion, s.SchemaVersion)
 	}
 
-	if s.Server.PreferOutputIP != "v4" && s.Server.PreferOutputIP != "v6" {
-		return fmt.Errorf("%w: server.prefer_output_ip must be \"v4\" or \"v6\", got %q", ErrValidation, s.Server.PreferOutputIP)
-	}
-	if err := validateIPMode("server.output_ip_mode", s.Server.OutputIPMode); err != nil {
-		return err
+	switch s.Server.OutputIPMode {
+	case "v4", "v6", "both":
+	default:
+		return fmt.Errorf("%w: server.output_ip_mode must be \"v4\", \"v6\", or \"both\", got %q", ErrValidation, s.Server.OutputIPMode)
 	}
 	if nat64DNS := strings.TrimSpace(s.Server.NAT64DNS); nat64DNS != "" && !isValidIPOrHost(nat64DNS) {
 		return fmt.Errorf("%w: server.nat64_dns %q must be a valid IP address or hostname", ErrValidation, s.Server.NAT64DNS)

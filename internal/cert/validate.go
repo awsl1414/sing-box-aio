@@ -115,7 +115,7 @@ func IsSelfSignedCert(leaf *x509.Certificate) bool {
 		leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) == nil
 }
 
-// ParseLeafCertFile 从磁盘 PEM 文件解析叶子证书（不要求私钥），用于渲染期 SNI 推导与域名校验。
+// ParseLeafCertFile 从磁盘 PEM 文件解析叶子证书（不要求私钥），用于域名校验与证书元信息检查。
 func ParseLeafCertFile(certPath string) (*x509.Certificate, error) {
 	data, err := os.ReadFile(certPath)
 	if err != nil {

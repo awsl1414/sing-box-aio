@@ -636,7 +636,7 @@ func TestFetchersAndSyncPipeline(t *testing.T) {
 		}
 		for _, sourceType := range []string{"http", "webdav", "s3"} {
 			for _, ep := range endpoints {
-				f, err := NewFetcher(sourceType, FetchOptions{AllowInsecure: false})
+				f, err := NewFetcher(sourceType, FetchOptions{})
 				if err != nil {
 					t.Fatalf("NewFetcher(%s): %v", sourceType, err)
 				}
@@ -718,20 +718,20 @@ func TestFetchersAndSyncPipeline(t *testing.T) {
 			t.Fatalf("DefaultState: %v", err)
 		}
 		mgr := &Manager{
-			ManagedDir:    t.TempDir(),
-			AllowInsecure: true,
-			HTTPClient:    srv.Client(),
-			Now:           func() time.Time { return now },
+			ManagedDir: t.TempDir(),
+			HTTPClient: srv.Client(),
+			Now:        func() time.Time { return now },
 		}
 
 		info, err := mgr.ImportRemote(context.Background(), st, ImportRemoteOptions{
 			Tag:        "http-main",
 			SourceType: "http",
 			Remote: state.ManagedCertRemote{
-				Endpoint:  srv.URL,
-				CertKey:   "fullchain.pem",
-				KeyKey:    "privkey.pem",
-				SecretKey: "secret-token",
+				Endpoint:      srv.URL,
+				CertKey:       "fullchain.pem",
+				KeyKey:        "privkey.pem",
+				SecretKey:     "secret-token",
+				AllowInsecure: true,
 			},
 		})
 		if err != nil {
@@ -875,24 +875,24 @@ func TestFetchersAndSyncPipeline(t *testing.T) {
 			t.Fatalf("DefaultState: %v", err)
 		}
 		mgr := &Manager{
-			ManagedDir:    t.TempDir(),
-			AllowInsecure: true,
-			HTTPClient:    s3Srv.Client(),
-			S3PathStyle:   true,
-			Now:           func() time.Time { return now },
+			ManagedDir: t.TempDir(),
+			HTTPClient: s3Srv.Client(),
+			Now:        func() time.Time { return now },
 		}
 
 		if _, err := mgr.ImportRemote(context.Background(), st, ImportRemoteOptions{
 			Tag:        "r2-main",
 			SourceType: "s3",
 			Remote: state.ManagedCertRemote{
-				Endpoint:  s3Srv.URL,
-				Bucket:    "certs",
-				Region:    "auto",
-				CertKey:   "example.com/fullchain.pem",
-				KeyKey:    "example.com/privkey.pem",
-				AccessKey: "test-ak",
-				SecretKey: "test-sk",
+				Endpoint:      s3Srv.URL,
+				Bucket:        "certs",
+				Region:        "auto",
+				CertKey:       "example.com/fullchain.pem",
+				KeyKey:        "example.com/privkey.pem",
+				AccessKey:     "test-ak",
+				SecretKey:     "test-sk",
+				AllowInsecure: true,
+				PathStyle:     true,
 			},
 		}); err != nil {
 			t.Fatalf("ImportRemote s3 failed: %v", err)
@@ -901,11 +901,12 @@ func TestFetchersAndSyncPipeline(t *testing.T) {
 			Tag:        "dav-main",
 			SourceType: "webdav",
 			Remote: state.ManagedCertRemote{
-				Endpoint:  davSrv.URL + "/dav",
-				CertKey:   "fullchain.pem",
-				KeyKey:    "privkey.pem",
-				AccessKey: "davuser",
-				SecretKey: "davpass",
+				Endpoint:      davSrv.URL + "/dav",
+				CertKey:       "fullchain.pem",
+				KeyKey:        "privkey.pem",
+				AccessKey:     "davuser",
+				SecretKey:     "davpass",
+				AllowInsecure: true,
 			},
 		}); err != nil {
 			t.Fatalf("ImportRemote webdav failed: %v", err)
@@ -994,13 +995,11 @@ func TestFetchersAndSyncPipeline(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DefaultState: %v", err)
 		}
-		// Manager 全局保持默认严格模式，仅单证 Remote.AllowInsecure / PathStyle 显式启用。
+		// 仅通过单证 Remote.AllowInsecure / PathStyle 显式控制行为。
 		mgr := &Manager{
-			ManagedDir:    t.TempDir(),
-			AllowInsecure: false,
-			S3PathStyle:   false,
-			HTTPClient:    &http.Client{Transport: rt},
-			Now:           func() time.Time { return now },
+			ManagedDir: t.TempDir(),
+			HTTPClient: &http.Client{Transport: rt},
+			Now:        func() time.Time { return now },
 		}
 
 		// 1. Tailscale 内网 HTTP S3 导入并通过 state.json 持久化往返后，无需重新传参即可持续 SyncOne。
@@ -1071,11 +1070,9 @@ func TestFetchersAndSyncPipeline(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(bytes.NewReader(certV2.certPEM))}, nil
 		})
 		mgrPartial := &Manager{
-			ManagedDir:    mgr.ManagedDir,
-			AllowInsecure: false,
-			S3PathStyle:   false,
-			HTTPClient:    &http.Client{Transport: partialRT},
-			Now:           func() time.Time { return now },
+			ManagedDir: mgr.ManagedDir,
+			HTTPClient: &http.Client{Transport: partialRT},
+			Now:        func() time.Time { return now },
 		}
 		partialRes, err := mgrPartial.SyncOne(context.Background(), stReloaded, "tailscale-s3", SyncOptions{})
 		if err != nil || !partialRes.Changed {
@@ -1631,14 +1628,13 @@ func TestManagedCertDomainAndCAImport(t *testing.T) {
 		t.Fatalf("mismatched domain cert must not be persisted")
 	}
 
-	// 通配符 CA 证书未传 Domain -> 留空。
-	if _, err := mgr.ImportLocal(st, ImportLocalOptions{
+	// 通配符 CA 证书未传 Domain -> 严格返回 cert_domain_required 且不写入状态。
+	_, err = mgr.ImportLocal(st, ImportLocalOptions{
 		Tag: "wc-empty", CertPath: wcCert, KeyPath: wcKey, Mode: "copy",
-	}); err != nil {
-		t.Fatalf("ImportLocal wildcard empty domain failed: %v", err)
-	}
-	if mc := findManagedCert(st, "wc-empty"); mc == nil || mc.Domain != "" || !mc.CAIssued {
-		t.Fatalf("unexpected wc-empty managed cert: %+v", mc)
+	})
+	assertAppErrorCode(t, err, "cert_domain_required")
+	if findManagedCert(st, "wc-empty") != nil {
+		t.Fatalf("wildcard cert without domain must not be persisted")
 	}
 
 	// 单域名 CA 证书未传 Domain -> 自动派生 Domain 且 CAIssued=true。
@@ -1712,20 +1708,33 @@ func TestSyncOneNotAfterBackfillAndDomainGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	mgr := &Manager{
-		ManagedDir:    t.TempDir(),
-		AllowInsecure: true,
-		HTTPClient:    srv.Client(),
-		Now:           func() time.Time { return now },
+		ManagedDir: t.TempDir(),
+		HTTPClient: srv.Client(),
+		Now:        func() time.Time { return now },
 	}
+
+	// 远端通配符 CA 证书未传 Domain -> 严格返回 cert_domain_required。
+	_, err = mgr.ImportRemote(context.Background(), st, ImportRemoteOptions{
+		Tag:        "le-wildcard-missing-domain",
+		SourceType: "http",
+		Remote: state.ManagedCertRemote{
+			Endpoint:      srv.URL,
+			CertKey:       "fullchain.pem",
+			KeyKey:        "privkey.pem",
+			AllowInsecure: true,
+		},
+	})
+	assertAppErrorCode(t, err, "cert_domain_required")
 
 	if _, err := mgr.ImportRemote(context.Background(), st, ImportRemoteOptions{
 		Tag:        "le-wildcard",
 		SourceType: "http",
 		Domain:     "oracle-micro1.llz.asia",
 		Remote: state.ManagedCertRemote{
-			Endpoint: srv.URL,
-			CertKey:  "fullchain.pem",
-			KeyKey:   "privkey.pem",
+			Endpoint:      srv.URL,
+			CertKey:       "fullchain.pem",
+			KeyKey:        "privkey.pem",
+			AllowInsecure: true,
 		},
 	}); err != nil {
 		t.Fatalf("ImportRemote failed: %v", err)

@@ -164,8 +164,8 @@ func DefaultState() (*State, error) {
 	return &State{
 		SchemaVersion: CurrentSchemaVersion,
 		Server: ServerConfig{
-			PreferOutputIP: "v4",
-			KTLSEnabled:    false,
+			OutputIPMode: "v4",
+			KTLSEnabled:  false,
 		},
 		Core: CoreConfig{
 			Version:    "1.14.11",
@@ -263,10 +263,10 @@ func DefaultState() (*State, error) {
 		},
 		Tunnel: TunnelConfig{
 			Cloudflared: CloudflaredConfig{
-				Enabled:     false,
-				Protocol:    "auto",
-				PostQuantum: true,
-				CDNAddress:  "cloudflare-ech.com",
+				Enabled:      false,
+				Protocol:     "auto",
+				PostQuantum:  true,
+				CDNAddresses: []string{"cloudflare-ech.com"},
 			},
 		},
 		Routing: RoutingConfig{

@@ -20,15 +20,14 @@ type ServerNetworkOptions struct {
 
 // ServerNetworkResult 返回更新后的服务端网络输出选项与刷新/应用结果。
 type ServerNetworkResult struct {
-	OutputIPMode   string       `json:"output_ip_mode"`
-	PreferOutputIP string       `json:"prefer_output_ip"`
-	ClientIPv6     bool         `json:"client_ipv6"`
-	SubRefreshed   bool         `json:"sub_refreshed"`
-	Apply          *ApplyResult `json:"apply,omitempty"`
-	Warnings       []string     `json:"warnings,omitempty"`
+	OutputIPMode string       `json:"output_ip_mode"`
+	ClientIPv6   bool         `json:"client_ipv6"`
+	SubRefreshed bool         `json:"sub_refreshed"`
+	Apply        *ApplyResult `json:"apply,omitempty"`
+	Warnings     []string     `json:"warnings,omitempty"`
 }
 
-// ServerNetworkSet 更新 state.Server.OutputIPMode（v4/v6 时联动 PreferOutputIP）与 ClientIPv6，
+// ServerNetworkSet 更新 state.Server.OutputIPMode 与 ClientIPv6，
 // 默认保存并刷新订阅缓存；Apply 为 true 时同步执行原子 Apply 流水线。
 func (s *Service) ServerNetworkSet(ctx context.Context, opts ServerNetworkOptions) (*ServerNetworkResult, error) {
 	if ctx == nil {
@@ -40,14 +39,13 @@ func (s *Service) ServerNetworkSet(ctx context.Context, opts ServerNetworkOption
 	}
 
 	if opts.OutputIPMode != nil {
-		mode, err := normalizeIPModeOption("output_ip_mode", *opts.OutputIPMode)
-		if err != nil {
-			return nil, err
+		mode := strings.ToLower(strings.TrimSpace(*opts.OutputIPMode))
+		switch mode {
+		case "v4", "v6", "both":
+		default:
+			return nil, app.ValidationError("invalid_ip_mode", fmt.Sprintf("output_ip_mode 无效: %q（可选: v4 / v6 / both）", *opts.OutputIPMode), nil)
 		}
 		st.Server.OutputIPMode = mode
-		if mode == "v4" || mode == "v6" {
-			st.Server.PreferOutputIP = mode
-		}
 	}
 	if opts.ClientIPv6 != nil {
 		v := *opts.ClientIPv6
@@ -59,9 +57,8 @@ func (s *Service) ServerNetworkSet(ctx context.Context, opts ServerNetworkOption
 		clientIPv6 = *st.Server.ClientIPv6
 	}
 	res := &ServerNetworkResult{
-		OutputIPMode:   st.Server.OutputIPMode,
-		PreferOutputIP: st.Server.PreferOutputIP,
-		ClientIPv6:     clientIPv6,
+		OutputIPMode: st.Server.OutputIPMode,
+		ClientIPv6:   clientIPv6,
 	}
 
 	if opts.Apply {

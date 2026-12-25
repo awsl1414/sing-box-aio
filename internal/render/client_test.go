@@ -2,21 +2,12 @@ package render
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
-	"math/big"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -37,7 +28,7 @@ func makeFullClientTestState(t *testing.T) *state.State {
 	}
 	st.Server.IPv4 = "203.0.113.10"
 	st.Server.IPv6 = "2001:db8::10"
-	st.Server.PreferOutputIP = "v4"
+	st.Server.OutputIPMode = "v4"
 	st.Server.HostnameTag = "sg01"
 
 	st.Certificates.SelfSigned.SHA256 = strings.Repeat("ab", 32)
@@ -66,7 +57,7 @@ func makeFullClientTestState(t *testing.T) *state.State {
 	st.Protocols.VMessWS.TLS = true
 	st.Protocols.VMessWS.CertRef = "acme-main"
 	st.Protocols.VMessWS.CDNHost = "vmess.example.com"
-	st.Protocols.VMessWS.CDNAddress = "cdn.example.com"
+	st.Protocols.VMessWS.CDNAddresses = []string{"cdn.example.com"}
 
 	st.Protocols.Naive.Enabled = true
 	st.Protocols.Naive.CertRef = "acme-main"
@@ -79,15 +70,15 @@ func makeFullClientTestState(t *testing.T) *state.State {
 	st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled = true
 	st.Protocols.VLESSHTTPUpgradeECH.ECHConfig = "ech-config-base64-sample"
 	st.Protocols.VLESSHTTPUpgradeECH.CDNHost = "ech.example.com"
-	st.Protocols.VLESSHTTPUpgradeECH.CDNAddress = "cloudflare-ech.com"
+	st.Protocols.VLESSHTTPUpgradeECH.CDNAddresses = []string{"cloudflare-ech.com"}
 
 	st.Tunnel.Cloudflared = state.CloudflaredConfig{
-		Enabled:     true,
-		Token:       "cf-token",
-		Domain:      "tunnel.example.com",
-		Protocol:    "auto",
-		PostQuantum: true,
-		CDNAddress:  "cloudflare-ech.com",
+		Enabled:      true,
+		Token:        "cf-token",
+		Domain:       "tunnel.example.com",
+		Protocol:     "auto",
+		PostQuantum:  true,
+		CDNAddresses: []string{"cloudflare-ech.com"},
 	}
 	return st
 }
@@ -407,7 +398,7 @@ func TestRenderClientSingBoxPrimaryDefaults(t *testing.T) {
 	}
 }
 
-func TestRenderClientSingBoxPortRangeColonAndPinFallback(t *testing.T) {
+func TestRenderClientSingBoxPortRangeColonAndPureStatePin(t *testing.T) {
 	dir := t.TempDir()
 	certPath := filepath.Join(dir, "self.pem")
 	keyPath := filepath.Join(dir, "self.key")
@@ -426,7 +417,7 @@ func TestRenderClientSingBoxPortRangeColonAndPinFallback(t *testing.T) {
 	}
 	st.Server.IPv4 = "198.51.100.7"
 	st.Certificates.SelfSigned.CertPath = certPath
-	st.Certificates.SelfSigned.PubKeySHA256 = ""
+	st.Certificates.SelfSigned.PubKeySHA256 = gen.PubKeySHA256
 	st.Protocols.Hysteria2.HopPorts = []string{"20000-30000"}
 
 	raw, err := RenderClientSingBox(st, ClientRenderOptions{})
@@ -446,7 +437,27 @@ func TestRenderClientSingBoxPortRangeColonAndPinFallback(t *testing.T) {
 		}
 		pins := m["tls"].(map[string]any)["certificate_public_key_sha256"].([]any)
 		if len(pins) != 1 || pins[0] != gen.PubKeySHA256 {
-			t.Fatalf("fallback derived pin = %v, want [%s]", pins, gen.PubKeySHA256)
+			t.Fatalf("state pin = %v, want [%s]", pins, gen.PubKeySHA256)
+		}
+	}
+
+	// state.json 中 PubKeySHA256 为空时，即使磁盘存在证书文件也绝不兜底读盘重算。
+	stEmptyPin, _ := state.DefaultState()
+	stEmptyPin.Server.IPv4 = "198.51.100.7"
+	stEmptyPin.Certificates.SelfSigned.CertPath = certPath
+	stEmptyPin.Certificates.SelfSigned.PubKeySHA256 = ""
+	rawEmptyPin, err := RenderClientSingBox(stEmptyPin, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox empty pin: %v", err)
+	}
+	docEmptyPin := assertClientSingBoxZeroDeprecation(t, rawEmptyPin)
+	for _, item := range docEmptyPin["outbounds"].([]any) {
+		m := item.(map[string]any)
+		if m["type"] == "hysteria2" {
+			tlsObj := m["tls"].(map[string]any)
+			if _, hasPin := tlsObj["certificate_public_key_sha256"]; hasPin {
+				t.Fatalf("empty state pin must not fall back to disk read: %+v", tlsObj)
+			}
 		}
 	}
 
@@ -802,7 +813,6 @@ func TestRenderShareLinksBase64AndQR(t *testing.T) {
 
 func TestRenderClientCDNMultiAddresses(t *testing.T) {
 	st := makeFullClientTestState(t)
-	st.Protocols.VMessWS.CDNAddress = "legacy.example.com"
 	st.Protocols.VMessWS.CDNAddresses = []string{"edge1.example.com", "edge2.example.com", "edge1.example.com"}
 	st.Protocols.VLESSHTTPUpgradeECH.CDNAddresses = []string{"only.example.com"}
 	st.Tunnel.Cloudflared.CDNAddresses = []string{"cf1.example.com", "cf2.example.com"}
@@ -831,7 +841,7 @@ func TestRenderClientCDNMultiAddresses(t *testing.T) {
 		t.Errorf("unexpected expanded vmess servers")
 	}
 	if sbByTag["sg01-vless-hu-ech"]["server"] != "only.example.com" {
-		t.Errorf("single-entry cdn_addresses should keep original tag and override legacy cdn_address")
+		t.Errorf("single-entry cdn_addresses should keep original tag and use configured address")
 	}
 
 	// 验证 ☁️ CDN 优选 组包含全部 CDN 节点。
@@ -1459,71 +1469,56 @@ func TestManagedCertPublicCAZeroPinningAndSNIDerivation(t *testing.T) {
 		t.Errorf("self_signed cert must keep pins, got sni=%q sha=%q pin=%q", sni, sha, pin)
 	}
 
-	// 5. 通配符证书未填 Domain 且旧状态未落盘 CAIssued，但 PublicURL 匹配通配符时自动派生 SNI 并零钉扎。
-	now := time.Now().UTC()
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "Test CA"},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(365 * 24 * time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caCert, err := x509.ParseCertificate(caDER)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leafTmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: "*.llz.asia"},
-		DNSNames:     []string{"*.llz.asia", "llz.asia"},
-		NotBefore:    now.Add(-time.Hour),
-		NotAfter:     now.Add(90 * 24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPath := filepath.Join(t.TempDir(), "fullchain.pem")
-	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// 5. resolveClientCertInfo 必须为纯函数：即使磁盘证书路径不存在且设置 PublicURL，也严格仅读取 state.json 字段。
+	nonExistentPath := filepath.Join(t.TempDir(), "does-not-exist.pem")
+	st.Certificates.SelfSigned.CertPath = nonExistentPath
+	st.Certificates.Managed = append(st.Certificates.Managed,
+		state.ManagedCert{
+			Tag:          "pure-ca",
+			SourceType:   "s3",
+			Mode:         "copy",
+			CertPath:     nonExistentPath,
+			Domain:       "oracle-micro1.llz.asia",
+			CAIssued:     true,
+			SHA256:       strings.Repeat("ff", 32),
+			PubKeySHA256: testManagedPin,
+		},
+		state.ManagedCert{
+			Tag:          "ca-missing-domain",
+			SourceType:   "s3",
+			Mode:         "copy",
+			CertPath:     nonExistentPath,
+			Domain:       "",
+			CAIssued:     true,
+			SHA256:       strings.Repeat("ee", 32),
+			PubKeySHA256: testManagedPin,
+		},
+	)
+	st.Subscription.Server.PublicURL = "https://other.llz.asia:46282"
 
-	st.Certificates.Managed = append(st.Certificates.Managed, state.ManagedCert{
-		Tag:          "legacy-wildcard",
-		SourceType:   "s3",
-		Mode:         "copy",
-		CertPath:     certPath,
-		Domain:       "",
-		CAIssued:     false,
-		SHA256:       strings.Repeat("ff", 32),
-		PubKeySHA256: testManagedPin,
-	})
-	st.Subscription.Server.PublicURL = "https://oracle-micro1.llz.asia:46282"
-	sni, sha, pin = resolveClientCertInfo(st, "legacy-wildcard")
+	sni, sha, pin = resolveClientCertInfo(st, "pure-ca")
 	if sni != wantSNI || sha != "" || pin != "" {
-		t.Errorf("legacy wildcard derived via PublicURL = (%q, %q, %q), want (%q, \"\", \"\")", sni, sha, pin, wantSNI)
+		t.Errorf("pure-ca without disk file = (%q, %q, %q), want (%q, \"\", \"\")", sni, sha, pin, wantSNI)
 	}
+	sni, sha, pin = resolveClientCertInfo(st, "self_signed")
+	if sni != "www.bing.com" || sha != strings.Repeat("aa", 32) || pin != testSelfPin {
+		t.Errorf("self_signed without disk file = (%q, %q, %q), want state pin", sni, sha, pin)
+	}
+	// 缺少 Domain 时绝不从 PublicURL 猜测 SNI，亦不读取磁盘文件。
+	sni, sha, pin = resolveClientCertInfo(st, "ca-missing-domain")
+	if sni != "" || sha != strings.Repeat("ee", 32) || pin != testManagedPin {
+		t.Errorf("ca-missing-domain must not guess SNI from PublicURL, got (%q, %q, %q)", sni, sha, pin)
+	}
+}
 
-	// 若 PublicURL 为 IP 字面量，则回退至首个非通配符 SAN（llz.asia）并保持零钉扎。
-	st.Subscription.Server.PublicURL = "https://203.0.113.55:46282"
-	sni, sha, pin = resolveClientCertInfo(st, "legacy-wildcard")
-	if sni != "llz.asia" || sha != "" || pin != "" {
-		t.Errorf("legacy wildcard fallback to non-wildcard SAN = (%q, %q, %q), want (\"llz.asia\", \"\", \"\")", sni, sha, pin)
+func TestResolveCDNAddressesEmptyAndMulti(t *testing.T) {
+	if got := resolveCDNAddresses(nil, ""); got != nil {
+		t.Fatalf("empty list without fallback = %v, want nil", got)
+	}
+	if got := resolveCDNAddresses([]string{" ", ""}, "cloudflare-ech.com"); len(got) != 1 || got[0] != "cloudflare-ech.com" {
+		t.Fatalf("blank list with fallback = %v, want [cloudflare-ech.com]", got)
+	}
+	if got := resolveCDNAddresses([]string{"a.example.com", "b.example.com", "a.example.com"}, "fallback.com"); len(got) != 2 || got[0] != "a.example.com" || got[1] != "b.example.com" {
+		t.Fatalf("multi list dedup = %v, want [a.example.com b.example.com]", got)
 	}
 }

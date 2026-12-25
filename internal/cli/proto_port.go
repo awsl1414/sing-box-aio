@@ -138,7 +138,6 @@ func newProtoSetCommand(opts *Options) *cobra.Command {
 		hopIntervalMax    string
 		enableTLS         bool
 		cdnHost           string
-		cdnAddress        string
 		cdnAddresses      []string
 		username          string
 		enableQUIC        bool
@@ -207,9 +206,6 @@ func newProtoSetCommand(opts *Options) *cobra.Command {
 			if f.Changed("cdn-host") {
 				req.CDNHost = &cdnHost
 			}
-			if f.Changed("cdn-address") {
-				req.CDNAddress = &cdnAddress
-			}
 			if f.Changed("cdn-addresses") {
 				addrs := strSliceTrimmed(cdnAddresses)
 				req.CDNAddresses = &addrs
@@ -264,8 +260,7 @@ func newProtoSetCommand(opts *Options) *cobra.Command {
 	f.StringVar(&hopIntervalMax, "hop-interval-max", "", "Hysteria2 端口跳跃最大间隔（如 60s）")
 	f.BoolVar(&enableTLS, "tls", false, "VMess-WS 是否启用 TLS")
 	f.StringVar(&cdnHost, "cdn-host", "", "CDN Host / SNI 覆写")
-	f.StringVar(&cdnAddress, "cdn-address", "", "CDN 优选接入地址")
-	f.StringSliceVar(&cdnAddresses, "cdn-addresses", nil, "CDN 多优选地址列表（逗号分隔或重复传入，传空清空）")
+	f.StringSliceVar(&cdnAddresses, "cdn-addresses", nil, "CDN 优选地址列表（逗号分隔或重复传入，传空清空）")
 	f.StringVar(&username, "username", "", "NaiveProxy 用户名")
 	f.BoolVar(&enableQUIC, "quic", false, "NaiveProxy 是否启用 QUIC")
 	f.StringVar(&stlsPassword, "stls-password", "", "ShadowTLS v3 密码")

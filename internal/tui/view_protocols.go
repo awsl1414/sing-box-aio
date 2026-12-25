@@ -334,7 +334,6 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 	certRef := p.CertRef
 	path := ""
 	cdnHost := ""
-	cdnAddr := ""
 	cdnAddrs := ""
 	obfsType := ""
 	obfsPass := ""
@@ -382,7 +381,6 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 			path = pr.VMessWS.Path
 			tlsOn = pr.VMessWS.TLS
 			cdnHost = pr.VMessWS.CDNHost
-			cdnAddr = pr.VMessWS.CDNAddress
 			cdnAddrs = strings.Join(pr.VMessWS.CDNAddresses, ",")
 		case "naive":
 			username = pr.Naive.Username
@@ -399,7 +397,6 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 			path = pr.VLESSHTTPUpgradeECH.Path
 			echOn = pr.VLESSHTTPUpgradeECH.ECHEnabled
 			cdnHost = pr.VLESSHTTPUpgradeECH.CDNHost
-			cdnAddr = pr.VLESSHTTPUpgradeECH.CDNAddress
 			cdnAddrs = strings.Join(pr.VLESSHTTPUpgradeECH.CDNAddresses, ",")
 		}
 	}
@@ -479,8 +476,7 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 			huh.NewInput().Title("CDN 伪装域名 (Host，直连 TLS 可留空)").Value(&cdnHost),
 		)
 		advancedFields = append(advancedFields,
-			huh.NewInput().Title("CDN 优选地址（单地址）").Value(&cdnAddr),
-			huh.NewInput().Title("CDN 多优选地址（逗号分隔，留空清空）").Value(&cdnAddrs),
+			huh.NewInput().Title("CDN 优选地址（逗号分隔，留空清空）").Value(&cdnAddrs),
 		)
 	case "naive":
 		if strings.TrimSpace(certRef) == "" || strings.TrimSpace(certRef) == "self_signed" {
@@ -520,8 +516,7 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 		)
 		advancedFields = append(advancedFields,
 			newConfirmField("启用 ECH 加密客户端问候（完整需 sing-box 1.14+）", "开启", "关闭", &echOn),
-			huh.NewInput().Title("CDN 优选地址（单地址）").Value(&cdnAddr),
-			huh.NewInput().Title("CDN 多优选地址（逗号分隔，留空清空）").Value(&cdnAddrs),
+			huh.NewInput().Title("CDN 优选地址（逗号分隔，留空清空）").Value(&cdnAddrs),
 		)
 	}
 
@@ -591,7 +586,6 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 					opts.TLS = &tlsOn
 					opts.CertRef = &certRef
 					opts.CDNHost = &cdnHost
-					opts.CDNAddress = &cdnAddr
 					opts.CDNAddresses = &addrList
 				case "naive":
 					opts.Username = &username
@@ -611,7 +605,6 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 					opts.CertRef = &certRef
 					opts.ECHEnabled = &echOn
 					opts.CDNHost = &cdnHost
-					opts.CDNAddress = &cdnAddr
 					opts.CDNAddresses = &addrList
 				}
 				loadingMsg := "正在更新 " + p.DisplayName + "..."
@@ -843,8 +836,7 @@ func (m Model) renderProtocols(w int) string {
 			detailLines = append(detailLines,
 				m.theme.kv("路径 / TLS", fmt.Sprintf("%s / %s", orDash(pr.VMessWS.Path), boolLabel(pr.VMessWS.TLS))),
 				m.theme.kv("CDN 域名", orDash(pr.VMessWS.CDNHost)),
-				m.theme.kv("CDN 优选", orDash(pr.VMessWS.CDNAddress)),
-				m.theme.kv("CDN 多优选", orDash(strings.Join(pr.VMessWS.CDNAddresses, ", "))),
+				m.theme.kv("CDN 优选地址", orDash(strings.Join(pr.VMessWS.CDNAddresses, ", "))),
 			)
 		case "naive":
 			detailLines = append(detailLines, m.theme.kv("QUIC (H3)", boolText(m.theme, pr.Naive.QUIC, "已启用", "已禁用")))
@@ -858,8 +850,7 @@ func (m Model) renderProtocols(w int) string {
 			detailLines = append(detailLines,
 				m.theme.kv("路径 / ECH", fmt.Sprintf("%s / %s", orDash(pr.VLESSHTTPUpgradeECH.Path), boolLabel(pr.VLESSHTTPUpgradeECH.ECHEnabled))),
 				m.theme.kv("CDN 域名", orDash(pr.VLESSHTTPUpgradeECH.CDNHost)),
-				m.theme.kv("CDN 优选", orDash(pr.VLESSHTTPUpgradeECH.CDNAddress)),
-				m.theme.kv("CDN 多优选", orDash(strings.Join(pr.VLESSHTTPUpgradeECH.CDNAddresses, ", "))),
+				m.theme.kv("CDN 优选地址", orDash(strings.Join(pr.VLESSHTTPUpgradeECH.CDNAddresses, ", "))),
 			)
 		}
 	}
@@ -921,7 +912,6 @@ func (m Model) isCDNProtocol(name string) bool {
 			return false
 		}
 		return strings.TrimSpace(m.rawState.Protocols.VMessWS.CDNHost) != "" ||
-			strings.TrimSpace(m.rawState.Protocols.VMessWS.CDNAddress) != "" ||
 			len(m.rawState.Protocols.VMessWS.CDNAddresses) > 0
 	default:
 		return false

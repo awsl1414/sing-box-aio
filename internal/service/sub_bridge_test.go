@@ -138,10 +138,10 @@ func TestProtoSetExtendedAndResetAll(t *testing.T) {
 		{"hysteria2", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(18444), ObfsType: str("gecko"), ObfsPassword: str("obfs-pw"), BBRProfile: str("standard"), HopIntervalMax: str("45s")}, Password: str("hy2-pw")}},
 		{"anytls", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(28444)}, Password: str("anytls-pw")}},
 		{"tuic_v5", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(38444)}, UUID: str("22222222-2222-4222-8222-222222222222"), Password: str("tuic-pw")}},
-		{"vmess_ws", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(8081), Path: str("/vws"), TLS: flag(true), CDNHost: str("cdn.example.com"), CDNAddress: str("1.1.1.1")}, UUID: str("33333333-3333-4333-8333-333333333333")}},
+		{"vmess_ws", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(8081), Path: str("/vws"), TLS: flag(true), CDNHost: str("cdn.example.com"), CDNAddresses: &[]string{"1.1.1.1"}}, UUID: str("33333333-3333-4333-8333-333333333333")}},
 		{"naive", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(48444), QUIC: flag(true)}, Username: str("alice"), Password: str("naive-pw")}},
 		{"shadowtls_ss2022", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(58444), SNI: str("www.microsoft.com"), SSMethod: str("2022-blake3-aes-128-gcm")}, STLSPassword: str("stls-pw"), SSPassword: str("ss-pw")}},
-		{"vless_httpupgrade_ech", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(2083), Path: str("/ehu"), ECHEnabled: flag(true), CDNHost: str("ech.example.com"), CDNAddress: str("cloudflare-ech.com")}, UUID: str("44444444-4444-4444-8444-444444444444")}},
+		{"vless_httpupgrade_ech", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(2083), Path: str("/ehu"), ECHEnabled: flag(true), CDNHost: str("ech.example.com"), CDNAddresses: &[]string{"cloudflare-ech.com"}}, UUID: str("44444444-4444-4444-8444-444444444444")}},
 	}
 	for _, tc := range cases {
 		if _, err := env.svc.ProtoSetExtended(ctx, tc.name, tc.opts); err != nil {
@@ -188,7 +188,7 @@ func TestResolveSubscriptionURLWildcardFallback(t *testing.T) {
 	st.Subscription.Server.TLSMode = "none"
 	st.Server.IPv4 = "203.0.113.5"
 	st.Server.IPv6 = "2001:db8::5"
-	st.Server.PreferOutputIP = "v4"
+	st.Server.OutputIPMode = "v4"
 
 	for _, listen := range []string{"0.0.0.0:39481", ":39481", "[::]:39481"} {
 		st.Subscription.Server.Listen = listen
@@ -197,7 +197,7 @@ func TestResolveSubscriptionURLWildcardFallback(t *testing.T) {
 		}
 	}
 
-	st.Server.PreferOutputIP = "v6"
+	st.Server.OutputIPMode = "v6"
 	st.Subscription.Server.TLSMode = "cert_ref"
 	st.Subscription.Server.Listen = "0.0.0.0:39481"
 	if got := ResolveSubscriptionURL(st); got != "https://[2001:db8::5]:39481/sub/tok123" {

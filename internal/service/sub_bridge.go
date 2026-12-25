@@ -68,7 +68,7 @@ func preferredPublicIP(st *state.State) string {
 	}
 	v4 := strings.TrimSpace(st.Server.IPv4)
 	v6 := strings.Trim(strings.TrimSpace(st.Server.IPv6), "[]")
-	if st.Server.PreferOutputIP == "v6" {
+	if st.Server.OutputIPMode == "v6" {
 		if v6 != "" {
 			return v6
 		}
@@ -355,9 +355,6 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 		if opts.CDNHost != nil {
 			cfg.CDNHost = strings.TrimSpace(*opts.CDNHost)
 		}
-		if opts.CDNAddress != nil {
-			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
-		}
 		if opts.CDNAddresses != nil {
 			addrs, err := cleanCDNAddresses("protocols.vmess_ws.cdn_addresses", *opts.CDNAddresses)
 			if err != nil {
@@ -425,9 +422,6 @@ func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoS
 		}
 		if opts.CDNHost != nil {
 			cfg.CDNHost = strings.TrimSpace(*opts.CDNHost)
-		}
-		if opts.CDNAddress != nil {
-			cfg.CDNAddress = strings.TrimSpace(*opts.CDNAddress)
 		}
 		if opts.CDNAddresses != nil {
 			addrs, err := cleanCDNAddresses("protocols.vless_httpupgrade_ech.cdn_addresses", *opts.CDNAddresses)

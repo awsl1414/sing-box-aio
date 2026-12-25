@@ -141,7 +141,7 @@ func TestRandomPortAllocationAndCDNWarnings(t *testing.T) {
 		t.Fatalf("expected Cloudflare port warning, got %v", applyRes.Warnings)
 	}
 
-	// vmess_ws 仅在配置了 CDNHost/CDNAddress 时返回 warning
+	// vmess_ws 仅在配置了 CDNHost/CDNAddresses 时返回 warning
 	applyRes, err = env.svc.PortSet(ctx, "vmess_ws", 15556)
 	if err != nil {
 		t.Fatalf("PortSet vmess_ws: %v", err)
@@ -306,9 +306,9 @@ func TestExternalWireGuardOutboundAndGitLabLinks(t *testing.T) {
 		},
 	}
 
-	outNoTok, err := env.svc.SubGitLabPushWithOptions(ctx, GitLabPushOptions{CommitMessage: "no token"})
+	outNoTok, err := env.svc.SubGitLabPush(ctx, GitLabPushOptions{CommitMessage: "no token"})
 	if err != nil {
-		t.Fatalf("SubGitLabPushWithOptions(no token): %v", err)
+		t.Fatalf("SubGitLabPush(no token): %v", err)
 	}
 	if len(outNoTok.Links) != 2 {
 		t.Fatalf("expected 2 links, got %d", len(outNoTok.Links))
@@ -322,13 +322,13 @@ func TestExternalWireGuardOutboundAndGitLabLinks(t *testing.T) {
 		}
 	}
 
-	outWithTok, err := env.svc.SubGitLabPushWithOptions(ctx, GitLabPushOptions{
+	outWithTok, err := env.svc.SubGitLabPush(ctx, GitLabPushOptions{
 		CommitMessage: "with token",
 		WithToken:     true,
 		ShowQR:        true,
 	})
 	if err != nil {
-		t.Fatalf("SubGitLabPushWithOptions(with token + qr): %v", err)
+		t.Fatalf("SubGitLabPush(with token + qr): %v", err)
 	}
 	for _, l := range outWithTok.Links {
 		if !strings.Contains(l.URL, "private_token="+url.QueryEscape(secretToken)) {

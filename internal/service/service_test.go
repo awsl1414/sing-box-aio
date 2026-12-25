@@ -388,9 +388,8 @@ func newTestEnv(t *testing.T, initState bool) *testEnv {
 	}
 	env.store = state.NewStore(env.statePath)
 	env.certMgr = &cert.Manager{
-		ManagedDir:    env.certDir,
-		AllowInsecure: true,
-		Now:           func() time.Time { return env.fixedNow },
+		ManagedDir: env.certDir,
+		Now:        func() time.Time { return env.fixedNow },
 	}
 	env.svc = NewService(Deps{
 		Store:           env.store,
@@ -899,8 +898,9 @@ func TestCertLifecycleSyncAndTelegramAlerts(t *testing.T) {
 		Tag:        "remote-main",
 		SourceType: "http",
 		Remote: state.ManagedCertRemote{
-			CertKey: srv.URL + "/fullchain.pem",
-			KeyKey:  srv.URL + "/privkey.pem",
+			CertKey:       srv.URL + "/fullchain.pem",
+			KeyKey:        srv.URL + "/privkey.pem",
+			AllowInsecure: true,
 		},
 	}); err != nil {
 		t.Fatalf("CertImportRemote: %v", err)
@@ -1159,8 +1159,8 @@ func TestCoreAndSubscriptionPush(t *testing.T) {
 	if err != nil || glCfg.Token != state.RedactedValue {
 		t.Fatalf("SubGitLabSet: %+v err=%v", glCfg, err)
 	}
-	glRes, err := env.svc.SubGitLabPush(ctx, "update sub")
-	if err != nil || glRes.CommitID != "abc123" || len(env.gitlab.files) != 3 {
+	glRes, err := env.svc.SubGitLabPush(ctx, GitLabPushOptions{CommitMessage: "update sub"})
+	if err != nil || glRes.Result == nil || glRes.Result.CommitID != "abc123" || len(env.gitlab.files) != 3 {
 		t.Fatalf("SubGitLabPush: %+v files=%d err=%v", glRes, len(env.gitlab.files), err)
 	}
 
