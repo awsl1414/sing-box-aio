@@ -1,0 +1,446 @@
+package state
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDefaultStateValidAndSchemaComplete(t *testing.T) {
+	st, err := DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState() returned unexpected error: %v", err)
+	}
+	if err := st.Validate(); err != nil {
+		t.Fatalf("DefaultState().Validate() failed: %v", err)
+	}
+
+	if st.SchemaVersion != CurrentSchemaVersion {
+		t.Fatalf("SchemaVersion = %d, want %d", st.SchemaVersion, CurrentSchemaVersion)
+	}
+	if !st.Protocols.VLESSReality.Enabled || !st.Protocols.Hysteria2.Enabled || !st.Protocols.AnyTLS.Enabled {
+		t.Fatalf("expected primary 3 protocols to be enabled by default")
+	}
+	if st.Protocols.TUICv5.Enabled || st.Protocols.VMessWS.Enabled || st.Protocols.Naive.Enabled ||
+		st.Protocols.ShadowTLSSS2022.Enabled || st.Protocols.VLESSHTTPUpgradeECH.Enabled {
+		t.Fatalf("expected 5 extension protocols to be disabled by default")
+	}
+	if st.Protocols.Hysteria2.Obfs.Type != "gecko" {
+		t.Fatalf("hysteria2 obfs type = %q, want gecko", st.Protocols.Hysteria2.Obfs.Type)
+	}
+	if st.Protocols.VLESSReality.PrivateKey == "" || st.Protocols.VLESSReality.PublicKey == "" {
+		t.Fatalf("expected generated Reality keypair")
+	}
+	if len(st.Subscription.Server.Token) != 64 {
+		t.Fatalf("subscription token hex len = %d, want 64", len(st.Subscription.Server.Token))
+	}
+
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("json.Marshal(st) failed: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+	for _, key := range []string{
+		"schema_version", "server", "core", "certificates",
+		"protocols", "tunnel", "routing", "subscription", "custom_override",
+	} {
+		if _, ok := m[key]; !ok {
+			t.Errorf("missing top-level JSON key %q", key)
+		}
+	}
+	protoMap, ok := m["protocols"].(map[string]any)
+	if !ok {
+		t.Fatalf("protocols is not an object")
+	}
+	for _, p := range []string{
+		"vless_reality", "hysteria2", "anytls", "tuic_v5",
+		"vmess_ws", "naive", "shadowtls_ss2022", "vless_httpupgrade_ech",
+	} {
+		if _, ok := protoMap[p]; !ok {
+			t.Errorf("missing protocol key %q", p)
+		}
+	}
+}
+
+func TestStoreSaveLoadPermissionsAndErrors(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "nested", "state-dir")
+	path := filepath.Join(dir, "state.json")
+	store := NewStore(path)
+
+	if _, err := store.Load(); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Load() on missing file error = %v, want ErrNotFound", err)
+	}
+
+	st, err := DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState() failed: %v", err)
+	}
+	st.Server.HostnameTag = "test-vps"
+
+	if err := store.Save(st); err != nil {
+		t.Fatalf("Save() failed: %v", err)
+	}
+
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("stat dir: %v", err)
+	}
+	if perm := dirInfo.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("state dir perm = %04o, want 0700", perm)
+	}
+
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat state file: %v", err)
+	}
+	if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("state file perm = %04o, want 0600", perm)
+	}
+
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if loaded.Server.HostnameTag != "test-vps" {
+		t.Fatalf("loaded hostname_tag = %q, want test-vps", loaded.Server.HostnameTag)
+	}
+
+	// Ensure corrupted JSON is rejected without overwriting the file.
+	corrupt := []byte("{not-valid-json")
+	if err := os.WriteFile(path, corrupt, 0o600); err != nil {
+		t.Fatalf("write corrupt file: %v", err)
+	}
+	if _, err := store.Load(); !errors.Is(err, ErrValidation) {
+		t.Fatalf("Load() on corrupt json error = %v, want ErrValidation", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read corrupt file after Load: %v", err)
+	}
+	if !bytes.Equal(after, corrupt) {
+		t.Fatalf("Load() mutated corrupt file content")
+	}
+
+	// Ensure no leftover temp files remain.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "state.json" {
+		t.Fatalf("unexpected directory entries after save: %v", entries)
+	}
+}
+
+func TestMigrate(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		wantVer int
+		wantErr error
+	}{
+		{
+			name:    "missing schema_version migrates to 1",
+			input:   `{"server":{"prefer_output_ip":"v4"}}`,
+			wantVer: 1,
+		},
+		{
+			name:    "zero schema_version migrates to 1",
+			input:   `{"schema_version":0,"server":{"prefer_output_ip":"v6"}}`,
+			wantVer: 1,
+		},
+		{
+			name:    "current schema_version passes through",
+			input:   `{"schema_version":1,"server":{"prefer_output_ip":"v4"}}`,
+			wantVer: 1,
+		},
+		{
+			name:    "future schema_version rejected",
+			input:   `{"schema_version":99}`,
+			wantErr: ErrUnsupportedSchemaVersion,
+		},
+		{
+			name:    "negative schema_version rejected",
+			input:   `{"schema_version":-1}`,
+			wantErr: ErrUnsupportedSchemaVersion,
+		},
+		{
+			name:    "non-object json rejected",
+			input:   `[1,2,3]`,
+			wantErr: ErrValidation,
+		},
+		{
+			name:    "null json rejected",
+			input:   `null`,
+			wantErr: ErrValidation,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := Migrate([]byte(tc.input))
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("Migrate() error = %v, want %v", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Migrate() unexpected error: %v", err)
+			}
+			var m map[string]any
+			if err := json.Unmarshal(out, &m); err != nil {
+				t.Fatalf("unmarshal migrated output: %v", err)
+			}
+			got, ok := m["schema_version"].(float64)
+			if !ok || int(got) != tc.wantVer {
+				t.Fatalf("migrated schema_version = %v, want %d", m["schema_version"], tc.wantVer)
+			}
+		})
+	}
+}
+
+func TestValidateBoundaries(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(*State)
+		wantErr bool
+		errSub  string
+	}{
+		{
+			name:    "valid default state",
+			mutate:  func(s *State) {},
+			wantErr: false,
+		},
+		{
+			name:    "invalid schema version",
+			mutate:  func(s *State) { s.SchemaVersion = 2 },
+			wantErr: true,
+			errSub:  "schema_version",
+		},
+		{
+			name:    "invalid prefer_output_ip",
+			mutate:  func(s *State) { s.Server.PreferOutputIP = "dual" },
+			wantErr: true,
+			errSub:  "prefer_output_ip",
+		},
+		{
+			name: "ed25519 cert provider forbidden",
+			mutate: func(s *State) {
+				s.Certificates.Providers = []CertProvider{{
+					Tag:     "bad",
+					Type:    "acme",
+					KeyType: "ed25519",
+				}}
+			},
+			wantErr: true,
+			errSub:  "ed25519",
+		},
+		{
+			name: "unknown cert provider type rejected",
+			mutate: func(s *State) {
+				s.Certificates.Providers = []CertProvider{{
+					Tag:  "bad",
+					Type: "letsencrypt",
+				}}
+			},
+			wantErr: true,
+			errSub:  "type",
+		},
+		{
+			name: "enabled protocol port zero rejected",
+			mutate: func(s *State) {
+				s.Protocols.VLESSReality.Enabled = true
+				s.Protocols.VLESSReality.Port = 0
+			},
+			wantErr: true,
+			errSub:  "vless_reality.port",
+		},
+		{
+			name: "disabled protocol port zero allowed",
+			mutate: func(s *State) {
+				s.Protocols.Naive.Enabled = false
+				s.Protocols.Naive.Port = 0
+			},
+			wantErr: false,
+		},
+		{
+			name: "port above 65535 rejected",
+			mutate: func(s *State) {
+				s.Protocols.AnyTLS.Port = 70000
+			},
+			wantErr: true,
+			errSub:  "anytls.port",
+		},
+		{
+			name: "invalid hysteria2 obfs type rejected",
+			mutate: func(s *State) {
+				s.Protocols.Hysteria2.Obfs.Type = "unknown"
+			},
+			wantErr: true,
+			errSub:  "obfs.type",
+		},
+		{
+			name: "invalid custom rule scope rejected",
+			mutate: func(s *State) {
+				s.Routing.CustomRules = []CustomRule{{
+					ID:    "r1",
+					Scope: "global",
+				}}
+			},
+			wantErr: true,
+			errSub:  "scope",
+		},
+		{
+			name: "invalid subscription tls mode rejected",
+			mutate: func(s *State) {
+				s.Subscription.Server.TLSMode = "mtls"
+			},
+			wantErr: true,
+			errSub:  "tls_mode",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := DefaultState()
+			if err != nil {
+				t.Fatalf("DefaultState() failed: %v", err)
+			}
+			tc.mutate(st)
+			err = st.Validate()
+			if tc.wantErr {
+				if !errors.Is(err, ErrValidation) {
+					t.Fatalf("Validate() error = %v, want ErrValidation", err)
+				}
+				if tc.errSub != "" && !strings.Contains(err.Error(), tc.errSub) {
+					t.Fatalf("Validate() error %q does not contain %q", err.Error(), tc.errSub)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Validate() unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestRedactedCopyAndExportImport(t *testing.T) {
+	st, err := DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState() failed: %v", err)
+	}
+	st.Certificates.Managed = []ManagedCert{
+		{
+			Tag:        "r2-cert",
+			SourceType: "s3",
+			Mode:       "copy",
+			Remote: &ManagedCertRemote{
+				Endpoint:  "https://example.r2.cloudflarestorage.com",
+				Bucket:    "certs",
+				AccessKey: "ak-secret",
+				SecretKey: "sk-secret",
+			},
+		},
+	}
+	st.Tunnel.Cloudflared.Token = "cf-tunnel-token"
+	st.Routing.WARP.PrivateKey = "warp-priv"
+	st.Subscription.GitLab.Token = "gl-token"
+	st.Subscription.Telegram.BotToken = "tg-bot-token"
+	st.Routing.ExternalOutbounds = []ExternalOutbound{
+		{Tag: "ext-1", Type: "socks", Server: "1.2.3.4", ServerPort: 1080, Password: "ext-password"},
+	}
+
+	origAPISecret := st.Core.API.Secret
+	origSubToken := st.Subscription.Server.Token
+
+	redacted, err := st.RedactedCopy()
+	if err != nil {
+		t.Fatalf("RedactedCopy() failed: %v", err)
+	}
+
+	// Verify secrets masked in copy.
+	checks := map[string]string{
+		"core.api.secret":                     redacted.Core.API.Secret,
+		"managed.remote.access_key":           redacted.Certificates.Managed[0].Remote.AccessKey,
+		"managed.remote.secret_key":           redacted.Certificates.Managed[0].Remote.SecretKey,
+		"protocols.vless_reality.uuid":        redacted.Protocols.VLESSReality.UUID,
+		"protocols.vless_reality.private_key": redacted.Protocols.VLESSReality.PrivateKey,
+		"protocols.vless_reality.short_id":    redacted.Protocols.VLESSReality.ShortID,
+		"protocols.hysteria2.password":        redacted.Protocols.Hysteria2.Password,
+		"protocols.hysteria2.obfs.password":   redacted.Protocols.Hysteria2.Obfs.Password,
+		"protocols.anytls.password":           redacted.Protocols.AnyTLS.Password,
+		"protocols.tuic_v5.uuid":              redacted.Protocols.TUICv5.UUID,
+		"protocols.tuic_v5.password":          redacted.Protocols.TUICv5.Password,
+		"protocols.vmess_ws.uuid":             redacted.Protocols.VMessWS.UUID,
+		"protocols.naive.password":            redacted.Protocols.Naive.Password,
+		"protocols.shadowtls.stls_password":   redacted.Protocols.ShadowTLSSS2022.STLSPassword,
+		"protocols.shadowtls.ss_password":     redacted.Protocols.ShadowTLSSS2022.SSPassword,
+		"protocols.httpupgrade.uuid":          redacted.Protocols.VLESSHTTPUpgradeECH.UUID,
+		"tunnel.cloudflared.token":            redacted.Tunnel.Cloudflared.Token,
+		"routing.warp.private_key":            redacted.Routing.WARP.PrivateKey,
+		"routing.external_outbounds.password": redacted.Routing.ExternalOutbounds[0].Password,
+		"subscription.server.token":           redacted.Subscription.Server.Token,
+		"subscription.gitlab.token":           redacted.Subscription.GitLab.Token,
+		"subscription.telegram.bot_token":     redacted.Subscription.Telegram.BotToken,
+	}
+	for field, val := range checks {
+		if val != RedactedValue {
+			t.Errorf("%s = %q, want %q", field, val, RedactedValue)
+		}
+	}
+
+	// Verify original state is untouched.
+	if st.Core.API.Secret != origAPISecret || st.Subscription.Server.Token != origSubToken ||
+		st.Certificates.Managed[0].Remote.SecretKey != "sk-secret" {
+		t.Fatalf("RedactedCopy() mutated original state")
+	}
+
+	// Verify Export and Import round-trip.
+	srcStore := NewStore(filepath.Join(t.TempDir(), "src.json"))
+	if err := srcStore.Save(st); err != nil {
+		t.Fatalf("srcStore.Save() failed: %v", err)
+	}
+
+	var fullBuf bytes.Buffer
+	if err := srcStore.Export(&fullBuf, ExportOptions{Redact: false}); err != nil {
+		t.Fatalf("Export(full) failed: %v", err)
+	}
+	var redactedBuf bytes.Buffer
+	if err := srcStore.Export(&redactedBuf, ExportOptions{Redact: true}); err != nil {
+		t.Fatalf("Export(redact) failed: %v", err)
+	}
+	if !strings.Contains(redactedBuf.String(), RedactedValue) {
+		t.Fatalf("Export(redact) did not mask secrets")
+	}
+	if strings.Contains(redactedBuf.String(), origSubToken) {
+		t.Fatalf("Export(redact) leaked subscription token")
+	}
+
+	dstStore := NewStore(filepath.Join(t.TempDir(), "dst.json"))
+	imported, err := dstStore.Import(&fullBuf)
+	if err != nil {
+		t.Fatalf("dstStore.Import() failed: %v", err)
+	}
+	if imported.Subscription.Server.Token != origSubToken {
+		t.Fatalf("imported token mismatch")
+	}
+
+	// Invalid import must leave existing dst.json intact.
+	if _, err := dstStore.Import(strings.NewReader(`{"schema_version":999}`)); !errors.Is(err, ErrUnsupportedSchemaVersion) {
+		t.Fatalf("Import(invalid) error = %v, want ErrUnsupportedSchemaVersion", err)
+	}
+	after, err := dstStore.Load()
+	if err != nil {
+		t.Fatalf("dstStore.Load() after failed import: %v", err)
+	}
+	if after.Subscription.Server.Token != origSubToken {
+		t.Fatalf("failed Import mutated existing state file")
+	}
+}
