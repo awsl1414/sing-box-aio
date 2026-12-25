@@ -6,11 +6,11 @@
   </picture>
 
   <p>
-    <a href="https://github.com/awsl1414/sing-box-aio/releases"><img alt="Release" src="https://img.shields.io/github/v/release/awsl1414/sing-box-aio?style=flat-square&color=22D3EE&labelColor=0F172A" /></a>
-    <img alt="Go 1.26+" src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&labelColor=0F172A" />
-    <img alt="sing-box >= 1.14" src="https://img.shields.io/badge/sing--box-%3E%3D%201.14-34D399?style=flat-square&labelColor=0F172A" />
-    <img alt="Platform" src="https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-60A5FA?style=flat-square&labelColor=0F172A" />
-    <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-FBBF24?style=flat-square&labelColor=0F172A" /></a>
+    <a href="https://github.com/awsl1414/sing-box-aio/releases"><img alt="Release" src="https://img.shields.io/github/v/release/awsl1414/sing-box-aio?style=flat-square&amp;color=22D3EE&amp;labelColor=0F172A" /></a>
+    <img alt="Go 1.26+" src="https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&amp;labelColor=0F172A" />
+    <img alt="sing-box 1.14+" src="https://img.shields.io/badge/sing--box-1.14%2B-34D399?style=flat-square&amp;labelColor=0F172A" />
+    <img alt="Platform" src="https://img.shields.io/badge/Linux-amd64%20%7C%20arm64-60A5FA?style=flat-square&amp;labelColor=0F172A" />
+    <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-FBBF24?style=flat-square&amp;labelColor=0F172A" /></a>
   </p>
 
   <p>
@@ -18,7 +18,7 @@
   </p>
 
   <p>
-    面向<strong>「海外 VPS 建梯 + 国内日常使用」</strong>场景的 <strong>Go 单二进制</strong> <code>sing-box</code>（<code>&gt;= 1.14</code>，前瞻兼容 <code>1.15</code>）全功能管理套件，<br />
+    面向<strong>「海外 VPS 建梯 + 国内日常使用」</strong>的 <strong>Go 单二进制</strong> <code>sing-box 1.14+</code>（前瞻兼容 <code>1.15</code>）管理套件，<br />
     集多协议共存、全本地化订阅分发与双端分流于一体。
   </p>
 </div>
