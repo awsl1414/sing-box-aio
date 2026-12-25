@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -58,8 +60,7 @@ func TestInitHumanLoopAndExplicitPortConflict(t *testing.T) {
 	for _, want := range []string{
 		"port_in_use",
 		"VLESS-Reality 443/tcp",
-		"14443",
-		"--vless-port 14443",
+		"--vless-port ",
 		"--auto-ports",
 		"方案 1",
 		"方案 2",
@@ -67,6 +68,15 @@ func TestInitHumanLoopAndExplicitPortConflict(t *testing.T) {
 		if !strings.Contains(errOut, want) {
 			t.Fatalf("init conflict stderr missing %q:\n%s", want, errOut)
 		}
+	}
+	reSuggested := regexp.MustCompile(`--vless-port (\d+)`)
+	m := reSuggested.FindStringSubmatch(errOut)
+	if len(m) != 2 {
+		t.Fatalf("expected --vless-port <suggested> in stderr:\n%s", errOut)
+	}
+	suggestedPort, err := strconv.Atoi(m[1])
+	if err != nil || suggestedPort < state.RandomPortMin || suggestedPort > state.RandomPortMax {
+		t.Fatalf("expected suggested port in %d..%d, got %q", state.RandomPortMin, state.RandomPortMax, m[1])
 	}
 	if _, statErr := os.Stat(env.statePath); !os.IsNotExist(statErr) {
 		t.Fatalf("expected state.json not created on init conflict, statErr=%v", statErr)
@@ -90,11 +100,15 @@ func TestInitHumanLoopAndExplicitPortConflict(t *testing.T) {
 	if errResp.OK || errResp.Error.Code != "port_in_use" {
 		t.Fatalf("unexpected json error envelope: %+v", errResp)
 	}
-	if !strings.Contains(errResp.Error.Message, "--vless-port 14443") || !strings.Contains(errResp.Error.Message, "--auto-ports") {
+	jm := reSuggested.FindStringSubmatch(errResp.Error.Message)
+	if len(jm) != 2 || !strings.Contains(errResp.Error.Message, "--auto-ports") {
 		t.Fatalf("json error message missing actionable flags: %q", errResp.Error.Message)
 	}
+	if jPort, convErr := strconv.Atoi(jm[1]); convErr != nil || jPort < state.RandomPortMin || jPort > state.RandomPortMax {
+		t.Fatalf("expected json suggested port in %d..%d, got %q", state.RandomPortMin, state.RandomPortMax, jm[1])
+	}
 
-	// 显式传入 --auto-ports：按建议端口完成初始化并输出客观调整记录（不再宣称静默避让）。
+	// 显式传入 --auto-ports：按随机建议端口完成初始化并输出客观调整记录（不再宣称静默避让）。
 	code, out, errOut = env.exec("init", "--skip-core-install", "--config", env.cfgPath, "--sub-port", "40123", "--auto-ports")
 	mustOK(t, code, out, errOut, "init --auto-ports human")
 
@@ -102,8 +116,12 @@ func TestInitHumanLoopAndExplicitPortConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load init state: %v", err)
 	}
-	if st.Protocols.VLESSReality.Port != 14443 {
-		t.Fatalf("expected auto-resolved vless port 14443, got %d", st.Protocols.VLESSReality.Port)
+	if st.Protocols.VLESSReality.Port < state.RandomPortMin || st.Protocols.VLESSReality.Port > state.RandomPortMax {
+		t.Fatalf("expected auto-resolved vless port in %d..%d, got %d", state.RandomPortMin, state.RandomPortMax, st.Protocols.VLESSReality.Port)
+	}
+	if st.Protocols.Hysteria2.Port < state.RandomPortMin || st.Protocols.Hysteria2.Port > state.RandomPortMax ||
+		st.Protocols.AnyTLS.Port < state.RandomPortMin || st.Protocols.AnyTLS.Port > state.RandomPortMax {
+		t.Fatalf("expected random high ports for hysteria2/anytls, got hy2=%d anytls=%d", st.Protocols.Hysteria2.Port, st.Protocols.AnyTLS.Port)
 	}
 	subURL := service.ResolveSubscriptionURL(st)
 	if subURL == "" {

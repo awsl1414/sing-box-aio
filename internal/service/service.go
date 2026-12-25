@@ -24,9 +24,8 @@ import (
 )
 
 const (
-	defaultSelfBinaryPath  = "/usr/local/bin/sing-box-aio"
-	defaultAPILocalListen  = "127.0.0.1:9090"
-	fallbackVLESSStartPort = 14443
+	defaultSelfBinaryPath = "/usr/local/bin/sing-box-aio"
+	defaultAPILocalListen = "127.0.0.1:9090"
 )
 
 // StateStore 抽象 state.json 的原子读写存储。
@@ -432,7 +431,8 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	if p := strings.TrimSpace(opts.BinaryPath); p != "" {
 		st.Core.BinaryPath = p
 	}
-	if err := applyInitPortOptions(st, opts); err != nil {
+	portAvail := s.portAvailableFunc(opts.PortAvailable)
+	if err := resolveInitPorts(st, opts, portAvail); err != nil {
 		return nil, err
 	}
 
@@ -445,7 +445,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	portListText := strings.Join(portLabels, ", ")
 	emitInitStep(onProgress, 0, "running", "待检测端口: "+portListText)
 
-	conflicts, err := detectInitPortConflicts(st, s.portAvailableFunc(opts.PortAvailable))
+	conflicts, err := detectInitPortConflicts(st, portAvail)
 	if err != nil {
 		emitInitStep(onProgress, 0, "error", err.Error())
 		return nil, err
@@ -462,7 +462,11 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 			emitInitStep(onProgress, 0, "error", "检测到端口冲突: "+conflictSummary)
 			return nil, app.ValidationError("port_in_use", conflictErr.Error(), conflictErr)
 		}
-		portWarnings = applyInitPortConflictResolutions(st, conflicts)
+		portWarnings, err = applyInitPortConflictResolutions(st, conflicts)
+		if err != nil {
+			emitInitStep(onProgress, 0, "error", err.Error())
+			return nil, err
+		}
 		for _, warn := range portWarnings {
 			emitInitStep(onProgress, 0, "log", warn)
 		}

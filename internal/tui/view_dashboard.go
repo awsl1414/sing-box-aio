@@ -246,10 +246,10 @@ func (m *Model) openInitForm() tea.Cmd {
 	showAdvanced := false
 
 	sni := "www.bing.com"
-	vlessPort := "443"
-	hy2Port := "18443"
-	anytlsPort := "28443"
-	subPort := "39481"
+	vlessPort := ""
+	hy2Port := ""
+	anytlsPort := ""
+	subPort := ""
 	enableNAT64 := true
 	nat64DNS := ""
 	forceOverwrite := !m.uninitialized
@@ -270,23 +270,23 @@ func (m *Model) openInitForm() tea.Cmd {
 				Placeholder("www.bing.com").
 				Value(&sni),
 			huh.NewInput().
-				Title("VLESS-Reality 端口（TCP，留空默认 443）").
-				Placeholder("443").
+				Title("VLESS-Reality 端口（TCP）").
+				Placeholder("留空默认 443").
 				Value(&vlessPort).
 				Validate(validateOptionalPort),
 			huh.NewInput().
-				Title("Hysteria2 端口（UDP，留空默认 18443）").
-				Placeholder("18443").
+				Title("Hysteria2 端口（UDP）").
+				Placeholder("留空自动分配随机高端口").
 				Value(&hy2Port).
 				Validate(validateOptionalPort),
 			huh.NewInput().
-				Title("AnyTLS 端口（TCP，留空默认 28443）").
-				Placeholder("28443").
+				Title("AnyTLS 端口（TCP）").
+				Placeholder("留空自动分配随机高端口").
 				Value(&anytlsPort).
 				Validate(validateOptionalPort),
 			huh.NewInput().
-				Title("订阅服务端口（TCP，留空默认 39481）").
-				Placeholder("39481").
+				Title("订阅服务端口（TCP）").
+				Placeholder("留空自动分配随机高端口").
 				Value(&subPort).
 				Validate(validateOptionalPort),
 			newConfirmField("纯 IPv6 服务器自动开启兼容模式 (NAT64)", "开启", "关闭", &enableNAT64),
@@ -410,14 +410,14 @@ func (m *Model) openInitPortEditForm(opts service.InitOptions, conflicts []servi
 		conflictMap[c.Target] = c
 	}
 
-	initialPort := func(target string, cur, def int) string {
+	initialPort := func(target string, cur int, def string) string {
 		if c, ok := conflictMap[target]; ok && c.SuggestedPort > 0 {
 			return strconv.Itoa(c.SuggestedPort)
 		}
 		if cur > 0 {
 			return strconv.Itoa(cur)
 		}
-		return strconv.Itoa(def)
+		return def
 	}
 	fieldTitle := func(target, base string) string {
 		if c, ok := conflictMap[target]; ok {
@@ -426,10 +426,10 @@ func (m *Model) openInitPortEditForm(opts service.InitOptions, conflicts []servi
 		return base
 	}
 
-	vlessStr := initialPort("vless_reality", opts.VLESSPort, 443)
-	hy2Str := initialPort("hysteria2", opts.HY2Port, 18443)
-	anytlsStr := initialPort("anytls", opts.AnyTLSPort, 28443)
-	subStr := initialPort("sub-server", opts.SubPort, 39481)
+	vlessStr := initialPort("vless_reality", opts.VLESSPort, "443")
+	hy2Str := initialPort("hysteria2", opts.HY2Port, "")
+	anytlsStr := initialPort("anytls", opts.AnyTLSPort, "")
+	subStr := initialPort("sub-server", opts.SubPort, "")
 
 	af := newActiveFormWithOptions(
 		activeFormOptions{
@@ -461,22 +461,22 @@ func (m *Model) openInitPortEditForm(opts service.InitOptions, conflicts []servi
 		newFormGroup(
 			huh.NewInput().
 				Title(fieldTitle("vless_reality", "VLESS-Reality 端口（TCP）")).
-				Placeholder("443").
+				Placeholder("留空默认 443").
 				Value(&vlessStr).
 				Validate(validateOptionalPort),
 			huh.NewInput().
 				Title(fieldTitle("hysteria2", "Hysteria2 端口（UDP）")).
-				Placeholder("18443").
+				Placeholder("留空自动分配随机高端口").
 				Value(&hy2Str).
 				Validate(validateOptionalPort),
 			huh.NewInput().
 				Title(fieldTitle("anytls", "AnyTLS 端口（TCP）")).
-				Placeholder("28443").
+				Placeholder("留空自动分配随机高端口").
 				Value(&anytlsStr).
 				Validate(validateOptionalPort),
 			huh.NewInput().
 				Title(fieldTitle("sub-server", "订阅服务端口（TCP）")).
-				Placeholder("39481").
+				Placeholder("留空自动分配随机高端口").
 				Value(&subStr).
 				Validate(validateOptionalPort),
 		),

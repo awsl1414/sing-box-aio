@@ -369,8 +369,9 @@ func TestRenderClientSingBoxPrimaryDefaults(t *testing.T) {
 				t.Errorf("hysteria2 with server_ports must omit conflicting server_port")
 			}
 			ports := m["server_ports"].([]any)
-			if len(ports) != 1 || ports[0] != "20000:30000" {
-				t.Errorf("hysteria2 server_ports = %v, want [20000:30000]", ports)
+			wantHop := st.Protocols.Hysteria2.HopPorts[0]
+			if len(ports) != 1 || ports[0] != wantHop {
+				t.Errorf("hysteria2 server_ports = %v, want [%s]", ports, wantHop)
 			}
 			tlsObj := m["tls"].(map[string]any)
 			if _, hasLegacy := tlsObj["certificate_sha256"]; hasLegacy {

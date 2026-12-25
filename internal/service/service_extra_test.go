@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -263,21 +264,33 @@ func (f *fakeECHCore) GenerateECHKeypair(_ context.Context, serverName ...string
 func TestBatch5BServiceRegressions(t *testing.T) {
 	t.Run("Init rejects occupied or colliding ports without side effects and honors explicit AutoResolvePorts", func(t *testing.T) {
 		// 默认 AutoResolvePorts=false 且 443 被占用：返回 port_in_use + *InitPortConflictError，且不写 state.json。
+		// 建议端口必须为 10000..60000 范围内的真随机高端口，不再固定顺序回退至 14443。
 		env := newTestEnv(t, false)
 		portAvail := func(network string, port int) bool {
-			return !(network == "tcp" && (port == 443 || port == 14443))
+			return !(network == "tcp" && port == 443)
 		}
-		checked, err := env.svc.CheckInitPorts(context.Background(), InitOptions{
-			PortAvailable: portAvail,
-		})
-		if err != nil {
-			t.Fatalf("CheckInitPorts failed: %v", err)
+		suggestedSet := make(map[int]struct{})
+		for range 12 {
+			checked, err := env.svc.CheckInitPorts(context.Background(), InitOptions{
+				PortAvailable: portAvail,
+			})
+			if err != nil {
+				t.Fatalf("CheckInitPorts failed: %v", err)
+			}
+			if len(checked) != 1 || checked[0].Target != "vless_reality" || checked[0].Port != 443 || checked[0].Reason != InitPortConflictHostInUse {
+				t.Fatalf("unexpected CheckInitPorts result: %+v", checked)
+			}
+			sp := checked[0].SuggestedPort
+			if sp < state.RandomPortMin || sp > state.RandomPortMax || state.IsReservedPort(sp) {
+				t.Fatalf("expected SuggestedPort in non-reserved %d..%d, got %d", state.RandomPortMin, state.RandomPortMax, sp)
+			}
+			suggestedSet[sp] = struct{}{}
 		}
-		if len(checked) != 1 || checked[0].Target != "vless_reality" || checked[0].Port != 443 || checked[0].SuggestedPort != 14444 || checked[0].Reason != InitPortConflictHostInUse {
-			t.Fatalf("unexpected CheckInitPorts result: %+v", checked)
+		if len(suggestedSet) < 2 {
+			t.Fatalf("expected random SuggestedPort values across repeated checks, got %v", suggestedSet)
 		}
 
-		_, err = env.svc.Init(context.Background(), InitOptions{
+		_, err := env.svc.Init(context.Background(), InitOptions{
 			ConfigPath:      env.configPath,
 			SelfSignSNI:     "init.example.com",
 			SkipCoreInstall: true,
@@ -293,17 +306,53 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 			t.Fatalf("expected ExitValidation (%d), got %d", app.ExitValidation, gotExit)
 		}
 		var conflictErr *InitPortConflictError
-		if !errors.As(err, &conflictErr) || len(conflictErr.Conflicts) != 1 || conflictErr.Conflicts[0].SuggestedPort != 14444 {
-			t.Fatalf("expected *InitPortConflictError with SuggestedPort=14444, got %v (%+v)", err, conflictErr)
+		if !errors.As(err, &conflictErr) || len(conflictErr.Conflicts) != 1 {
+			t.Fatalf("expected *InitPortConflictError with 1 conflict, got %v (%+v)", err, conflictErr)
+		}
+		suggested := conflictErr.Conflicts[0].SuggestedPort
+		if suggested < state.RandomPortMin || suggested > state.RandomPortMax {
+			t.Fatalf("expected random SuggestedPort in %d..%d, got %d", state.RandomPortMin, state.RandomPortMax, suggested)
 		}
 		if _, statErr := os.Stat(env.store.Path()); !os.IsNotExist(statErr) {
 			t.Fatalf("expected state.json NOT to be created on conflict, statErr=%v", statErr)
 		}
 
-		// 任意拟启用端口（hysteria2 / anytls / sub-server）被占用也必须拦截。
+		// 未显式指定 hysteria2 / anytls / sub-server 时，即便随机高端口偶遇被占区间也应自动重抽避开，不报假冲突。
+		envAuto := newTestEnv(t, false)
+		autoRes, err := envAuto.svc.Init(context.Background(), InitOptions{
+			ConfigPath:      envAuto.configPath,
+			SkipCoreInstall: true,
+			PortAvailable: func(network string, port int) bool {
+				return !(port >= 15000 && port <= 25000)
+			},
+		})
+		if err != nil {
+			t.Fatalf("expected unspecified random defaults to dodge busy range 15000..25000, got %v", err)
+		}
+		if len(autoRes.Warnings) != 0 {
+			t.Fatalf("expected zero conflict warnings when auto-picking free random ports, got %v", autoRes.Warnings)
+		}
+		autoSt, err := envAuto.store.Load()
+		if err != nil {
+			t.Fatalf("load auto state: %v", err)
+		}
+		for name, p := range map[string]int{
+			"hysteria2": autoSt.Protocols.Hysteria2.Port,
+			"anytls":    autoSt.Protocols.AnyTLS.Port,
+			"sub":       parseListenPort(autoSt.Subscription.Server.Listen),
+		} {
+			if p >= 15000 && p <= 25000 {
+				t.Fatalf("%s picked busy port %d", name, p)
+			}
+		}
+
+		// 显式指定被占用端口（hysteria2 / anytls / sub-server）必须全部严格拦截。
 		envMulti := newTestEnv(t, false)
 		_, err = envMulti.svc.Init(context.Background(), InitOptions{
 			ConfigPath:      envMulti.configPath,
+			HY2Port:         18443,
+			AnyTLSPort:      28443,
+			SubPort:         39481,
 			SkipCoreInstall: true,
 			PortAvailable: func(network string, port int) bool {
 				if network == "udp" && port == 18443 {
@@ -318,6 +367,11 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 		var multiErr *InitPortConflictError
 		if !errors.As(err, &multiErr) || len(multiErr.Conflicts) != 3 {
 			t.Fatalf("expected 3 conflicts (hysteria2, anytls, sub-server), got err=%v conflicts=%+v", err, multiErr)
+		}
+		for _, c := range multiErr.Conflicts {
+			if c.SuggestedPort < state.RandomPortMin || c.SuggestedPort > state.RandomPortMax {
+				t.Fatalf("expected random SuggestedPort for %s, got %d", c.Target, c.SuggestedPort)
+			}
 		}
 		if _, statErr := os.Stat(envMulti.store.Path()); !os.IsNotExist(statErr) {
 			t.Fatalf("expected state.json NOT to be created on multi-port conflict, statErr=%v", statErr)
@@ -336,8 +390,8 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 		if !errors.As(err, &collideErr) || len(collideErr.Conflicts) != 1 || collideErr.Conflicts[0].Reason != InitPortConflictInternal {
 			t.Fatalf("expected internal_conflict for colliding TCP ports, got err=%v conflicts=%+v", err, collideErr)
 		}
-		if collideErr.Conflicts[0].SuggestedPort == 25555 || collideErr.Conflicts[0].SuggestedPort == 39481 {
-			t.Fatalf("expected distinct free SuggestedPort, got %+v", collideErr.Conflicts[0])
+		if collideErr.Conflicts[0].SuggestedPort == 25555 || collideErr.Conflicts[0].SuggestedPort < state.RandomPortMin || collideErr.Conflicts[0].SuggestedPort > state.RandomPortMax {
+			t.Fatalf("expected distinct free random SuggestedPort, got %+v", collideErr.Conflicts[0])
 		}
 
 		// 显式传入被占用端口且 AutoResolvePorts=false 同样拦截。
@@ -351,13 +405,16 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 			t.Fatalf("expected occupied explicit VLESSPort to fail, got %v", err)
 		}
 
-		// 显式授权 AutoResolvePorts=true 时按建议端口成功初始化并记录 Warnings。
+		// 显式授权 AutoResolvePorts=true 时按随机建议端口成功初始化，确保 HopPorts 不覆盖 HY2 端口，并记录 Warnings。
 		res, err := env.svc.Init(context.Background(), InitOptions{
 			ConfigPath:       env.configPath,
 			SelfSignSNI:      "init.example.com",
+			HY2Port:          31234,
 			SkipCoreInstall:  true,
 			AutoResolvePorts: true,
-			PortAvailable:    portAvail,
+			PortAvailable: func(network string, port int) bool {
+				return !(network == "tcp" && port == 443) && !(network == "udp" && port == 31234)
+			},
 		})
 		if err != nil {
 			t.Fatalf("Init with AutoResolvePorts=true failed: %v", err)
@@ -369,11 +426,24 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 		if len(st.Certificates.SelfSigned.PubKeySHA256) != 44 {
 			t.Fatalf("expected 44-char base64 PubKeySHA256, got %q", st.Certificates.SelfSigned.PubKeySHA256)
 		}
-		if st.Protocols.VLESSReality.Port != 14444 {
-			t.Fatalf("expected resolved port 14444, got %d", st.Protocols.VLESSReality.Port)
+		if st.Protocols.VLESSReality.Port < state.RandomPortMin || st.Protocols.VLESSReality.Port > state.RandomPortMax {
+			t.Fatalf("expected resolved VLESS port in %d..%d, got %d", state.RandomPortMin, state.RandomPortMax, st.Protocols.VLESSReality.Port)
 		}
-		if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "14444") || !strings.Contains(res.Warnings[0], "授权") {
-			t.Fatalf("expected explicit port adjustment warning, got %v", res.Warnings)
+		if st.Protocols.Hysteria2.Port < state.RandomPortMin || st.Protocols.Hysteria2.Port > state.RandomPortMax || st.Protocols.Hysteria2.Port == 31234 {
+			t.Fatalf("expected resolved HY2 port free and in %d..%d, got %d", state.RandomPortMin, state.RandomPortMax, st.Protocols.Hysteria2.Port)
+		}
+		for _, spec := range st.Protocols.Hysteria2.HopPorts {
+			from, to, parseErr := sys.ParsePortRange(spec)
+			if parseErr != nil {
+				t.Fatalf("invalid hop range %q: %v", spec, parseErr)
+			}
+			if st.Protocols.Hysteria2.Port >= from && st.Protocols.Hysteria2.Port <= to {
+				t.Fatalf("resolved HY2 port %d overlaps hop range %q", st.Protocols.Hysteria2.Port, spec)
+			}
+		}
+		wantPortStr := fmt.Sprintf("%d", st.Protocols.VLESSReality.Port)
+		if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], wantPortStr) || !strings.Contains(res.Warnings[0], "授权") {
+			t.Fatalf("expected explicit port adjustment warning containing %s, got %v", wantPortStr, res.Warnings)
 		}
 
 		// 显式指定全部空闲端口直接成功且无冲突警告。

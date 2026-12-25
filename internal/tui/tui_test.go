@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -888,6 +889,14 @@ func TestInitPortConflictInteractiveFlow(t *testing.T) {
 		if msg.Err == nil {
 			t.Fatal("expected InitPortConflictError on busy 443")
 		}
+		var conflictErr *service.InitPortConflictError
+		if !errors.As(msg.Err, &conflictErr) || len(conflictErr.Conflicts) != 1 {
+			t.Fatalf("expected *InitPortConflictError, got %v", msg.Err)
+		}
+		suggested := conflictErr.Conflicts[0].SuggestedPort
+		if suggested < state.RandomPortMin || suggested > state.RandomPortMax {
+			t.Fatalf("expected suggested port in %d..%d, got %d", state.RandomPortMin, state.RandomPortMax, suggested)
+		}
 		if _, statErr := os.Stat(statePath); !os.IsNotExist(statErr) {
 			t.Fatalf("state.json must not exist before user decision, statErr=%v", statErr)
 		}
@@ -902,7 +911,7 @@ func TestInitPortConflictInteractiveFlow(t *testing.T) {
 		for _, want := range []string{
 			"检测到端口已被占用",
 			"VLESS-Reality 443/tcp",
-			"14443",
+			strconv.Itoa(suggested),
 			"使用建议空闲端口并继续部署",
 			"手动指定端口",
 			"取消部署（先自行处理端口占用）",
@@ -933,8 +942,8 @@ func TestInitPortConflictInteractiveFlow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("load state: %v", err)
 		}
-		if st.Protocols.VLESSReality.Port != 14443 {
-			t.Fatalf("expected vless port 14443, got %d", st.Protocols.VLESSReality.Port)
+		if st.Protocols.VLESSReality.Port != suggested {
+			t.Fatalf("expected vless port %d, got %d", suggested, st.Protocols.VLESSReality.Port)
 		}
 		if len(m.initSuccess.Result.Warnings) == 0 || !strings.Contains(m.initSuccess.Result.Warnings[0], "经你授权") {
 			t.Fatalf("expected explicit authorization warning, got %v", m.initSuccess.Result.Warnings)
@@ -949,6 +958,14 @@ func TestInitPortConflictInteractiveFlow(t *testing.T) {
 			PortAvailable:   busy443,
 		})
 		msg := runInitWorkOnly(t, initCmd)
+		var conflictErr *service.InitPortConflictError
+		if !errors.As(msg.Err, &conflictErr) || len(conflictErr.Conflicts) != 1 {
+			t.Fatalf("expected *InitPortConflictError, got %v", msg.Err)
+		}
+		suggested := conflictErr.Conflicts[0].SuggestedPort
+		if suggested < state.RandomPortMin || suggested > state.RandomPortMax {
+			t.Fatalf("expected suggested port in %d..%d, got %d", state.RandomPortMin, state.RandomPortMax, suggested)
+		}
 		m, _ = updateWithCmd(m, msg)
 
 		// 移动光标到第 2 项「手动指定端口」并回车。
@@ -963,13 +980,13 @@ func TestInitPortConflictInteractiveFlow(t *testing.T) {
 			t.Fatalf("expected manual port edit form opened, got form=%+v", m.form)
 		}
 		formView := stripDesignANSI(m.form.form.View())
-		for _, want := range []string{"VLESS-Reality 端口", "14443", "Hysteria2 端口", "AnyTLS 端口", "订阅服务端口"} {
+		for _, want := range []string{"VLESS-Reality 端口", strconv.Itoa(suggested), "Hysteria2 端口", "AnyTLS 端口", "订阅服务端口"} {
 			if !strings.Contains(formView, want) {
 				t.Fatalf("manual port edit form missing %q:\n%s", want, formView)
 			}
 		}
 
-		// 提交预填表单（冲突项已预填 14443），验证重试成功且落盘。
+		// 提交预填表单（冲突项已预填随机建议高端口），验证重试成功且落盘。
 		if m.form.onSubmit == nil {
 			t.Fatal("expected non-nil onSubmit on manual port edit form")
 		}
@@ -985,8 +1002,8 @@ func TestInitPortConflictInteractiveFlow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("load state: %v", err)
 		}
-		if st.Protocols.VLESSReality.Port != 14443 {
-			t.Fatalf("expected vless port 14443 after manual form submit, got %d", st.Protocols.VLESSReality.Port)
+		if st.Protocols.VLESSReality.Port != suggested {
+			t.Fatalf("expected vless port %d after manual form submit, got %d", suggested, st.Protocols.VLESSReality.Port)
 		}
 	})
 

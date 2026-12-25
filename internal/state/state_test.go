@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -50,6 +53,9 @@ func TestDefaultStateValidAndSchemaComplete(t *testing.T) {
 	if len(st.Subscription.Server.Token) != 64 {
 		t.Fatalf("subscription token hex len = %d, want 64", len(st.Subscription.Server.Token))
 	}
+	if st.Protocols.VLESSReality.Port != 443 {
+		t.Fatalf("vless_reality.port = %d, want 443", st.Protocols.VLESSReality.Port)
+	}
 
 	raw, err := json.Marshal(st)
 	if err != nil {
@@ -78,6 +84,129 @@ func TestDefaultStateValidAndSchemaComplete(t *testing.T) {
 		if _, ok := protoMap[p]; !ok {
 			t.Errorf("missing protocol key %q", p)
 		}
+	}
+}
+
+func TestDefaultStateRandomHighPorts(t *testing.T) {
+	parseListenPort := func(t *testing.T, listen string) int {
+		t.Helper()
+		_, portStr, err := net.SplitHostPort(listen)
+		if err != nil {
+			t.Fatalf("split listen %q: %v", listen, err)
+		}
+		p, err := strconv.Atoi(portStr)
+		if err != nil {
+			t.Fatalf("parse listen port %q: %v", portStr, err)
+		}
+		return p
+	}
+	parseHop := func(t *testing.T, spec string) (int, int) {
+		t.Helper()
+		parts := strings.Split(spec, ":")
+		if len(parts) != 2 {
+			t.Fatalf("hop port spec %q must be start:end", spec)
+		}
+		start, err1 := strconv.Atoi(parts[0])
+		end, err2 := strconv.Atoi(parts[1])
+		if err1 != nil || err2 != nil {
+			t.Fatalf("parse hop port spec %q failed: %v %v", spec, err1, err2)
+		}
+		return start, end
+	}
+
+	hy2Seen := make(map[int]struct{})
+	anytlsSeen := make(map[int]struct{})
+	subSeen := make(map[int]struct{})
+	hopSeen := make(map[string]struct{})
+	vmessSeen := make(map[int]struct{})
+	huSeen := make(map[int]struct{})
+
+	for range 24 {
+		st, err := DefaultState()
+		if err != nil {
+			t.Fatalf("DefaultState() failed: %v", err)
+		}
+		if err := st.Validate(); err != nil {
+			t.Fatalf("DefaultState().Validate() failed: %v", err)
+		}
+		if st.Protocols.VLESSReality.Port != 443 {
+			t.Fatalf("vless_reality.port = %d, want 443", st.Protocols.VLESSReality.Port)
+		}
+
+		subPort := parseListenPort(t, st.Subscription.Server.Listen)
+		directPorts := map[string]int{
+			"hysteria2":        st.Protocols.Hysteria2.Port,
+			"anytls":           st.Protocols.AnyTLS.Port,
+			"tuic_v5":          st.Protocols.TUICv5.Port,
+			"naive":            st.Protocols.Naive.Port,
+			"shadowtls_ss2022": st.Protocols.ShadowTLSSS2022.Port,
+			"sub-server":       subPort,
+		}
+		used := make(map[int]string, len(directPorts))
+		for name, p := range directPorts {
+			if p < RandomPortMin || p > RandomPortMax {
+				t.Fatalf("%s port %d out of range %d..%d", name, p, RandomPortMin, RandomPortMax)
+			}
+			if IsReservedPort(p) {
+				t.Fatalf("%s port %d hit reserved port", name, p)
+			}
+			if owner, dup := used[p]; dup {
+				t.Fatalf("port collision %d between %s and %s", p, owner, name)
+			}
+			used[p] = name
+		}
+
+		if len(st.Protocols.Hysteria2.HopPorts) != 1 {
+			t.Fatalf("expected 1 hysteria2 hop range, got %v", st.Protocols.Hysteria2.HopPorts)
+		}
+		hopSpec := st.Protocols.Hysteria2.HopPorts[0]
+		hopStart, hopEnd := parseHop(t, hopSpec)
+		hopWidth := hopEnd - hopStart
+		if hopStart < 20000 || hopStart > 49000 || hopWidth < 5000 || hopWidth > 10000 || hopEnd > RandomPortMax {
+			t.Fatalf("invalid hop range %q (start=%d end=%d width=%d)", hopSpec, hopStart, hopEnd, hopWidth)
+		}
+		if st.Protocols.Hysteria2.Port >= hopStart && st.Protocols.Hysteria2.Port <= hopEnd {
+			t.Fatalf("hysteria2 port %d overlaps hop range %q", st.Protocols.Hysteria2.Port, hopSpec)
+		}
+		if st.Protocols.TUICv5.Port >= hopStart && st.Protocols.TUICv5.Port <= hopEnd {
+			t.Fatalf("tuic_v5 port %d overlaps hop range %q", st.Protocols.TUICv5.Port, hopSpec)
+		}
+
+		if !slices.Contains(CloudflareHTTPOriginPorts, st.Protocols.VMessWS.Port) || st.Protocols.VMessWS.Port == 80 {
+			t.Fatalf("vmess_ws port %d not in Cloudflare HTTP origin pool", st.Protocols.VMessWS.Port)
+		}
+		if !slices.Contains(CloudflareHTTPSOriginPorts, st.Protocols.VLESSHTTPUpgradeECH.Port) || st.Protocols.VLESSHTTPUpgradeECH.Port == 443 {
+			t.Fatalf("vless_httpupgrade_ech port %d not in Cloudflare HTTPS origin pool", st.Protocols.VLESSHTTPUpgradeECH.Port)
+		}
+
+		hy2Seen[st.Protocols.Hysteria2.Port] = struct{}{}
+		anytlsSeen[st.Protocols.AnyTLS.Port] = struct{}{}
+		subSeen[subPort] = struct{}{}
+		hopSeen[hopSpec] = struct{}{}
+		vmessSeen[st.Protocols.VMessWS.Port] = struct{}{}
+		huSeen[st.Protocols.VLESSHTTPUpgradeECH.Port] = struct{}{}
+	}
+
+	if len(hy2Seen) < 2 || len(anytlsSeen) < 2 || len(subSeen) < 2 || len(hopSeen) < 2 {
+		t.Fatalf("expected true randomness across 24 calls, got hy2=%d anytls=%d sub=%d hop=%d",
+			len(hy2Seen), len(anytlsSeen), len(subSeen), len(hopSeen))
+	}
+	if len(vmessSeen) < 2 || len(huSeen) < 2 {
+		t.Fatalf("expected random CDN origin selection across 24 calls, got vmess=%d hu=%d",
+			len(vmessSeen), len(huSeen))
+	}
+	if _, legacyHop := hopSeen["20000:30000"]; legacyHop && len(hopSeen) == 1 {
+		t.Fatalf("hysteria2 hop_ports stayed fixed at legacy 20000:30000")
+	}
+
+	// 验证极端排除端口场景下 RandomHopPortRange 仍能返回不重叠且宽度合规的区间。
+	spec, err := RandomHopPortRange(30000, 40000)
+	if err != nil {
+		t.Fatalf("RandomHopPortRange(30000, 40000) failed: %v", err)
+	}
+	start, end := parseHop(t, spec)
+	if end-start < 5000 || end-start > 10000 || (30000 >= start && 30000 <= end) || (40000 >= start && 40000 <= end) {
+		t.Fatalf("invalid fallback hop range %q avoiding 30000/40000", spec)
 	}
 }
 
