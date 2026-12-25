@@ -387,6 +387,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case initPortManualSubmitMsg:
 		return m, m.runInitCmd(msg.opts)
 
+	case switchTabMsg:
+		m.activeTab = msg.tab
+		if m.activeTab == viewSubscription {
+			m.refreshSubPreview()
+		}
+		if m.activeTab == viewCore {
+			m.refreshOverridePreview()
+		}
+		return m, nil
+
+	case openProtoReadinessGuideMsg:
+		return m, m.openProtocolReadinessGuide(msg.proto)
+
 	case logsLoadedMsg:
 		m.finishBusy()
 		if msg.err != nil {

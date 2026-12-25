@@ -122,7 +122,7 @@ func DefaultState() (*State, error) {
 				Password: hy2Password,
 				CertRef:  "self_signed",
 				Obfs: Hysteria2Obfs{
-					Type:          "gecko",
+					Type:          "",
 					Password:      hy2ObfsPassword,
 					MinPacketSize: 0,
 					MaxPacketSize: 0,

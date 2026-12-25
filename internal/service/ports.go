@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
+	"github.com/awsl1414/sing-box-aio/internal/protocol"
 	"github.com/awsl1414/sing-box-aio/internal/state"
 	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
@@ -636,7 +637,60 @@ func (s *Service) PortSetWithOptions(ctx context.Context, proto string, port int
 	return applyRes, nil
 }
 
-// ProtoEnableWithOptions 启用指定协议并检查端口冲突（支持 Force 跳过宿主机占用检测或 RandomPort 自动换端口）。
+// ProtocolReadinessError 承载未满足启用前置条件时的完整就绪度报告，供 CLI/TUI 通过 errors.As 提取。
+type ProtocolReadinessError struct {
+	Report protocol.ReadinessReport
+}
+
+// Error 返回简洁的中文未就绪摘要与缺失项。
+func (e *ProtocolReadinessError) Error() string {
+	if e == nil {
+		return "协议尚未满足启用条件"
+	}
+	name := e.Report.DisplayName
+	if strings.TrimSpace(name) == "" {
+		name = e.Report.Protocol
+	}
+	if len(e.Report.MissingItems) == 0 {
+		return fmt.Sprintf("协议 %s 尚未满足启用条件", name)
+	}
+	return fmt.Sprintf("协议 %s 尚未满足启用条件：%s", name, strings.Join(e.Report.MissingItems, "；"))
+}
+
+func checkProtocolReadiness(st *state.State, proto string) error {
+	report := protocol.CheckReadiness(st, proto)
+	if report.Ready {
+		return nil
+	}
+	rErr := &ProtocolReadinessError{Report: report}
+	return app.ValidationError("protocol_not_ready", rErr.Error(), rErr)
+}
+
+func setProtocolEnabledState(st *state.State, proto string, enabled bool) error {
+	switch proto {
+	case "vless_reality":
+		st.Protocols.VLESSReality.Enabled = enabled
+	case "hysteria2":
+		st.Protocols.Hysteria2.Enabled = enabled
+	case "anytls":
+		st.Protocols.AnyTLS.Enabled = enabled
+	case "tuic_v5":
+		st.Protocols.TUICv5.Enabled = enabled
+	case "vmess_ws":
+		st.Protocols.VMessWS.Enabled = enabled
+	case "naive":
+		st.Protocols.Naive.Enabled = enabled
+	case "shadowtls_ss2022":
+		st.Protocols.ShadowTLSSS2022.Enabled = enabled
+	case "vless_httpupgrade_ech":
+		st.Protocols.VLESSHTTPUpgradeECH.Enabled = enabled
+	default:
+		return app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", proto), nil)
+	}
+	return nil
+}
+
+// ProtoEnableWithOptions 启用指定协议并检查就绪度与端口冲突（支持 Force 跳过宿主机占用检测或 RandomPort 自动换端口）。
 func (s *Service) ProtoEnableWithOptions(ctx context.Context, name string, opts ProtoEnableOptions) (*ApplyResult, error) {
 	st, err := s.loadState()
 	if err != nil {
@@ -646,6 +700,9 @@ func (s *Service) ProtoEnableWithOptions(ctx context.Context, name string, opts 
 	curPort, wasEnabled, ok := protocolPortAndEnabled(st, proto)
 	if !ok {
 		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
+	}
+	if err := checkProtocolReadiness(st, proto); err != nil {
+		return nil, err
 	}
 
 	var extraWarnings []string
@@ -664,23 +721,8 @@ func (s *Service) ProtoEnableWithOptions(ctx context.Context, name string, opts 
 		curPort = newPort
 	}
 
-	switch proto {
-	case "vless_reality":
-		st.Protocols.VLESSReality.Enabled = true
-	case "hysteria2":
-		st.Protocols.Hysteria2.Enabled = true
-	case "anytls":
-		st.Protocols.AnyTLS.Enabled = true
-	case "tuic_v5":
-		st.Protocols.TUICv5.Enabled = true
-	case "vmess_ws":
-		st.Protocols.VMessWS.Enabled = true
-	case "naive":
-		st.Protocols.Naive.Enabled = true
-	case "shadowtls_ss2022":
-		st.Protocols.ShadowTLSSS2022.Enabled = true
-	case "vless_httpupgrade_ech":
-		st.Protocols.VLESSHTTPUpgradeECH.Enabled = true
+	if err := setProtocolEnabledState(st, proto, true); err != nil {
+		return nil, err
 	}
 
 	applyRes, err := s.Apply(ctx, st)

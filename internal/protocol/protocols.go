@@ -310,7 +310,8 @@ func anytlsDescriptor() Descriptor {
 				return nil, nil
 			}
 			cfg := st.Protocols.AnyTLS
-			tls, err := buildTLSBlock("anytls", cfg.CertRef, resolver, nil, st.Server.KTLSEnabled, false)
+			// anytls 在 sing-box 1.14 启用 kTLS 会触发官方性能降级告警与握手记录读取报错，固定关闭。
+			tls, err := buildTLSBlock("anytls", cfg.CertRef, resolver, nil, false, false)
 			if err != nil {
 				return nil, err
 			}
@@ -393,7 +394,7 @@ func tuicV5Descriptor() Descriptor {
 					"listen":             "::",
 					"listen_port":        port,
 					"congestion_control": "bbr",
-					"auth_timeout":       "3s",
+					"auth_timeout":       "10s",
 					"heartbeat":          "10s",
 					"users": []map[string]any{
 						{
@@ -491,6 +492,9 @@ func vmessWSDescriptor() Descriptor {
 				},
 			}
 			if cfg.TLS {
+				if strings.TrimSpace(cfg.CertRef) == "" {
+					return nil, app.ValidationError("cert_ref_required", "vmess_ws 启用 TLS 时必须显式绑定有效 cert_ref，禁止静默回退内置自签证书", nil)
+				}
 				tls, err := buildTLSBlock("vmess_ws", cfg.CertRef, resolver, nil, st.Server.KTLSEnabled, false)
 				if err != nil {
 					return nil, err
@@ -546,8 +550,12 @@ func naiveDescriptor() Descriptor {
 				return nil, nil
 			}
 			cfg := st.Protocols.Naive
+			certRef := strings.TrimSpace(cfg.CertRef)
+			if certRef == "" || certRef == "self_signed" {
+				return nil, app.ValidationError("cert_domain_required", "naive 必须显式绑定真实域名证书，禁止为空或回退内置自签证书", nil)
+			}
 			ktls := st.Server.KTLSEnabled && !cfg.QUIC
-			tls, err := buildTLSBlock("naive", cfg.CertRef, resolver, nil, ktls, false)
+			tls, err := buildTLSBlock("naive", certRef, resolver, nil, ktls, false)
 			if err != nil {
 				return nil, err
 			}
@@ -742,7 +750,12 @@ func vlessHTTPUpgradeECHDescriptor() Descriptor {
 			if cfg.CDNHost != "" {
 				transport["host"] = cfg.CDNHost
 			}
-			tls, err := buildTLSBlock("vless_httpupgrade_ech", cfg.CertRef, resolver, nil, st.Server.KTLSEnabled, cfg.ECHEnabled)
+			certRef := strings.TrimSpace(cfg.CertRef)
+			if certRef == "" {
+				return nil, app.ValidationError("cert_ref_required", "vless_httpupgrade_ech 必须显式绑定有效 cert_ref，禁止静默回退内置自签证书", nil)
+			}
+			// vless_httpupgrade_ech 固定关闭 kTLS，避免触发 sing-box 1.14 性能降级告警与握手兼容性问题。
+			tls, err := buildTLSBlock("vless_httpupgrade_ech", certRef, resolver, nil, false, cfg.ECHEnabled)
 			if err != nil {
 				return nil, err
 			}

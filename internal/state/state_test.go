@@ -29,8 +29,11 @@ func TestDefaultStateValidAndSchemaComplete(t *testing.T) {
 		st.Protocols.ShadowTLSSS2022.Enabled || st.Protocols.VLESSHTTPUpgradeECH.Enabled {
 		t.Fatalf("expected 5 extension protocols to be disabled by default")
 	}
-	if st.Protocols.Hysteria2.Obfs.Type != "gecko" {
-		t.Fatalf("hysteria2 obfs type = %q, want gecko", st.Protocols.Hysteria2.Obfs.Type)
+	if st.Server.KTLSEnabled {
+		t.Fatalf("expected server.ktls_enabled to default to false")
+	}
+	if st.Protocols.Hysteria2.Obfs.Type != "" {
+		t.Fatalf("hysteria2 obfs type = %q, want empty (no obfs by default)", st.Protocols.Hysteria2.Obfs.Type)
 	}
 	if st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled {
 		t.Fatalf("expected vless_httpupgrade_ech.ech_enabled to default to false")

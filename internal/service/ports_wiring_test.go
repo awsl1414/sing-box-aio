@@ -79,8 +79,16 @@ func TestPortConflictDetectionAndForce(t *testing.T) {
 		t.Fatalf("expected tuic_v5 enabled on new port, got enabled=%v port=%d", st.Protocols.TUICv5.Enabled, st.Protocols.TUICv5.Port)
 	}
 
-	// 6. naive 启用 QUIC 时同时检查 TCP 与 UDP 占用
+	// 6. naive 启用 QUIC 时同时检查 TCP 与 UDP 占用（需先配置真实域名证书）
 	st, _ = env.store.Load()
+	st.Certificates.Providers = append(st.Certificates.Providers, state.CertProvider{
+		Tag:       "acme-naive",
+		Type:      "acme",
+		Domains:   []string{"naive.example.com"},
+		KeyType:   "ecdsa-p256",
+		Challenge: "http01",
+	})
+	st.Protocols.Naive.CertRef = "acme-naive"
 	st.Protocols.Naive.QUIC = true
 	st.Protocols.Naive.Port = 19002 // UDP 被占，TCP 空闲
 	if err := env.store.Save(st); err != nil {

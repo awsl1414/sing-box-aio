@@ -120,8 +120,11 @@ func TestAllProtocolsValidateBuildPortsAndReset(t *testing.T) {
 				if tlsMap["certificate_provider"] != "acme-main" {
 					t.Fatalf("expected certificate_provider acme-main, got %v", tlsMap["certificate_provider"])
 				}
-				if tlsMap["kernel_tx"] != true || tlsMap["kernel_rx"] != true {
-					t.Fatalf("expected kTLS flags on vless_httpupgrade_ech, got %v", tlsMap)
+				if _, hasTX := tlsMap["kernel_tx"]; hasTX {
+					t.Fatalf("vless_httpupgrade_ech must not emit kernel_tx even when KTLSEnabled=true, got %v", tlsMap)
+				}
+				if _, hasRX := tlsMap["kernel_rx"]; hasRX {
+					t.Fatalf("vless_httpupgrade_ech must not emit kernel_rx even when KTLSEnabled=true, got %v", tlsMap)
 				}
 				if ech, ok := tlsMap["ech"].(map[string]any); !ok || ech["enabled"] != true {
 					t.Fatalf("expected ech.enabled=true, got %v", tlsMap["ech"])
@@ -129,9 +132,8 @@ func TestAllProtocolsValidateBuildPortsAndReset(t *testing.T) {
 			}
 
 			if d.Name == "hysteria2" {
-				obfs := inbounds[0]["obfs"].(map[string]any)
-				if obfs["type"] != "gecko" {
-					t.Fatalf("expected gecko obfs, got %v", obfs)
+				if _, hasObfs := inbounds[0]["obfs"]; hasObfs {
+					t.Fatalf("expected no obfs by default on hysteria2, got %v", inbounds[0]["obfs"])
 				}
 				if inbounds[0]["bbr_profile"] != "standard" {
 					t.Fatalf("expected bbr_profile standard, got %v", inbounds[0]["bbr_profile"])
@@ -155,6 +157,7 @@ func TestProtocolValidationErrors(t *testing.T) {
 		t.Fatalf("DefaultState: %v", err)
 	}
 
+	st.Protocols.Hysteria2.Obfs.Type = "gecko"
 	st.Protocols.Hysteria2.Obfs.MinPacketSize = 1400
 	st.Protocols.Hysteria2.Obfs.MaxPacketSize = 800
 	hy2, _ := reg.Get("hysteria2")

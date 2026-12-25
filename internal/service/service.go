@@ -428,11 +428,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 	} else if hn, hnErr := os.Hostname(); hnErr == nil && strings.TrimSpace(hn) != "" {
 		st.Server.HostnameTag = strings.TrimSpace(hn)
 	}
-	if opts.EnableKTLS != nil {
-		st.Server.KTLSEnabled = *opts.EnableKTLS && hostInfo.KTLSSupported
-	} else {
-		st.Server.KTLSEnabled = hostInfo.KTLSSupported
-	}
+	st.Server.KTLSEnabled = opts.EnableKTLS != nil && *opts.EnableKTLS && hostInfo.KTLSSupported
 
 	res := &InitResult{
 		Host:       hostInfo,
@@ -715,18 +711,25 @@ func (s *Service) Status(ctx context.Context) (*StatusReport, error) {
 // 协议与端口管理
 // ============================================================
 
-// ProtocolSummary 描述单个协议的开关、端口与证书摘要。
+// ProtocolSummary 描述单个协议的开关、端口、证书与就绪度摘要。
 type ProtocolSummary struct {
-	Name        string                 `json:"name"`
-	DisplayName string                 `json:"display_name"`
-	Group       string                 `json:"group"`
-	Transport   string                 `json:"transport"`
-	Enabled     bool                   `json:"enabled"`
-	Port        int                    `json:"port"`
-	Ports       []protocol.PortBinding `json:"ports,omitempty"`
-	CertRef     string                 `json:"cert_ref,omitempty"`
-	HopPorts    []string               `json:"hop_ports,omitempty"`
-	ExtraPorts  []int                  `json:"extra_ports,omitempty"`
+	Name            string                    `json:"name"`
+	DisplayName     string                    `json:"display_name"`
+	Group           string                    `json:"group"`
+	Transport       string                    `json:"transport"`
+	Enabled         bool                      `json:"enabled"`
+	Port            int                       `json:"port"`
+	Ports           []protocol.PortBinding    `json:"ports,omitempty"`
+	CertRef         string                    `json:"cert_ref,omitempty"`
+	HopPorts        []string                  `json:"hop_ports,omitempty"`
+	ExtraPorts      []int                     `json:"extra_ports,omitempty"`
+	Ready           bool                      `json:"ready"`
+	ReadinessStatus string                    `json:"readiness_status"`
+	NeedsDomainCert bool                      `json:"needs_domain_cert,omitempty"`
+	MissingItems    []string                  `json:"missing_items,omitempty"`
+	ClientSupport   []string                  `json:"client_support,omitempty"`
+	CompatNote      string                    `json:"compat_note,omitempty"`
+	Checks          []protocol.ReadinessCheck `json:"checks,omitempty"`
 }
 
 // ProtoSetOptions 描述可按协议修改的参数集合（指针字段为 nil 表示保持原值）。
@@ -822,6 +825,14 @@ func (s *Service) buildProtocolSummaries(st *state.State) []ProtocolSummary {
 			item.Port = st.Protocols.VLESSHTTPUpgradeECH.Port
 			item.CertRef = st.Protocols.VLESSHTTPUpgradeECH.CertRef
 		}
+		rep := protocol.CheckReadiness(st, d.Name)
+		item.Ready = rep.Ready
+		item.ReadinessStatus = string(rep.Status)
+		item.NeedsDomainCert = rep.NeedsDomainCert
+		item.MissingItems = slices.Clone(rep.MissingItems)
+		item.ClientSupport = slices.Clone(rep.ClientSupport)
+		item.CompatNote = rep.CompatNote
+		item.Checks = slices.Clone(rep.Checks)
 		out = append(out, item)
 	}
 	return out
