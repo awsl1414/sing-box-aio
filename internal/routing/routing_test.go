@@ -1,0 +1,803 @@
+package routing
+
+import (
+	"context"
+	"crypto/ecdh"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/awsl1414/sing-box-aio/internal/state"
+)
+
+func newTestState(t *testing.T) *state.State {
+	t.Helper()
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState() failed: %v", err)
+	}
+	return st
+}
+
+func TestResolveRulesetMatrix(t *testing.T) {
+	coreNames := []string{
+		"private", "privateip", "cn", "cnip", "fakeip-filter", "proxy", "ads",
+		"ai", "media", "netflix", "disney", "youtube", "telegramip",
+		"apple", "microsoft", "google", "games",
+	}
+
+	if got := len(LogicalRulesets()); got != len(coreNames) {
+		t.Fatalf("expected %d core logical rulesets, got %d", len(coreNames), got)
+	}
+
+	customTemplates := state.RulesetTemplates{
+		SRS: "https://raw.githubusercontent.com/acme/rules/main/sing/{tag}.srs",
+		MRS: "https://raw.githubusercontent.com/acme/rules/main/meta/{tag}.mrs",
+	}
+
+	tests := []struct {
+		name             string
+		tag              string
+		cfg              state.RulesetConfig
+		baseURL          string
+		token            string
+		wantSRS          string
+		wantMRS          string
+		wantFallback     string
+		wantErrSubstring string
+	}{
+		{
+			name:    "dustinwin github ai",
+			tag:     "ai",
+			cfg:     state.RulesetConfig{Provider: ProviderDustinWin, Mirror: MirrorGitHub},
+			wantSRS: "https://github.com/DustinWin/ruleset_geodata/releases/download/sing-box-ruleset/ai.srs",
+			wantMRS: "https://github.com/DustinWin/ruleset_geodata/releases/download/mihomo-ruleset/ai.mrs",
+		},
+		{
+			name:    "dustinwin github apple maps to apple-cn",
+			tag:     "apple",
+			cfg:     state.RulesetConfig{Provider: ProviderDustinWin, Mirror: MirrorGitHub},
+			wantSRS: "https://github.com/DustinWin/ruleset_geodata/releases/download/sing-box-ruleset/apple-cn.srs",
+			wantMRS: "https://github.com/DustinWin/ruleset_geodata/releases/download/mihomo-ruleset/apple-cn.mrs",
+		},
+		{
+			name:    "dustinwin jsdelivr cnip",
+			tag:     "cnip",
+			cfg:     state.RulesetConfig{Provider: ProviderDustinWin, Mirror: MirrorJSDelivr},
+			wantSRS: "https://cdn.jsdelivr.net/gh/DustinWin/ruleset_geodata@sing-box-ruleset/cnip.srs",
+			wantMRS: "https://cdn.jsdelivr.net/gh/DustinWin/ruleset_geodata@mihomo-ruleset/cnip.mrs",
+		},
+		{
+			name:    "dustinwin self-hosted",
+			tag:     "media",
+			cfg:     state.RulesetConfig{Provider: ProviderDustinWin, Mirror: MirrorSelfHosted},
+			baseURL: "https://sub.example.com/",
+			token:   "tok123",
+			wantSRS: "https://sub.example.com/rules/tok123/media.srs",
+			wantMRS: "https://sub.example.com/rules/tok123/media.mrs",
+		},
+		{
+			name: "dustinwin custom_url without trailing slash",
+			tag:  "proxy",
+			cfg: state.RulesetConfig{
+				Provider:           ProviderDustinWin,
+				Mirror:             MirrorCustomURL,
+				CustomMirrorPrefix: "https://ghproxy.example.com",
+			},
+			wantSRS: "https://ghproxy.example.com/https://github.com/DustinWin/ruleset_geodata/releases/download/sing-box-ruleset/proxy.srs",
+			wantMRS: "https://ghproxy.example.com/https://github.com/DustinWin/ruleset_geodata/releases/download/mihomo-ruleset/proxy.mrs",
+		},
+		{
+			name: "dustinwin custom_url with query prefix",
+			tag:  "ads",
+			cfg: state.RulesetConfig{
+				Provider:           ProviderDustinWin,
+				Mirror:             MirrorCustomURL,
+				CustomMirrorPrefix: "https://mirror.example.com/?url=",
+			},
+			wantSRS: "https://mirror.example.com/?url=https://github.com/DustinWin/ruleset_geodata/releases/download/sing-box-ruleset/ads.srs",
+			wantMRS: "https://mirror.example.com/?url=https://github.com/DustinWin/ruleset_geodata/releases/download/mihomo-ruleset/ads.mrs",
+		},
+		{
+			name:    "metacubex github domain",
+			tag:     "microsoft",
+			cfg:     state.RulesetConfig{Provider: ProviderMetaCubeX, Mirror: MirrorGitHub},
+			wantSRS: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/microsoft@cn.srs",
+			wantMRS: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/microsoft@cn.mrs",
+		},
+		{
+			name:    "metacubex github ip",
+			tag:     "telegramip",
+			cfg:     state.RulesetConfig{Provider: ProviderMetaCubeX, Mirror: MirrorGitHub},
+			wantSRS: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/telegram.srs",
+			wantMRS: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/telegram.mrs",
+		},
+		{
+			name:    "metacubex jsdelivr",
+			tag:     "games",
+			cfg:     state.RulesetConfig{Provider: ProviderMetaCubeX, Mirror: MirrorJSDelivr},
+			wantSRS: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/category-games.srs",
+			wantMRS: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-games.mrs",
+		},
+		{
+			name:         "metacubex fakeip-filter explicit fallback to dustinwin",
+			tag:          "fakeip-filter",
+			cfg:          state.RulesetConfig{Provider: ProviderMetaCubeX, Mirror: MirrorGitHub},
+			wantSRS:      "https://github.com/DustinWin/ruleset_geodata/releases/download/sing-box-ruleset/fakeip-filter.srs",
+			wantMRS:      "https://github.com/DustinWin/ruleset_geodata/releases/download/mihomo-ruleset/fakeip-filter.mrs",
+			wantFallback: ProviderDustinWin,
+		},
+		{
+			name:    "metacubex self-hosted",
+			tag:     "netflix",
+			cfg:     state.RulesetConfig{Provider: ProviderMetaCubeX, Mirror: MirrorSelfHosted},
+			baseURL: "https://sub.example.com",
+			token:   "abc",
+			wantSRS: "https://sub.example.com/rules/abc/netflix.srs",
+			wantMRS: "https://sub.example.com/rules/abc/netflix.mrs",
+		},
+		{
+			name: "metacubex custom_url",
+			tag:  "youtube",
+			cfg: state.RulesetConfig{
+				Provider:           ProviderMetaCubeX,
+				Mirror:             MirrorCustomURL,
+				CustomMirrorPrefix: "https://proxy.example.com/",
+			},
+			wantSRS: "https://proxy.example.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/youtube.srs",
+			wantMRS: "https://proxy.example.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/youtube.mrs",
+		},
+		{
+			name:    "custom github",
+			tag:     "custom-svc",
+			cfg:     state.RulesetConfig{Provider: ProviderCustom, Mirror: MirrorGitHub, CustomTemplates: customTemplates},
+			wantSRS: "https://raw.githubusercontent.com/acme/rules/main/sing/custom-svc.srs",
+			wantMRS: "https://raw.githubusercontent.com/acme/rules/main/meta/custom-svc.mrs",
+		},
+		{
+			name:    "custom jsdelivr rewrites raw github",
+			tag:     "custom-svc",
+			cfg:     state.RulesetConfig{Provider: ProviderCustom, Mirror: MirrorJSDelivr, CustomTemplates: customTemplates},
+			wantSRS: "https://cdn.jsdelivr.net/gh/acme/rules@main/sing/custom-svc.srs",
+			wantMRS: "https://cdn.jsdelivr.net/gh/acme/rules@main/meta/custom-svc.mrs",
+		},
+		{
+			name:    "custom self-hosted",
+			tag:     "custom-svc",
+			cfg:     state.RulesetConfig{Provider: ProviderCustom, Mirror: MirrorSelfHosted, CustomTemplates: customTemplates},
+			baseURL: "https://sub.example.com",
+			token:   "tok",
+			wantSRS: "https://sub.example.com/rules/tok/custom-svc.srs",
+			wantMRS: "https://sub.example.com/rules/tok/custom-svc.mrs",
+		},
+		{
+			name: "custom custom_url",
+			tag:  "custom-svc",
+			cfg: state.RulesetConfig{
+				Provider:           ProviderCustom,
+				Mirror:             MirrorCustomURL,
+				CustomMirrorPrefix: "https://cdn.example.com/",
+				CustomTemplates:    customTemplates,
+			},
+			wantSRS: "https://cdn.example.com/https://raw.githubusercontent.com/acme/rules/main/sing/custom-svc.srs",
+			wantMRS: "https://cdn.example.com/https://raw.githubusercontent.com/acme/rules/main/meta/custom-svc.mrs",
+		},
+		{
+			name:             "error custom missing template",
+			tag:              "ai",
+			cfg:              state.RulesetConfig{Provider: ProviderCustom, Mirror: MirrorGitHub},
+			wantErrSubstring: "requires both srs and mrs templates",
+		},
+		{
+			name:             "error custom jsdelivr non-raw host",
+			tag:              "ai",
+			cfg:              state.RulesetConfig{Provider: ProviderCustom, Mirror: MirrorJSDelivr, CustomTemplates: state.RulesetTemplates{SRS: "https://example.com/{tag}.srs", MRS: "https://example.com/{tag}.mrs"}},
+			wantErrSubstring: "only supports raw.githubusercontent.com",
+		},
+		{
+			name:             "error self-hosted missing base url",
+			tag:              "ai",
+			cfg:              state.RulesetConfig{Provider: ProviderDustinWin, Mirror: MirrorSelfHosted},
+			token:            "tok",
+			wantErrSubstring: "public base URL",
+		},
+		{
+			name:             "error custom_url empty prefix",
+			tag:              "ai",
+			cfg:              state.RulesetConfig{Provider: ProviderDustinWin, Mirror: MirrorCustomURL},
+			wantErrSubstring: "custom_mirror_prefix",
+		},
+		{
+			name:             "error unknown logical tag",
+			tag:              "nonexistent",
+			cfg:              state.RulesetConfig{Provider: ProviderDustinWin, Mirror: MirrorGitHub},
+			wantErrSubstring: "unknown logical ruleset",
+		},
+		{
+			name:             "error path traversal tag",
+			tag:              "../secret",
+			cfg:              state.RulesetConfig{Provider: ProviderCustom, Mirror: MirrorGitHub, CustomTemplates: customTemplates},
+			wantErrSubstring: "invalid character",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ResolveRuleset(tc.tag, tc.cfg, tc.baseURL, tc.token)
+			if tc.wantErrSubstring != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrSubstring) {
+					t.Fatalf("expected error containing %q, got %v", tc.wantErrSubstring, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got.SRSURL != tc.wantSRS || got.MRSURL != tc.wantMRS {
+				t.Fatalf("URL mismatch:\ngot  SRS=%s MRS=%s\nwant SRS=%s MRS=%s", got.SRSURL, got.MRSURL, tc.wantSRS, tc.wantMRS)
+			}
+			if got.FallbackProvider != tc.wantFallback {
+				t.Fatalf("FallbackProvider=%q, want %q", got.FallbackProvider, tc.wantFallback)
+			}
+		})
+	}
+
+	// 验证全部 17 个核心逻辑规则集在两个内置 Provider 下均可对称解析。
+	for _, provider := range []string{ProviderDustinWin, ProviderMetaCubeX} {
+		for _, mirror := range []string{MirrorGitHub, MirrorJSDelivr} {
+			for _, name := range coreNames {
+				got, err := ResolveRuleset(name, state.RulesetConfig{Provider: provider, Mirror: mirror}, "", "")
+				if err != nil {
+					t.Fatalf("resolve %s (%s/%s) failed: %v", name, provider, mirror, err)
+				}
+				if !strings.HasSuffix(got.SRSURL, ".srs") || !strings.HasSuffix(got.MRSURL, ".mrs") {
+					t.Fatalf("expected symmetric .srs/.mrs suffixes for %s (%s/%s), got %q / %q", name, provider, mirror, got.SRSURL, got.MRSURL)
+				}
+			}
+		}
+	}
+}
+
+func TestPresetRulesAndRequiredLogicalSets(t *testing.T) {
+	baseRequired := []string{"private", "privateip", "fakeip-filter", "cn", "cnip"}
+
+	tests := []struct {
+		name      string
+		preset    string
+		blockAds  bool
+		wantSets  []string
+		forbidSet string
+	}{
+		{name: "minimal no ads", preset: PresetMinimal, blockAds: false, wantSets: append(slices.Clone(baseRequired), "proxy"), forbidSet: "ads"},
+		{name: "minimal with ads", preset: PresetMinimal, blockAds: true, wantSets: append(slices.Clone(baseRequired), "ads", "proxy")},
+		{name: "balanced no ads", preset: PresetBalanced, blockAds: false, wantSets: append(slices.Clone(baseRequired), "ai", "media", "telegramip", "proxy"), forbidSet: "ads"},
+		{name: "balanced with ads", preset: PresetBalanced, blockAds: true, wantSets: append(slices.Clone(baseRequired), "ads", "ai", "media", "telegramip", "proxy")},
+		{name: "empty defaults balanced", preset: "", blockAds: false, wantSets: append(slices.Clone(baseRequired), "ai", "media", "telegramip", "proxy"), forbidSet: "ads"},
+		{name: "full with ads", preset: PresetFull, blockAds: true, wantSets: append(slices.Clone(baseRequired), "ads", "ai", "netflix", "disney", "youtube", "media", "telegramip", "games", "apple", "microsoft", "google", "proxy")},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			groups := PresetRules(tc.preset, tc.blockAds)
+			if len(groups) == 0 {
+				t.Fatalf("expected non-empty groups for preset %q", tc.preset)
+			}
+			var gotSets []string
+			for _, g := range groups {
+				gotSets = append(gotSets, g.RuleSets...)
+			}
+			for _, want := range tc.wantSets {
+				if !slices.Contains(gotSets, want) {
+					t.Errorf("preset %q (blockAds=%v) missing ruleset %q in %v", tc.preset, tc.blockAds, want, gotSets)
+				}
+			}
+			if tc.forbidSet != "" && slices.Contains(gotSets, tc.forbidSet) {
+				t.Errorf("preset %q (blockAds=%v) unexpectedly contained %q", tc.preset, tc.blockAds, tc.forbidSet)
+			}
+		})
+	}
+
+	if got := PresetRules("unknown", false); got != nil {
+		t.Fatalf("expected nil for unknown preset, got %v", got)
+	}
+
+	st := newTestState(t)
+	st.Routing.ClientProfile.Preset = PresetMinimal
+	st.Routing.ClientProfile.BlockAds = true
+	st.Routing.ServerRules = []state.ServerRule{
+		{ID: "s1", Outbound: OutboundDirect, RuleSets: []string{"games"}, Enabled: true},
+		{ID: "s2", Outbound: OutboundDirect, RuleSets: []string{"disney"}, Enabled: false},
+	}
+	st.Routing.CustomRules = []state.CustomRule{
+		{ID: "c1", Scope: ScopeBoth, Outbound: OutboundDirect, RuleSets: []string{"netflix", "cn"}, Enabled: true},
+		{ID: "c2", Scope: ScopeClient, Outbound: OutboundProxy, RuleSets: []string{"youtube"}, Enabled: false},
+	}
+
+	want := []string{"ads", "cn", "cnip", "fakeip-filter", "games", "netflix", "private", "privateip", "proxy"}
+	if got := RequiredLogicalSets(st); !reflect.DeepEqual(got, want) {
+		t.Fatalf("RequiredLogicalSets()=%v, want %v", got, want)
+	}
+}
+
+func TestSyncRulesetsCacheBehavior(t *testing.T) {
+	var hits atomic.Int32
+	var failMode atomic.Bool
+	var emptyMode atomic.Bool
+	var payloadVersion atomic.Int32
+	var lastIfNoneMatch atomic.Value
+	payloadVersion.Store(1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if failMode.Load() && strings.Contains(r.URL.Path, "cn.srs") {
+			http.Error(w, "upstream error", http.StatusBadGateway)
+			return
+		}
+		if emptyMode.Load() && strings.Contains(r.URL.Path, "cn.srs") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		inm := r.Header.Get("If-None-Match")
+		lastIfNoneMatch.Store(inm)
+		v := payloadVersion.Load()
+		etag := `"v1"`
+		body := "ruleset-body-v1:" + r.URL.Path
+		if v == 2 {
+			etag = `"v2"`
+			body = "ruleset-body-v2:" + r.URL.Path
+		}
+		if inm == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	cacheDir := t.TempDir()
+	st := newTestState(t)
+	st.Routing.Ruleset = state.RulesetConfig{
+		Provider: ProviderCustom,
+		Mirror:   MirrorGitHub,
+		CustomTemplates: state.RulesetTemplates{
+			SRS: srv.URL + "/srs/{tag}.srs",
+			MRS: srv.URL + "/mrs/{tag}.mrs",
+		},
+		CacheDir: cacheDir,
+	}
+
+	fixedNow := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	opts := SyncOptions{
+		HTTPClient: srv.Client(),
+		Tags:       []string{"cn"},
+		Formats:    []string{FormatSRS, FormatMRS},
+		Now:        func() time.Time { return fixedNow },
+	}
+
+	// 1. 首次同步：写入缓存与 sidecar。
+	report, err := SyncRulesets(context.Background(), st, opts)
+	if err != nil {
+		t.Fatalf("initial sync failed: %v", err)
+	}
+	if report.Total != 2 || report.Updated != 2 || report.Failed != 0 {
+		t.Fatalf("unexpected initial report: %+v", report)
+	}
+	if !HasLocalCache(cacheDir, "cn", FormatSRS) || !HasLocalCache(cacheDir, "cn", FormatMRS) {
+		t.Fatalf("expected local cache files to exist")
+	}
+
+	// 2. 二次同步：携带 If-None-Match 命中 304 跳过。
+	report, err = SyncRulesets(context.Background(), st, opts)
+	if err != nil {
+		t.Fatalf("304 sync failed: %v", err)
+	}
+	if report.NotModified != 2 || report.Updated != 0 {
+		t.Fatalf("expected 2 not_modified, got %+v", report)
+	}
+	if got := lastIfNoneMatch.Load(); got != `"v1"` {
+		t.Fatalf("expected If-None-Match \"v1\", got %v", got)
+	}
+
+	// 3. 失败场景（502 与空响应）：必须保留旧缓存。
+	oldSRSBytes, err := os.ReadFile(LocalSRSPath(cacheDir, "cn"))
+	if err != nil {
+		t.Fatalf("read old srs: %v", err)
+	}
+	failMode.Store(true)
+	optsForce := opts
+	optsForce.Force = true
+	report, err = SyncRulesets(context.Background(), st, optsForce)
+	if err == nil {
+		t.Fatalf("expected error on upstream 502")
+	}
+	if report.Failed != 1 || report.Updated != 1 {
+		t.Fatalf("unexpected partial failure report: %+v", report)
+	}
+	afterFailBytes, _ := os.ReadFile(LocalSRSPath(cacheDir, "cn"))
+	if string(afterFailBytes) != string(oldSRSBytes) {
+		t.Fatalf("existing cache was corrupted after 502 failure")
+	}
+	failMode.Store(false)
+
+	emptyMode.Store(true)
+	report, err = SyncRulesets(context.Background(), st, optsForce)
+	if err == nil || report.Failed != 1 {
+		t.Fatalf("expected error on empty response, got report=%+v err=%v", report, err)
+	}
+	afterEmptyBytes, _ := os.ReadFile(LocalSRSPath(cacheDir, "cn"))
+	if string(afterEmptyBytes) != string(oldSRSBytes) {
+		t.Fatalf("existing cache was corrupted after empty response")
+	}
+	emptyMode.Store(false)
+
+	// 4. 新版本：原子替换缓存并更新 sidecar。
+	payloadVersion.Store(2)
+	report, err = SyncRulesets(context.Background(), st, opts)
+	if err != nil {
+		t.Fatalf("v2 sync failed: %v", err)
+	}
+	if report.Updated != 2 {
+		t.Fatalf("expected 2 updated for v2, got %+v", report)
+	}
+	updatedBytes, _ := os.ReadFile(LocalSRSPath(cacheDir, "cn"))
+	if !strings.HasPrefix(string(updatedBytes), "ruleset-body-v2:") {
+		t.Fatalf("expected v2 body, got %q", string(updatedBytes))
+	}
+	metaRaw, err := os.ReadFile(LocalMetaPath(cacheDir, "cn", FormatSRS))
+	if err != nil {
+		t.Fatalf("read meta failed: %v", err)
+	}
+	var meta FileMeta
+	if err := json.Unmarshal(metaRaw, &meta); err != nil {
+		t.Fatalf("decode meta failed: %v", err)
+	}
+	if meta.ETag != `"v2"` || meta.UpdatedAt != fixedNow.Format(time.RFC3339) {
+		t.Fatalf("unexpected sidecar meta: %+v", meta)
+	}
+
+	// 5. HasLocalCache 边界检查。
+	emptyFile := LocalSRSPath(cacheDir, "empty")
+	if err := os.WriteFile(emptyFile, nil, 0o644); err != nil {
+		t.Fatalf("create empty file: %v", err)
+	}
+	for _, tc := range []struct {
+		tag  string
+		ext  string
+		want bool
+	}{
+		{"cn", FormatSRS, true},
+		{"cn", ".mrs", true},
+		{"missing", FormatSRS, false},
+		{"empty", FormatSRS, false},
+		{"../cn", FormatSRS, false},
+		{"cn", "yaml", false},
+	} {
+		if got := HasLocalCache(cacheDir, tc.tag, tc.ext); got != tc.want {
+			t.Errorf("HasLocalCache(%q, %q)=%v, want %v", tc.tag, tc.ext, got, tc.want)
+		}
+	}
+
+	// 6. self-hosted 防回环：同步时应自动改用 github 源拉取。
+	var capturedURL string
+	roundTrip := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		capturedURL = req.URL.String()
+		rec := httptest.NewRecorder()
+		_, _ = rec.WriteString("ok-bytes")
+		return rec.Result(), nil
+	})
+	stSelf := newTestState(t)
+	stSelf.Routing.Ruleset.Provider = ProviderDustinWin
+	stSelf.Routing.Ruleset.Mirror = MirrorSelfHosted
+	stSelf.Routing.Ruleset.CacheDir = filepath.Join(t.TempDir(), "rulesets")
+	if _, err := SyncRulesets(context.Background(), stSelf, SyncOptions{
+		HTTPClient: &http.Client{Transport: roundTrip},
+		Tags:       []string{"ai"},
+		Formats:    []string{FormatSRS},
+	}); err != nil {
+		t.Fatalf("self-hosted sync failed: %v", err)
+	}
+	if !strings.HasPrefix(capturedURL, "https://github.com/DustinWin/ruleset_geodata/") {
+		t.Fatalf("expected self-hosted sync to fetch from github upstream, got %q", capturedURL)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestWARPRegisterAndImport(t *testing.T) {
+	// client_id base64 解码测试。
+	rawReserved := []byte{12, 34, 255}
+	clientID := base64.StdEncoding.EncodeToString(rawReserved)
+	gotReserved, err := DecodeWARPReserved(clientID)
+	if err != nil {
+		t.Fatalf("DecodeWARPReserved failed: %v", err)
+	}
+	if gotReserved != [3]int{12, 34, 255} {
+		t.Fatalf("got reserved %v, want [12 34 255]", gotReserved)
+	}
+	if _, err := DecodeWARPReserved(base64.StdEncoding.EncodeToString([]byte{1, 2})); err == nil {
+		t.Fatalf("expected error for 2-byte client_id")
+	}
+
+	// 成功注册测试。
+	var receivedPubKey string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request failed: %v", err)
+		}
+		receivedPubKey, _ = req["key"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"config": {
+				"client_id": "` + clientID + `",
+				"peers": [{"endpoint": {"v4": "162.159.193.10:2408", "host": "engage.cloudflareclient.com:2408"}}],
+				"interface": {"addresses": {"v4": "172.16.0.2", "v6": "2606:4700:110:8a1b::1"}}
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	cfg, err := RegisterWARP(context.Background(), WARPRegisterOptions{
+		HTTPClient:  srv.Client(),
+		EndpointURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("RegisterWARP failed: %v", err)
+	}
+	if !cfg.Enabled || cfg.LocalV4 != "172.16.0.2/32" || cfg.LocalV6 != "2606:4700:110:8a1b::1/128" || cfg.Endpoint != "162.159.193.10:2408" || cfg.Reserved != [3]int{12, 34, 255} {
+		t.Fatalf("unexpected WARP config: %+v", cfg)
+	}
+	privBytes, err := base64.StdEncoding.DecodeString(cfg.PrivateKey)
+	if err != nil || len(privBytes) != 32 {
+		t.Fatalf("invalid generated private key: err=%v len=%d", err, len(privBytes))
+	}
+	parsedPriv, err := ecdh.X25519().NewPrivateKey(privBytes)
+	if err != nil {
+		t.Fatalf("parse generated X25519 key: %v", err)
+	}
+	if gotPub := base64.StdEncoding.EncodeToString(parsedPriv.PublicKey().Bytes()); gotPub != receivedPubKey {
+		t.Fatalf("sent pubkey %q does not match derived pubkey %q", receivedPubKey, gotPub)
+	}
+
+	// 失败场景：必须显式报错，不得返回硬编码回退凭据。
+	failCases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"http 429", http.StatusTooManyRequests, "rate limited"},
+		{"invalid json", http.StatusOK, "{bad"},
+		{"missing v4", http.StatusOK, `{"config":{"client_id":"` + clientID + `","interface":{"addresses":{}}}}`},
+		{"bad client_id base64", http.StatusOK, `{"config":{"client_id":"not!base64","interface":{"addresses":{"v4":"172.16.0.2"}}}}`},
+		{"short client_id", http.StatusOK, `{"config":{"client_id":"AA==","interface":{"addresses":{"v4":"172.16.0.2"}}}}`},
+	}
+	for _, tc := range failCases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer fs.Close()
+
+			res, err := RegisterWARP(context.Background(), WARPRegisterOptions{
+				HTTPClient:  fs.Client(),
+				EndpointURL: fs.URL,
+			})
+			if err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+			if !errors.Is(err, ErrWARP) {
+				t.Fatalf("expected ErrWARP, got %v", err)
+			}
+			if res.PrivateKey != "" || res.Enabled {
+				t.Fatalf("must not return fallback WARP credentials on failure, got %+v", res)
+			}
+		})
+	}
+
+	// ImportWARP 表驱动校验。
+	validPriv, _, err := GenerateWARPKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateWARPKeyPair failed: %v", err)
+	}
+	importTests := []struct {
+		name     string
+		priv     string
+		v4       string
+		v6       string
+		endpoint string
+		reserved [3]int
+		wantErr  bool
+	}{
+		{"valid cidr", validPriv, "172.16.0.2/32", "2606:4700:110::2/128", DefaultWARPEndpoint, [3]int{1, 2, 3}, false},
+		{"valid bare ip without v6", validPriv, "172.16.0.2", "", "engage.cloudflareclient.com:2408", [3]int{0, 0, 0}, false},
+		{"bad base64 key", "not!base64", "172.16.0.2", "", DefaultWARPEndpoint, [3]int{}, true},
+		{"short key", base64.StdEncoding.EncodeToString([]byte("short")), "172.16.0.2", "", DefaultWARPEndpoint, [3]int{}, true},
+		{"missing v4", validPriv, "", "", DefaultWARPEndpoint, [3]int{}, true},
+		{"v6 in v4 field", validPriv, "2606:4700::1", "", DefaultWARPEndpoint, [3]int{}, true},
+		{"bad endpoint", validPriv, "172.16.0.2", "", "no-port", [3]int{}, true},
+		{"reserved out of range", validPriv, "172.16.0.2", "", DefaultWARPEndpoint, [3]int{0, 256, 0}, true},
+	}
+	for _, tc := range importTests {
+		t.Run("import_"+tc.name, func(t *testing.T) {
+			got, err := ImportWARP(tc.priv, tc.v4, tc.v6, tc.endpoint, tc.reserved)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %+v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !got.Enabled {
+				t.Fatalf("expected Enabled=true")
+			}
+		})
+	}
+}
+
+func TestRulesCRUDMoveAndPriority(t *testing.T) {
+	st := newTestState(t)
+
+	// 1. 外部出口校验与 CRUD/Move。
+	if err := AddExternalOutbound(st, state.ExternalOutbound{Tag: OutboundDirect, Type: "socks", Server: "127.0.0.1", ServerPort: 1080}); err == nil {
+		t.Fatalf("expected reserved tag to be rejected")
+	}
+	if err := AddExternalOutbound(st, state.ExternalOutbound{Tag: "home-socks", Type: "socks"}); err == nil {
+		t.Fatalf("expected socks outbound without server/port to be rejected")
+	}
+	if err := AddExternalOutbound(st, state.ExternalOutbound{Tag: "home-a", Type: "socks", Server: "10.0.0.1", ServerPort: 1080}); err != nil {
+		t.Fatalf("add home-a: %v", err)
+	}
+	if err := AddExternalOutbound(st, state.ExternalOutbound{Tag: "home-b", Type: "http", Server: "10.0.0.2", ServerPort: 8080}); err != nil {
+		t.Fatalf("add home-b: %v", err)
+	}
+	// 幂等 upsert。
+	if err := AddExternalOutbound(st, state.ExternalOutbound{Tag: "home-a", Type: "socks", Server: "10.0.0.9", ServerPort: 1080}); err != nil {
+		t.Fatalf("upsert home-a: %v", err)
+	}
+	if obs := ListExternalOutbounds(st); len(obs) != 2 || obs[0].Server != "10.0.0.9" {
+		t.Fatalf("unexpected outbounds after upsert: %+v", obs)
+	}
+	if err := MoveExternalOutbound(st, "home-b", 0); err != nil {
+		t.Fatalf("move home-b: %v", err)
+	}
+	if obs := ListExternalOutbounds(st); obs[0].Tag != "home-b" {
+		t.Fatalf("expected home-b at index 0, got %+v", obs)
+	}
+
+	// 2. WARP 未启用时禁止引用 warp。
+	if err := AddServerRule(st, state.ServerRule{ID: "sr-warp", Outbound: OutboundWARP, RuleSets: []string{"ai"}, Enabled: true}); err == nil {
+		t.Fatalf("expected warp rule to fail when WARP is disabled")
+	}
+	st.Routing.WARP.Enabled = true
+	if err := AddServerRule(st, state.ServerRule{ID: "sr-warp", Name: "AI via WARP", Outbound: OutboundWARP, RuleSets: []string{"ai"}, Enabled: true}); err != nil {
+		t.Fatalf("add sr-warp: %v", err)
+	}
+	if err := AddServerRule(st, state.ServerRule{ID: "sr-home", Name: "Media via home", Outbound: "home-a", RuleSets: []string{"media"}, Enabled: true}); err != nil {
+		t.Fatalf("add sr-home: %v", err)
+	}
+	if err := AddServerRule(st, state.ServerRule{ID: "sr-disabled", Outbound: OutboundDirect, Domains: []string{"skip.local"}, Enabled: false}); err != nil {
+		t.Fatalf("add sr-disabled: %v", err)
+	}
+	// 引用保护：不可删除仍被规则引用的外部出口。
+	if err := DeleteExternalOutbound(st, "home-a"); err == nil {
+		t.Fatalf("expected deleting referenced outbound home-a to fail")
+	}
+	if err := MoveServerRule(st, "sr-home", 0); err != nil {
+		t.Fatalf("move sr-home: %v", err)
+	}
+	if srs := ListServerRules(st); srs[0].ID != "sr-home" {
+		t.Fatalf("expected sr-home moved to index 0, got %+v", srs)
+	}
+	if err := MoveServerRule(st, "sr-home", 99); err == nil {
+		t.Fatalf("expected out-of-range move error")
+	}
+	if err := MoveServerRule(st, "missing", 0); !errors.Is(err, ErrRuleNotFound) {
+		t.Fatalf("expected ErrRuleNotFound, got %v", err)
+	}
+
+	// 3. CustomRules 参数校验与 CRUD/Move。
+	if err := AddCustomRule(st, state.CustomRule{ID: "bad-scope", Scope: "invalid", Outbound: OutboundDirect, Domains: []string{"a.com"}, Enabled: true}); err == nil {
+		t.Fatalf("expected invalid scope error")
+	}
+	if err := AddCustomRule(st, state.CustomRule{ID: "bad-match", Scope: ScopeBoth, Outbound: OutboundDirect, Enabled: true}); err == nil {
+		t.Fatalf("expected empty matcher error")
+	}
+	if err := AddCustomRule(st, state.CustomRule{ID: "bad-ob", Scope: ScopeBoth, Outbound: OutboundProxy, Domains: []string{"a.com"}, Enabled: true}); err == nil {
+		t.Fatalf("expected proxy outbound to be rejected for scope both")
+	}
+	if err := AddCustomRule(st, state.CustomRule{ID: "cr-srv", Scope: ScopeServer, Outbound: OutboundBlock, Domains: []string{"block.srv"}, Enabled: true}); err != nil {
+		t.Fatalf("add cr-srv: %v", err)
+	}
+	if err := AddCustomRule(st, state.CustomRule{ID: "cr-cli", Scope: ScopeClient, Outbound: OutboundProxy, Domains: []string{"force.proxy"}, Enabled: true}); err != nil {
+		t.Fatalf("add cr-cli: %v", err)
+	}
+	if err := AddCustomRule(st, state.CustomRule{ID: "cr-both", Scope: ScopeBoth, Outbound: OutboundDirect, IPCIDRs: []string{"203.0.113.0/24"}, Enabled: true}); err != nil {
+		t.Fatalf("add cr-both: %v", err)
+	}
+	if err := AddCustomRule(st, state.CustomRule{ID: "cr-off", Scope: ScopeBoth, Outbound: OutboundDirect, Domains: []string{"off.local"}, Enabled: false}); err != nil {
+		t.Fatalf("add cr-off: %v", err)
+	}
+	if err := MoveCustomRule(st, "cr-both", 0); err != nil {
+		t.Fatalf("move cr-both: %v", err)
+	}
+
+	// 4. 服务端规则优先级契约：private -> custom(server/both) -> server_rules -> final(direct)。
+	effSrv := EffectiveServerRules(st)
+	wantSrvIDs := []string{"builtin-private", "cr-both", "cr-srv", "sr-home", "sr-warp", "builtin-final"}
+	gotSrvIDs := make([]string, len(effSrv))
+	for i, r := range effSrv {
+		gotSrvIDs[i] = r.ID
+	}
+	if !reflect.DeepEqual(gotSrvIDs, wantSrvIDs) {
+		t.Fatalf("EffectiveServerRules order=%v, want %v", gotSrvIDs, wantSrvIDs)
+	}
+	if effSrv[0].Source != SourcePrivate || effSrv[0].Outbound != OutboundDirect {
+		t.Fatalf("unexpected first server rule: %+v", effSrv[0])
+	}
+	if effSrv[len(effSrv)-1].Source != SourceFinal || !effSrv[len(effSrv)-1].Final || effSrv[len(effSrv)-1].Outbound != OutboundDirect {
+		t.Fatalf("unexpected final server rule: %+v", effSrv[len(effSrv)-1])
+	}
+
+	// 5. 客户端规则优先级契约：private -> custom(client/both) -> preset(跳过 private/fakeip-filter) -> final。
+	st.Routing.ClientProfile.Preset = PresetBalanced
+	st.Routing.ClientProfile.BlockAds = true
+	st.Routing.ClientProfile.FinalPolicy = OutboundDirect
+	effCli := EffectiveClientRules(st)
+	wantCliIDs := []string{
+		"builtin-private",
+		"cr-both",
+		"cr-cli",
+		"preset-ads",
+		"preset-ai",
+		"preset-media",
+		"preset-telegram",
+		"preset-cn",
+		"preset-proxy",
+		"builtin-final",
+	}
+	gotCliIDs := make([]string, len(effCli))
+	for i, r := range effCli {
+		gotCliIDs[i] = r.ID
+	}
+	if !reflect.DeepEqual(gotCliIDs, wantCliIDs) {
+		t.Fatalf("EffectiveClientRules order=%v, want %v", gotCliIDs, wantCliIDs)
+	}
+	if effCli[len(effCli)-1].Outbound != OutboundDirect || !effCli[len(effCli)-1].Final {
+		t.Fatalf("unexpected final client rule: %+v", effCli[len(effCli)-1])
+	}
+
+	// 6. 幂等删除与释放引用后可删除外部出口。
+	if err := DeleteServerRule(st, "missing"); err != nil {
+		t.Fatalf("idempotent delete missing server rule failed: %v", err)
+	}
+	if err := DeleteServerRule(st, "sr-home"); err != nil {
+		t.Fatalf("delete sr-home: %v", err)
+	}
+	if err := DeleteExternalOutbound(st, "home-a"); err != nil {
+		t.Fatalf("delete unreferenced home-a: %v", err)
+	}
+	if err := DeleteCustomRule(st, "missing"); err != nil {
+		t.Fatalf("idempotent delete missing custom rule failed: %v", err)
+	}
+	if err := DeleteExternalOutbound(st, "missing"); err != nil {
+		t.Fatalf("idempotent delete missing outbound failed: %v", err)
+	}
+}
