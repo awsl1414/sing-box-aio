@@ -52,7 +52,7 @@
 
 保持务实克制，优先围绕真实部署稳定性与用户反馈推进：
 
-1. **正式版持续演进（`v0.1.0` → `v0.1.1`）**：通过 GitHub Actions Release 流水线持续交付 `linux/amd64` 与 `linux/arm64` 静态二进制、SHA-256 校验和与一键安装脚本。
+1. **正式版持续演进（`v0.1.0` → `v0.1.1` → `v0.2.0`）**：通过 GitHub Actions Release 流水线持续交付 `linux/amd64` 与 `linux/arm64` 静态二进制、SHA-256 校验和与一键安装脚本，并支持 `sbaio self-update` 原生自更新。
 2. **多发行版实机回归矩阵**：在 Debian / Ubuntu / RHEL 系 / Alpine（`amd64` 与 `arm64`）实机上持续回归安装、防火墙隔离、服务热重载与证书同步闭环。
 3. **真实链路反馈驱动调优**：基于跨境实测与 `doctor` 反馈持续优化客户端分流预设、弱网参数引导与故障排障文案。
 4. **按需扩展进阶能力**：如确有需求，再以独立 OpenSpec 提案评估 `Snell`、`Tailscale Exit Node`、`Hysteria2 Realm`、`MASQUE` 等进阶协议或特性。
