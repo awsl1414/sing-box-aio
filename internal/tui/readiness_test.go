@@ -52,6 +52,9 @@ func TestProtocolReadinessBadgesDetailsAndGuidance(t *testing.T) {
 	if !strings.Contains(m.form.title, "真实域名证书") {
 		t.Fatalf("unexpected naive guidance title: %q", m.form.title)
 	}
+	if !strings.Contains(m.form.menuDesc, ">= 1.19.36") {
+		t.Fatalf("unexpected naive guidance desc: %q", m.form.menuDesc)
+	}
 	// 选第 1 项跳转到证书中心（通过 switchTabMsg 更新当前 Model）。
 	var cmd tea.Cmd
 	m, cmd = updateWithCmd(m, keyMsg("enter"))

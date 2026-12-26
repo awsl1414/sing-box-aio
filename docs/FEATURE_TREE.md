@@ -54,7 +54,7 @@ sing-box-aio
 │   │   ├── TUIC-v5（默认关闭，可一键启用：真随机高端口、轻量低延迟 QUIC、原生 UDP 转发与额外复用端口）
 │   │   └── ShadowTLS v3 + SS2022（默认关闭，可一键启用：真随机高端口、免域名借壳握手与抗重放 TCP 组合）
 │   ├── 【需显式配置后启用组】（3 项：拦截盲目裸开，提供交互式「配置并启用」向导与兼容性提示）
-│   │   ├── NaiveProxy（强绑定真实域名证书，严禁使用自签证书；支持 H2/H3，Clash/Mihomo 客户端不支持）
+│   │   ├── NaiveProxy（强绑定真实域名证书，严禁使用自签证书；支持 H2/H3，Clash/Mihomo 需内核 >= 1.19.36）
 │   │   ├── VMess-WS(TLS)（严禁裸开未加密直连节点：须配置 CDN 域名，或开启 TLS 并显式绑定有效证书）
 │   │   └── VLESS-HTTPUpgrade + ECH（须显式绑定 TLS 证书，ECH 按需开启；
 │   │       完整 ECH 需 sing-box 1.14+，Clash/Mihomo 仅按普通 HTTPUpgrade TLS 连接）
@@ -130,6 +130,6 @@ sing-box-aio
 - **隧道范围**：Cloudflare Tunnel 仅采用原生固定隧道模式，不引入外部隧道程序。
 - **协议兼容边界**：
   - `Hysteria2` 仅在显式开启 `gecko` 混淆时限定 `sing-box 1.14+` 客户端（Clash/Mihomo 自动跳过）；默认无混淆与 `salamander` 兼容主流客户端。
-  - `NaiveProxy` 需真实域名证书且 Clash/Mihomo 不支持。
+  - `NaiveProxy` 需真实域名证书，Clash/Mihomo 需内核 `>= 1.19.36`。
   - `VLESS-HTTPUpgrade + ECH` 在启用 ECH 时完整特性需 `sing-box 1.14+`，Clash/Mihomo 按普通 HTTPUpgrade TLS 连接。
 - **首期不纳入范围**：`Snell`、`Tailscale Exit Node`、`Hysteria2 Realm`、`MASQUE` 等进阶协议暂不纳入首期，后续按需通过独立规格提案扩展。

@@ -1660,7 +1660,7 @@ func TestManagedCertPublicCAZeroPinningAndSNIDerivation(t *testing.T) {
 		p := rawP.(map[string]any)
 		typ := p["type"].(string)
 		switch typ {
-		case "hysteria2", "anytls", "tuic":
+		case "hysteria2", "anytls", "tuic", "naive":
 			if p["sni"] != wantSNI {
 				t.Errorf("mihomo %s sni = %v, want %q", typ, p["sni"], wantSNI)
 			}
@@ -1688,7 +1688,7 @@ func TestManagedCertPublicCAZeroPinningAndSNIDerivation(t *testing.T) {
 			}
 		}
 	}
-	for _, k := range []string{"hysteria2", "anytls", "tuic", "vmess", "vless_hu"} {
+	for _, k := range []string{"hysteria2", "anytls", "tuic", "naive", "vmess", "vless_hu"} {
 		if !checkedMH[k] {
 			t.Errorf("missing expected mihomo proxy check for %s", k)
 		}
@@ -1794,5 +1794,201 @@ func TestResolveCDNAddressesEmptyAndMulti(t *testing.T) {
 	}
 	if got := resolveCDNAddresses([]string{"a.example.com", "b.example.com", "a.example.com"}, "fallback.com"); len(got) != 2 || got[0] != "a.example.com" || got[1] != "b.example.com" {
 		t.Fatalf("multi list dedup = %v, want [a.example.com b.example.com]", got)
+	}
+}
+
+func TestRenderClientMihomoNaiveProxy(t *testing.T) {
+	newState := func(t *testing.T) *state.State {
+		t.Helper()
+		st, err := state.DefaultState()
+		if err != nil {
+			t.Fatalf("DefaultState: %v", err)
+		}
+		st.Server.IPv4 = "203.0.113.10"
+		st.Server.IPv6 = "2001:db8::10"
+		st.Server.OutputIPMode = "v4"
+		st.Server.HostnameTag = "hk01"
+		st.Certificates.Providers = []state.CertProvider{
+			{Tag: "acme-naive", Type: "acme", Domains: []string{"naive.example.com"}, KeyType: "ecdsa-p256", Challenge: "http01"},
+		}
+		st.Protocols.Naive.Enabled = true
+		st.Protocols.Naive.Port = 48443
+		st.Protocols.Naive.Username = "alice"
+		st.Protocols.Naive.Password = "secret-pass"
+		st.Protocols.Naive.CertRef = "acme-naive"
+		return st
+	}
+
+	groupMembers := func(t *testing.T, mh map[string]any, name string) []string {
+		t.Helper()
+		for _, rawG := range mh["proxy-groups"].([]any) {
+			g := rawG.(map[string]any)
+			if g["name"] == name {
+				rawList := g["proxies"].([]any)
+				out := make([]string, len(rawList))
+				for i, item := range rawList {
+					out[i] = item.(string)
+				}
+				return out
+			}
+		}
+		t.Fatalf("missing proxy group %q", name)
+		return nil
+	}
+
+	tests := []struct {
+		name         string
+		setup        func(st *state.State)
+		opts         ClientRenderOptions
+		wantProtocol string
+		wantNames    []string
+		wantDual     bool
+	}{
+		{
+			name: "quic enabled single stack",
+			setup: func(st *state.State) {
+				st.Protocols.Naive.QUIC = true
+			},
+			wantProtocol: "quic",
+			wantNames:    []string{"hk01-naive"},
+		},
+		{
+			name: "https single stack",
+			setup: func(st *state.State) {
+				st.Protocols.Naive.QUIC = false
+			},
+			wantProtocol: "https",
+			wantNames:    []string{"hk01-naive"},
+		},
+		{
+			name: "dual stack split v4 and v6",
+			setup: func(st *state.State) {
+				st.Server.OutputIPMode = "both"
+				st.Protocols.Naive.QUIC = true
+			},
+			wantProtocol: "quic",
+			wantNames:    []string{"hk01-naive-v4", "hk01-naive-v6"},
+			wantDual:     true,
+		},
+		{
+			name: "protocol filter only naive",
+			setup: func(st *state.State) {
+				st.Protocols.Naive.QUIC = false
+			},
+			opts:         ClientRenderOptions{Protocols: []string{"naive"}},
+			wantProtocol: "https",
+			wantNames:    []string{"hk01-naive"},
+		},
+		{
+			name: "disabled emits no naive proxy",
+			setup: func(st *state.State) {
+				st.Protocols.Naive.Enabled = false
+			},
+			wantNames: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newState(t)
+			tc.setup(st)
+
+			raw, err := RenderClientMihomo(st, tc.opts)
+			if err != nil {
+				t.Fatalf("RenderClientMihomo: %v", err)
+			}
+			var mh map[string]any
+			if err := yaml.Unmarshal(raw, &mh); err != nil {
+				t.Fatalf("yaml.Unmarshal: %v\n%s", err, string(raw))
+			}
+			assertMihomoNoDanglingRefs(t, mh)
+
+			var proxies []map[string]any
+			if rawList, ok := mh["proxies"].([]any); ok {
+				for _, item := range rawList {
+					proxies = append(proxies, item.(map[string]any))
+				}
+			}
+
+			var naiveProxies []map[string]any
+			for _, p := range proxies {
+				if p["type"] == "naive" {
+					naiveProxies = append(naiveProxies, p)
+				}
+			}
+
+			if len(tc.opts.Protocols) == 1 && tc.opts.Protocols[0] == "naive" && len(proxies) != len(naiveProxies) {
+				t.Fatalf("protocol filter naive emitted non-naive proxies: %+v", proxies)
+			}
+			if len(naiveProxies) != len(tc.wantNames) {
+				t.Fatalf("naive proxy count = %d, want %d (proxies=%+v)", len(naiveProxies), len(tc.wantNames), naiveProxies)
+			}
+			if len(tc.wantNames) == 0 {
+				return
+			}
+
+			gotNames := make([]string, 0, len(naiveProxies))
+			for _, p := range naiveProxies {
+				name, _ := p["name"].(string)
+				gotNames = append(gotNames, name)
+				if p["port"] != 48443 {
+					t.Errorf("%s port = %v, want 48443", name, p["port"])
+				}
+				if p["username"] != "alice" || p["password"] != "secret-pass" {
+					t.Errorf("%s unexpected credentials: %+v", name, p)
+				}
+				if p["protocol"] != tc.wantProtocol {
+					t.Errorf("%s protocol = %v, want %q", name, p["protocol"], tc.wantProtocol)
+				}
+				if p["udp"] != true {
+					t.Errorf("%s udp = %v, want true", name, p["udp"])
+				}
+				if p["udp-over-tcp"] != true {
+					t.Errorf("%s udp-over-tcp = %v, want true", name, p["udp-over-tcp"])
+				}
+				if p["udp-over-tcp-version"] != 2 {
+					t.Errorf("%s udp-over-tcp-version = %v, want 2", name, p["udp-over-tcp-version"])
+				}
+				if p["sni"] != "naive.example.com" {
+					t.Errorf("%s sni = %v, want naive.example.com", name, p["sni"])
+				}
+				if _, hasFP := p["fingerprint"]; hasFP {
+					t.Errorf("%s must omit fingerprint", name)
+				}
+				if _, hasQuicBool := p["quic"]; hasQuicBool {
+					t.Errorf("%s must not emit non-standard boolean quic field", name)
+				}
+				if strings.HasSuffix(name, "-v4") && p["server"] != "203.0.113.10" {
+					t.Errorf("%s server = %v, want 203.0.113.10", name, p["server"])
+				}
+				if strings.HasSuffix(name, "-v6") && p["server"] != "2001:db8::10" {
+					t.Errorf("%s server = %v, want 2001:db8::10", name, p["server"])
+				}
+			}
+			if !slices.Equal(gotNames, tc.wantNames) {
+				t.Fatalf("naive names = %v, want %v", gotNames, tc.wantNames)
+			}
+
+			if tc.wantDual {
+				v4Group := groupMembers(t, mh, ClientGroupAutoV4)
+				v6Group := groupMembers(t, mh, ClientGroupAutoV6)
+				fbGroup := groupMembers(t, mh, ClientGroupFallback)
+				proxyGroup := groupMembers(t, mh, ClientGroupProxy)
+				if !slices.Contains(v4Group, "hk01-naive-v4") || slices.Contains(v4Group, "hk01-naive-v6") {
+					t.Errorf("%s unexpected members: %v", ClientGroupAutoV4, v4Group)
+				}
+				if !slices.Contains(v6Group, "hk01-naive-v6") || slices.Contains(v6Group, "hk01-naive-v4") {
+					t.Errorf("%s unexpected members: %v", ClientGroupAutoV6, v6Group)
+				}
+				for _, name := range tc.wantNames {
+					if !slices.Contains(fbGroup, name) {
+						t.Errorf("%s missing %q: %v", ClientGroupFallback, name, fbGroup)
+					}
+					if !slices.Contains(proxyGroup, name) {
+						t.Errorf("%s missing %q: %v", ClientGroupProxy, name, proxyGroup)
+					}
+				}
+			}
+		})
 	}
 }

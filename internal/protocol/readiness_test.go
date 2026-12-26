@@ -104,6 +104,20 @@ func TestCheckReadinessAllProtocols(t *testing.T) {
 	stNaive.Protocols.Naive.CertRef = "acme-main"
 	if r := CheckReadiness(&stNaive, "naive"); !r.Ready {
 		t.Fatalf("naive with valid provider cert should be ready: %+v", r)
+	} else {
+		wantSupport := []string{"sing-box", "Clash/Mihomo", "NaiveProxy 客户端"}
+		if len(r.ClientSupport) != len(wantSupport) {
+			t.Fatalf("naive ClientSupport = %v, want %v", r.ClientSupport, wantSupport)
+		}
+		for i, want := range wantSupport {
+			if r.ClientSupport[i] != want {
+				t.Fatalf("naive ClientSupport[%d] = %q, want %q", i, r.ClientSupport[i], want)
+			}
+		}
+		wantNote := "需真实域名证书（不支持自签）；Clash/Mihomo 需内核 >= 1.19.36"
+		if r.CompatNote != wantNote {
+			t.Fatalf("naive CompatNote = %q, want %q", r.CompatNote, wantNote)
+		}
 	}
 
 	// vmess_ws 严禁裸开明文直连；允许 CDN 路径或直连 TLS + 有效证书路径。
