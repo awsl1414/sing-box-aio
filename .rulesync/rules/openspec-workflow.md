@@ -1,24 +1,22 @@
 ---
 root: false
 targets: ["cursor", "antigravity-cli", "codexcli"]
-description: "OpenSpec 2.x 迭代与规格管理规范"
+description: "OpenSpec 2.x 规格驱动迭代与归档规范"
 globs: ["openspec/**"]
 ---
 
 # OpenSpec 迭代规范
 
-本项目使用 **OpenSpec 2.x** 管理功能演进与活文档（Living Specs），所有提案、规格与任务文案均统一使用简体中文：
+本项目通过 **OpenSpec 2.x** 维护活文档（Living Specs），自然语言统一使用简体中文，保留 OpenSpec 要求的英文结构标题与 `SHALL` / `MUST` 关键词：
 
-- `openspec/specs/`：当前已交付并归档的系统规格（单一事实源）。
-- `openspec/changes/<change-name>/`：进行中的变更提案，包含：
-  - `proposal.md`：背景、目标、范围与非目标（必须包含 `## Why` 与 `## What Changes` 标准章节）
-  - `specs/<capability>/spec.md`：相对主规格的增量（Delta Spec，必须包含非占位的 `## Purpose` 章节）
-  - `design.md`：关键技术设计与权衡
-  - `tasks.md`：可勾选的实施任务清单
-- `openspec/changes/archive/`：已归档的历史迭代记录。
+| 目录 | 职责与要求 |
+|---|---|
+| `openspec/specs/` | 已交付并归档的系统级主规格（行为唯一真相源） |
+| `openspec/changes/<change-name>/` | 进行中的变更四件套：`proposal.md`（必含 `## Why` 与 `## What Changes`）、`specs/<capability>/spec.md`（必含非占位 `## Purpose`）、`design.md`、`tasks.md` |
+| `openspec/changes/archive/` | 已归档历史迭代记录 |
 
-## 操作约定
+## 门禁约定
 
-- 迭代顺序与阶段目标参考 `docs/ROADMAP.md`。
-- 每次变更完成后运行 `make spec-validate` 确保格式、严格模式与归档规格均合规。
-- 只有代码实现、测试通过且 `tasks.md` 全部勾选后，才允许执行 `make spec-archive CHANGE=<change-name>` 将增量合并进 `openspec/specs/`。
+- 阶段顺序参考 `docs/ROADMAP.md`，提案对照 `docs/FEATURE_TREE.md` 与 `docs/ARCHITECTURE.md` 划清范围与非目标。
+- 变更起草与调整后运行 `make spec-validate`，确保格式、严格模式与归档规格均通过。
+- 仅在代码实现完成、`make verify` 通过且 `tasks.md` 全部勾选后，方可执行 `make spec-archive CHANGE=<change-name>` 合并进主规格。

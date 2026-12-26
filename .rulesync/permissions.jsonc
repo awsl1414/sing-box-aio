@@ -19,6 +19,8 @@
       "pnpm *": "allow",
       "sing-box check *": "allow",
       "sing-box version": "allow",
+      "mihomo -t *": "allow",
+      "mihomo -v": "allow",
       "ls *": "allow",
       "rm -rf *": "deny",
       "git switch *": "deny",

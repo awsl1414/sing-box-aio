@@ -1,33 +1,32 @@
 schema: spec-driven
 
 context: |
-  Language: zh-CN
-  All artifacts must be written in zh-CN.
-  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
-  Project: sing-box-aio — 面向 Linux VPS 的 Go 单二进制多协议代理管理、全本地化订阅与服务端分流套件（sing-box >= 1.14，前瞻兼容 1.15）。
-  Docs: docs/FEATURE_TREE.md (目标功能树) & docs/ARCHITECTURE.md (架构设计与 M0-M5 迭代路线图).
-  Tech stack: Go 1.26+ (single static binary, Cobra CLI & Bubble Tea v2 charm.land/bubbletea/v2 dual first-class interfaces), sing-box >= 1.14, rulesync 53.x, OpenSpec 2.x.
-  Verification: make verify (check + spec-validate + go-vet + go-test).
+  语言要求：全部提案、设计、规格与任务文案均使用简体中文；仅保留 OpenSpec 要求的英文结构标题与 SHALL/MUST 关键词，以及准确的英文专有名词（协议、CLI、代码标识符等）。
+  项目定位：sing-box-aio — 面向 Linux VPS 的 Go 单二进制多协议代理管理、全本地化订阅与服务端分流套件（sing-box >= 1.14，前瞻兼容 1.15；客户端同步支持 Mihomo >= 1.19.36）。
+  文档职责：README.md（门面与导航）、docs/FEATURE_TREE.md（产品功能树与边界）、docs/ARCHITECTURE.md（系统架构与 state.json 状态模型）、docs/ROADMAP.md（里程碑与演进路线）。
+  技术栈：Go 1.26+（单静态二进制、Cobra CLI 与 Bubble Tea v2 charm.land/bubbletea/v2 双一等公民）、sing-box >= 1.14、Mihomo >= 1.19.36、rulesync、OpenSpec 2.x。
+  核心工程原则：唯一真相源、高拓展性与高维护性、禁止写兼容代码（从源头彻底解决）、禁止使用已弃用及明确即将弃用的内容。
+  验证门禁：make verify（Agent 同步校验 + OpenSpec 全面校验 + go vet/test），涉及并发或交互时追加 go test -race ./...。
 skillsScope: project
 
 rules:
   proposal:
-    - 保持提案简洁，明确写出“目标”和“非目标（Out of Scope）”。
-    - 对照 docs/FEATURE_TREE.md 和 docs/ARCHITECTURE.md，避免引入已删除或未授权的功能范围。
-    - 如果影响 Agent 规则或工具链，在提案中注明需要同步的 .rulesync/ 文件。
+    - 保持提案简洁，明确写出“目标”和“非目标（Out of Scope）”，严禁设计历史兼容层或双轨兜底。
+    - 对照 docs/FEATURE_TREE.md、docs/ARCHITECTURE.md 与 docs/ROADMAP.md，避免职责混淆或引入未授权范围。
+    - 如涉及 Agent 规则或工具链调整，注明需同步修改的 .rulesync/ 文件并运行 make sync。
   design:
-    - 优先使用 Go 标准库，避免引入非必要依赖。
-    - 涉及 sing-box 配置时，必须满足 .rulesync/rules/singbox-schema.md 的零弃用约束。
-    - 涉及宿主机配置、防火墙或服务重载时，必须说明原子校验与失败回滚机制。
+    - 优先使用 Go 标准库与单一权威抽象，避免引入已归档依赖或跨层复制逻辑。
+    - 涉及 sing-box 或 Mihomo 配置时，必须完全满足 .rulesync/rules/singbox-schema.md 的零弃用与实测合规约束。
+    - 涉及宿主机文件、防火墙或服务重载时，必须说明幂等性、原子校验与失败回滚机制。
   tasks:
-    - 每个任务保持可独立验证，最后必须包含验证命令（make verify）。
+    - 每个任务保持可独立验证，最后一项必须包含 make verify。
 
 operations:
   apply:
     guidance:
-      - 实现前确认对应 Delta Spec 的所有 Scenario。
-      - 完成后运行 make verify 并汇报结果。
+      - 实现前逐条核对 Delta Spec 的所有 Scenario，避免引入隐式兼容回退。
+      - 完成后运行 make verify 并汇报验证证据。
   archive:
     guidance:
-      - 归档前确认所有任务已勾选且 make verify 通过。
-      - 归档后简要说明主规格（openspec/specs/）的更新内容。
+      - 归档前确认 tasks.md 全部勾选且 make verify 通过。
+      - 归档后简要说明 openspec/specs/ 主规格的变更内容。
