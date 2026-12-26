@@ -574,6 +574,23 @@ func buildClientSingBoxOutbounds(st *state.State, nodeOutbounds []map[string]any
 		})
 	}
 
+	finalMembers := make([]string, 0, len(autoGroupTags)+len(nodeTags)+2)
+	finalMembers = append(finalMembers, ClientGroupProxy)
+	finalMembers = append(finalMembers, autoGroupTags...)
+	finalMembers = append(finalMembers, nodeTags...)
+	finalMembers = append(finalMembers, ClientGroupDirect)
+
+	finalDefault := ClientGroupDirect
+	if normalizeClientFinalPolicy(st) == routing.OutboundProxy && len(nodeTags) > 0 {
+		finalDefault = ClientGroupProxy
+	}
+	outbounds = append(outbounds, map[string]any{
+		"type":      "selector",
+		"tag":       ClientGroupFinal,
+		"outbounds": finalMembers,
+		"default":   finalDefault,
+	})
+
 	outbounds = append(outbounds, nodeOutbounds...)
 	outbounds = append(outbounds, map[string]any{
 		"type": "direct",
@@ -669,7 +686,7 @@ func buildClientSingBoxRoute(st *state.State, resolvedSets []routing.ResolvedRul
 		"auto_detect_interface": true,
 		"rules":                 rules,
 		"rule_set":              ruleSets,
-		"final":                 clientGroupTarget(normalizeClientFinalPolicy(st)),
+		"final":                 ClientGroupFinal,
 	}
 }
 

@@ -603,12 +603,25 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 			}
 			sbDoc := assertClientSingBoxZeroDeprecation(t, sbRaw)
 			route := sbDoc["route"].(map[string]any)
-			wantSBFinal := ClientGroupProxy
-			if tc.finalPolicy == "direct" {
-				wantSBFinal = ClientGroupDirect
+			if route["final"] != ClientGroupFinal {
+				t.Errorf("route.final = %v, want %q", route["final"], ClientGroupFinal)
 			}
-			if route["final"] != wantSBFinal {
-				t.Errorf("route.final = %v, want %q", route["final"], wantSBFinal)
+			wantSBFinalDefault := ClientGroupProxy
+			if tc.finalPolicy == "direct" {
+				wantSBFinalDefault = ClientGroupDirect
+			}
+			var foundSBFinal bool
+			for _, item := range sbDoc["outbounds"].([]any) {
+				m := item.(map[string]any)
+				if m["tag"] == ClientGroupFinal {
+					foundSBFinal = true
+					if m["default"] != wantSBFinalDefault {
+						t.Errorf("%s.default = %v, want %q", ClientGroupFinal, m["default"], wantSBFinalDefault)
+					}
+				}
+			}
+			if !foundSBFinal {
+				t.Errorf("missing sing-box final selector outbound %q", ClientGroupFinal)
 			}
 
 			// 验证 self-hosted 下 default_http_client 为直连且 http-client-direct 无 detour；
@@ -757,10 +770,7 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 			for i, r := range mhRulesAny {
 				mhRules[i] = r.(string)
 			}
-			wantMatch := "MATCH," + ClientGroupProxy
-			if tc.finalPolicy == "direct" {
-				wantMatch = "MATCH," + ClientGroupDirect
-			}
+			wantMatch := "MATCH," + ClientGroupFinal
 			if mhRules[len(mhRules)-1] != wantMatch {
 				t.Errorf("mihomo final rule = %q, want %q", mhRules[len(mhRules)-1], wantMatch)
 			}
@@ -793,8 +803,22 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 			if !slices.Equal(mhGroups[ClientGroupDirect], []string{"DIRECT", ClientGroupProxy}) {
 				t.Errorf("direct group members = %v, want [DIRECT %s]", mhGroups[ClientGroupDirect], ClientGroupProxy)
 			}
-			if !slices.Equal(mhGroups[ClientGroupReject], []string{"REJECT", "DIRECT"}) {
-				t.Errorf("reject group members = %v, want [REJECT DIRECT]", mhGroups[ClientGroupReject])
+			wantMHFinalHead := []string{ClientGroupProxy, ClientGroupDirect}
+			if tc.finalPolicy == "direct" {
+				wantMHFinalHead = []string{ClientGroupDirect, ClientGroupProxy}
+			}
+			finalMembers := mhGroups[ClientGroupFinal]
+			if len(finalMembers) < 2 || !slices.Equal(finalMembers[:2], wantMHFinalHead) {
+				t.Errorf("final group head = %v, want prefix %v", finalMembers, wantMHFinalHead)
+			}
+			if tc.blockAds {
+				if !slices.Equal(mhGroups[ClientGroupReject], []string{"REJECT", "DIRECT"}) {
+					t.Errorf("reject group members = %v, want [REJECT DIRECT]", mhGroups[ClientGroupReject])
+				}
+			} else {
+				if _, exists := mhGroups[ClientGroupReject]; exists {
+					t.Errorf("reject group must be omitted when block_ads=false and no custom reject rule, got %v", mhGroups[ClientGroupReject])
+				}
 			}
 			if tc.wantGroup != "" {
 				if _, ok := mhGroups[tc.wantGroup]; !ok {
@@ -1233,7 +1257,7 @@ func TestRenderClientDualStackGroupsAndAntiMisselection(t *testing.T) {
 		"sg01-vless-reality-v4", "sg01-vless-reality-v6",
 		"sg01-hysteria2-v4", "sg01-hysteria2-v6",
 		ClientGroupAutoV4, ClientGroupAutoV6, ClientGroupAutoCDN,
-		ClientGroupProxy, ClientGroupDirect,
+		ClientGroupProxy, ClientGroupFinal, ClientGroupDirect,
 	} {
 		if _, ok := byTag[want]; !ok {
 			t.Errorf("missing expected dual-stack outbound %q", want)
@@ -1284,10 +1308,13 @@ func TestRenderClientDualStackGroupsAndAntiMisselection(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{ClientGroupProxy, ClientGroupAutoV4, ClientGroupAutoV6, ClientGroupAutoCDN, ClientGroupFallback, ClientGroupDirect, ClientGroupReject} {
+	for _, want := range []string{ClientGroupProxy, ClientGroupAutoV4, ClientGroupAutoV6, ClientGroupAutoCDN, ClientGroupFallback, ClientGroupDirect, ClientGroupFinal} {
 		if !mhGroupSet[want] {
 			t.Errorf("missing expected dual-stack mihomo group %q", want)
 		}
+	}
+	if mhGroupSet[ClientGroupReject] {
+		t.Errorf("unexpected dangling mihomo group %q when block_ads=false", ClientGroupReject)
 	}
 	firstV6 := -1
 	for i, name := range fbProxies {
@@ -1519,7 +1546,8 @@ func TestClientGroupDisplayNamesAndFullPresetGroups(t *testing.T) {
 		{"disney", "🏰 Disney+"},
 		{"telegram", "✈️ Telegram"},
 		{"games", "🎮 游戏平台"},
-		{"direct", "🎯 全球直连"},
+		{"direct", "🎯 国内直连"},
+		{"final", "🐟 漏网之鱼"},
 		{"reject", "🛑 广告拦截"},
 		{"block", "🛑 广告拦截"},
 		{"custom-group", "custom-group"},
@@ -1556,7 +1584,7 @@ func TestClientGroupDisplayNamesAndFullPresetGroups(t *testing.T) {
 	wantMHGroups := []string{
 		"🚀 节点选择", "⚡ 自动选择", "☁️ CDN 优选", "🔄 故障转移",
 		"🤖 AI 服务", "🎬 Netflix", "🏰 Disney+", "📹 YouTube", "🎬 流媒体", "✈️ Telegram", "🎮 游戏平台",
-		"🎯 全球直连", "🛑 广告拦截",
+		"🎯 国内直连", "🐟 漏网之鱼", "🛑 广告拦截",
 	}
 	if !slices.Equal(mhGroupNames, wantMHGroups) {
 		t.Errorf("mihomo full proxy-groups = %v, want %v", mhGroupNames, wantMHGroups)
@@ -1578,10 +1606,201 @@ func TestClientGroupDisplayNamesAndFullPresetGroups(t *testing.T) {
 	wantSBGroups := []string{
 		"🚀 节点选择", "⚡ 自动选择", "☁️ CDN 优选",
 		"🤖 AI 服务", "🎬 Netflix", "🏰 Disney+", "📹 YouTube", "🎬 流媒体", "✈️ Telegram", "🎮 游戏平台",
-		"🎯 全球直连",
+		"🐟 漏网之鱼", "🎯 国内直连",
 	}
 	if !slices.Equal(sbGroupTags, wantSBGroups) {
 		t.Errorf("sing-box full group/direct tags = %v, want %v", sbGroupTags, wantSBGroups)
+	}
+}
+
+func TestClientFinalGroupAndOnDemandRejectGroup(t *testing.T) {
+	cases := []struct {
+		name               string
+		finalPolicy        string
+		blockAds           bool
+		customRules        []state.CustomRule
+		noNodes            bool
+		wantSBFinalDefault string
+		wantMHFinalHead    []string
+		wantMHRejectGroup  bool
+	}{
+		{
+			name:               "proxy_no_ads_no_reject_rule",
+			finalPolicy:        "proxy",
+			blockAds:           false,
+			wantSBFinalDefault: ClientGroupProxy,
+			wantMHFinalHead:    []string{ClientGroupProxy, ClientGroupDirect},
+			wantMHRejectGroup:  false,
+		},
+		{
+			name:               "direct_no_ads_no_reject_rule",
+			finalPolicy:        "direct",
+			blockAds:           false,
+			wantSBFinalDefault: ClientGroupDirect,
+			wantMHFinalHead:    []string{ClientGroupDirect, ClientGroupProxy},
+			wantMHRejectGroup:  false,
+		},
+		{
+			name:               "proxy_with_block_ads",
+			finalPolicy:        "proxy",
+			blockAds:           true,
+			wantSBFinalDefault: ClientGroupProxy,
+			wantMHFinalHead:    []string{ClientGroupProxy, ClientGroupDirect},
+			wantMHRejectGroup:  true,
+		},
+		{
+			name:        "direct_with_custom_reject_rule",
+			finalPolicy: "direct",
+			blockAds:    false,
+			customRules: []state.CustomRule{
+				{ID: "r1", Name: "ban-tracker", Scope: "client", Outbound: "reject", Domains: []string{"tracker.example"}, Enabled: true},
+			},
+			wantSBFinalDefault: ClientGroupDirect,
+			wantMHFinalHead:    []string{ClientGroupDirect, ClientGroupProxy},
+			wantMHRejectGroup:  true,
+		},
+		{
+			name:        "proxy_with_custom_block_rule",
+			finalPolicy: "proxy",
+			blockAds:    false,
+			customRules: []state.CustomRule{
+				{ID: "r2", Name: "ban-spam", Scope: "both", Outbound: "block", Domains: []string{"spam.example"}, Enabled: true},
+			},
+			wantSBFinalDefault: ClientGroupProxy,
+			wantMHFinalHead:    []string{ClientGroupProxy, ClientGroupDirect},
+			wantMHRejectGroup:  true,
+		},
+		{
+			name:        "disabled_custom_reject_does_not_emit_group",
+			finalPolicy: "proxy",
+			blockAds:    false,
+			customRules: []state.CustomRule{
+				{ID: "r3", Name: "off-ban", Scope: "client", Outbound: "reject", Domains: []string{"off.example"}, Enabled: false},
+			},
+			wantSBFinalDefault: ClientGroupProxy,
+			wantMHFinalHead:    []string{ClientGroupProxy, ClientGroupDirect},
+			wantMHRejectGroup:  false,
+		},
+		{
+			name:        "server_only_reject_does_not_emit_client_group",
+			finalPolicy: "proxy",
+			blockAds:    false,
+			customRules: []state.CustomRule{
+				{ID: "r4", Name: "srv-ban", Scope: "server", Outbound: "block", Domains: []string{"srv.example"}, Enabled: true},
+			},
+			wantSBFinalDefault: ClientGroupProxy,
+			wantMHFinalHead:    []string{ClientGroupProxy, ClientGroupDirect},
+			wantMHRejectGroup:  false,
+		},
+		{
+			name:               "proxy_without_nodes_falls_back_to_direct",
+			finalPolicy:        "proxy",
+			blockAds:           false,
+			noNodes:            true,
+			wantSBFinalDefault: ClientGroupDirect,
+			wantMHFinalHead:    []string{ClientGroupProxy, ClientGroupDirect},
+			wantMHRejectGroup:  false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := makeFullClientTestState(t)
+			st.Routing.ClientProfile.FinalPolicy = tc.finalPolicy
+			st.Routing.ClientProfile.BlockAds = tc.blockAds
+			st.Routing.CustomRules = tc.customRules
+
+			opts := ClientRenderOptions{}
+			if tc.noNodes {
+				opts.Protocols = []string{"nonexistent"}
+			}
+
+			sbRaw, err := RenderClientSingBox(st, opts)
+			if err != nil {
+				t.Fatalf("RenderClientSingBox: %v", err)
+			}
+			if strings.Contains(string(sbRaw), "全球直连") {
+				t.Fatalf("sing-box output must not contain legacy label 全球直连")
+			}
+			sbDoc := assertClientSingBoxZeroDeprecation(t, sbRaw)
+			route := sbDoc["route"].(map[string]any)
+			if route["final"] != ClientGroupFinal {
+				t.Errorf("sing-box route.final = %v, want %q", route["final"], ClientGroupFinal)
+			}
+			sbByTag := map[string]map[string]any{}
+			for _, item := range sbDoc["outbounds"].([]any) {
+				m := item.(map[string]any)
+				if m["type"] == "block" {
+					t.Fatalf("sing-box must not emit removed block outbound: %+v", m)
+				}
+				sbByTag[m["tag"].(string)] = m
+			}
+			finalSB, ok := sbByTag[ClientGroupFinal]
+			if !ok {
+				t.Fatalf("missing sing-box outbound %q", ClientGroupFinal)
+			}
+			if finalSB["type"] != "selector" || finalSB["default"] != tc.wantSBFinalDefault {
+				t.Errorf("sing-box %s = %+v, want selector with default %q", ClientGroupFinal, finalSB, tc.wantSBFinalDefault)
+			}
+			sbFinalMembers := make([]string, 0, len(finalSB["outbounds"].([]any)))
+			for _, m := range finalSB["outbounds"].([]any) {
+				sbFinalMembers = append(sbFinalMembers, m.(string))
+			}
+			if !slices.Contains(sbFinalMembers, ClientGroupDirect) {
+				t.Errorf("sing-box %s members missing %q: %v", ClientGroupFinal, ClientGroupDirect, sbFinalMembers)
+			}
+			if _, ok := sbByTag[ClientGroupDirect]; !ok {
+				t.Errorf("missing sing-box direct outbound %q", ClientGroupDirect)
+			}
+
+			mhRaw, err := RenderClientMihomo(st, opts)
+			if err != nil {
+				t.Fatalf("RenderClientMihomo: %v", err)
+			}
+			if strings.Contains(string(mhRaw), "全球直连") {
+				t.Fatalf("mihomo output must not contain legacy label 全球直连")
+			}
+			var mh map[string]any
+			if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
+				t.Fatalf("yaml.Unmarshal mihomo: %v", err)
+			}
+			assertMihomoNoDanglingRefs(t, mh)
+			mhRulesAny := mh["rules"].([]any)
+			lastRule := mhRulesAny[len(mhRulesAny)-1].(string)
+			if lastRule != "MATCH,"+ClientGroupFinal {
+				t.Errorf("mihomo last rule = %q, want %q", lastRule, "MATCH,"+ClientGroupFinal)
+			}
+			mhGroups := map[string][]string{}
+			for _, rawG := range mh["proxy-groups"].([]any) {
+				gm := rawG.(map[string]any)
+				var members []string
+				for _, m := range gm["proxies"].([]any) {
+					members = append(members, m.(string))
+				}
+				mhGroups[gm["name"].(string)] = members
+			}
+			finalMH, ok := mhGroups[ClientGroupFinal]
+			if !ok {
+				t.Fatalf("missing mihomo proxy group %q", ClientGroupFinal)
+			}
+			if len(finalMH) < 2 || !slices.Equal(finalMH[:2], tc.wantMHFinalHead) {
+				t.Errorf("mihomo %s head = %v, want %v", ClientGroupFinal, finalMH, tc.wantMHFinalHead)
+			}
+			seen := map[string]bool{}
+			for _, member := range finalMH {
+				if seen[member] {
+					t.Errorf("mihomo %s contains duplicate member %q: %v", ClientGroupFinal, member, finalMH)
+				}
+				seen[member] = true
+			}
+			_, hasRejectGroup := mhGroups[ClientGroupReject]
+			if hasRejectGroup != tc.wantMHRejectGroup {
+				t.Errorf("mihomo has %q = %v, want %v (groups=%v)", ClientGroupReject, hasRejectGroup, tc.wantMHRejectGroup, mhGroups)
+			}
+			if tc.wantMHRejectGroup && !slices.Equal(mhGroups[ClientGroupReject], []string{"REJECT", "DIRECT"}) {
+				t.Errorf("mihomo %s members = %v, want [REJECT DIRECT]", ClientGroupReject, mhGroups[ClientGroupReject])
+			}
+		})
 	}
 }
 

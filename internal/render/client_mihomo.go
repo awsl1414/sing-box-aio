@@ -67,8 +67,9 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 	}
 
 	filter := buildProtocolFilter(opts)
+	effectiveRules := routing.EffectiveClientRules(st)
 	proxies, nodes := buildMihomoProxies(st, opts, filter)
-	groups := buildMihomoProxyGroups(st, nodes)
+	groups := buildMihomoProxyGroups(st, nodes, hasRejectRule(effectiveRules))
 
 	rsTags := collectClientRuleSetTags(st)
 	resolvedSets, err := resolveClientRulesets(st, opts, rsTags)
@@ -128,7 +129,7 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 		Proxies:       proxies,
 		ProxyGroups:   groups,
 		RuleProviders: providers,
-		Rules:         buildMihomoRules(st),
+		Rules:         buildMihomoRules(effectiveRules),
 	}
 
 	raw, err := yaml.Marshal(&cfg)
@@ -470,7 +471,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 	return proxies, nodes
 }
 
-func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta) []mihomoProxyGroup {
+func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta, includeReject bool) []mihomoProxyGroup {
 	names, v4Names, v6Names, cdnNames, hasDualStack := classifyClientNodes(nodes)
 	// Fallback 严格按稳定顺序排列：IPv4 直连在前，其次 CDN 优选，IPv6 在后。
 	fallbackNames := make([]string, 0, len(names))
@@ -580,6 +581,32 @@ func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta) []mihomoPro
 		})
 	}
 
+	finalCandidates := make([]string, 0, 2+len(autoGroupNames)+len(names))
+	seenFinal := make(map[string]struct{}, 2+len(autoGroupNames)+len(names))
+	addFinal := func(tag string) {
+		if tag == "" {
+			return
+		}
+		if _, dup := seenFinal[tag]; dup {
+			return
+		}
+		seenFinal[tag] = struct{}{}
+		finalCandidates = append(finalCandidates, tag)
+	}
+	if normalizeClientFinalPolicy(st) == routing.OutboundDirect {
+		addFinal(ClientGroupDirect)
+		addFinal(ClientGroupProxy)
+	} else {
+		addFinal(ClientGroupProxy)
+		addFinal(ClientGroupDirect)
+	}
+	for _, g := range autoGroupNames {
+		addFinal(g)
+	}
+	for _, n := range names {
+		addFinal(n)
+	}
+
 	groups = append(groups,
 		mihomoProxyGroup{
 			Name:    ClientGroupDirect,
@@ -587,20 +614,27 @@ func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta) []mihomoPro
 			Proxies: []string{"DIRECT", ClientGroupProxy},
 		},
 		mihomoProxyGroup{
+			Name:    ClientGroupFinal,
+			Type:    "select",
+			Proxies: finalCandidates,
+		},
+	)
+	if includeReject {
+		groups = append(groups, mihomoProxyGroup{
 			Name:    ClientGroupReject,
 			Type:    "select",
 			Proxies: []string{"REJECT", "DIRECT"},
-		},
-	)
+		})
+	}
 	return groups
 }
 
-func buildMihomoRules(st *state.State) []string {
+func buildMihomoRules(effectiveRules []routing.RuleSpec) []string {
 	var rules []string
-	for _, r := range routing.EffectiveClientRules(st) {
+	for _, r := range effectiveRules {
 		target := mihomoTarget(r.Outbound)
 		if r.Final {
-			rules = append(rules, "MATCH,"+target)
+			rules = append(rules, "MATCH,"+ClientGroupFinal)
 			continue
 		}
 		for _, tag := range r.RuleSets {

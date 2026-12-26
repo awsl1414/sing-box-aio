@@ -170,9 +170,9 @@ func TestFormatLogContentAndToggle(t *testing.T) {
 
 func TestSubscriptionPreviewWrapEmojiAndRawCopy(t *testing.T) {
 	// 1) Mihomo YAML Unicode Emoji 预览安全还原（保留 \\ 转义与 ASCII）。
-	yamlSample := "nameserver:\n  - \"https://1.1.1.1/dns-query#\\U0001F680 节点选择\"\n  - \"ai:\\U0001F916 AI \\u2600\"\n  - \"direct:\\U0001F3AF 全球直连\"\n  - \"literal:\\\\U0001F680\""
+	yamlSample := "nameserver:\n  - \"https://1.1.1.1/dns-query#\\U0001F680 节点选择\"\n  - \"ai:\\U0001F916 AI \\u2600\"\n  - \"direct:\\U0001F3AF 国内直连\"\n  - \"literal:\\\\U0001F680\""
 	gotYAML := formatSubPreview(yamlSample, subFmtMihomo, true, 60)
-	for _, want := range []string{"🚀 节点选择", "🤖 AI ☀", "🎯 全球直连", `\\U0001F680`} {
+	for _, want := range []string{"🚀 节点选择", "🤖 AI ☀", "🎯 国内直连", `\\U0001F680`} {
 		if !strings.Contains(gotYAML, want) {
 			t.Fatalf("Mihomo YAML preview missing %q:\n%s", want, gotYAML)
 		}
