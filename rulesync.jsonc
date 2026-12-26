@@ -65,6 +65,13 @@
         "git-commit",
         "documentation-writer"
       ]
+    },
+    {
+      "source": "gfargo/tui-design-skill",
+      "skills": [
+        "tui-design"
+      ],
+      "path": "plugins/tui-design/skills"
     }
   ]
 }
