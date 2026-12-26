@@ -967,25 +967,22 @@ func (m Model) renderFooter(w int) string {
 	var text string
 	switch {
 	case m.showHelp:
-		text = m.theme.hint("←/→", "翻看其他页") + " · " +
-			m.theme.hint("F1/Esc", "返回")
+		text = m.theme.hint("←/→", "翻页") + " · " +
+			m.theme.hint("↑/↓", "滚动")
 	case m.form != nil:
 		text = m.formFooterHint()
 	case m.initSuccess != nil:
 		text = m.theme.hint("c", "复制链接") + " · " +
 			m.theme.hint("Enter/Esc", "管理面板") + " · " +
-			m.theme.hint("s", "全部格式") + " · " +
-			m.theme.hint("F1/?", "帮助")
+			m.theme.hint("s", "全部格式")
 	case m.uninitialized:
 		text = m.theme.hint("↑/↓", "选择") + " · " +
 			m.theme.hint("Enter", "开始部署") + " · " +
 			m.theme.hint("d", "只读体检") + " · " +
-			m.theme.hint("F1/?", "帮助") + " · " +
 			m.theme.hint("q", "退出")
 	default:
 		ctxHints := m.contextHints()
 		global := m.theme.hint("1-6", "切页") + " · " +
-			m.theme.hint("F1/?", "帮助") + " · " +
 			m.theme.hint("q", "退出")
 		if ctxHints != "" {
 			text = ctxHints + "  │  " + global
@@ -1060,7 +1057,7 @@ func (m Model) renderFormOverlay(w int) string {
 	availH := max(m.availBodyHeight(), 1)
 	compact := availH <= modalCompactThreshold
 	fw := formWidthForWindow(w)
-	header := m.form.modalHeaderText(m.theme)
+	header := m.form.modalHeaderText(m.theme, fw)
 	body := m.form.view(m.theme, m.zones, fw, availH)
 	sep := "\n\n"
 	if compact {

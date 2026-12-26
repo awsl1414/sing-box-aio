@@ -36,16 +36,31 @@ func modalMaxBodyLines(availH, fixedChromeLines int) int {
 	return max(availH-fixedChromeLines, 1)
 }
 
-func (a *activeForm) modalHeaderText(theme uiTheme) string {
+func (a *activeForm) modalContextText(theme uiTheme, innerWidth int) string {
+	ctx := strings.ReplaceAll(strings.TrimSpace(a.context), "\n", " · ")
+	if ctx == "" {
+		return ""
+	}
+	maxW := max(innerWidth-2, 16)
+	return theme.accent.Render("▏") + " " + theme.muted.Render(truncateVisual(ctx, maxW))
+}
+
+func (a *activeForm) modalHeaderText(theme uiTheme, innerWidth int) string {
 	header := theme.cardTitle.Render("◆ " + a.title)
+	if ctxLine := a.modalContextText(theme, innerWidth); ctxLine != "" {
+		header += "\n" + ctxLine
+	}
 	if a.hint != "" && !(a.kind == formKindActionMenu && strings.TrimSpace(a.menuDesc) != "") {
-		header += "\n" + theme.muted.Render(a.hint)
+		header += "\n" + theme.muted.Render(truncateVisual(a.hint, max(innerWidth, 16)))
 	}
 	return header
 }
 
 func (a *activeForm) modalHeaderChromeLines(availH int) int {
 	lines := max(lipgloss.Height(a.title), 1)
+	if strings.TrimSpace(a.context) != "" {
+		lines++ // 现状摘要条固定单行截断
+	}
 	if a.hint != "" && !(a.kind == formKindActionMenu && strings.TrimSpace(a.menuDesc) != "") {
 		lines += lipgloss.Height(a.hint)
 	}
@@ -208,9 +223,9 @@ func (a *activeForm) view(theme uiTheme, zones *hitRegistry, innerWidth, availH 
 }
 
 func (a *activeForm) modalChromeButtons(theme uiTheme, zones *hitRegistry) string {
-	helpBtn := zones.mark("modal:help", theme.btnSecondary("帮助 F1"))
+	confirmBtn := zones.mark("modal:menu:submit", theme.btnPrimary("确认 Enter"))
 	cancelBtn := zones.mark("modal:cancel", theme.btnSecondary("取消 Esc"))
-	return helpBtn + "  " + cancelBtn
+	return confirmBtn + "  " + cancelBtn
 }
 
 func (a *activeForm) viewActionMenu(theme uiTheme, zones *hitRegistry, innerWidth, availH int) string {
@@ -311,8 +326,7 @@ func (a *activeForm) viewConfirm(theme uiTheme, zones *hitRegistry, innerWidth i
 
 	yesBtn := zones.mark("modal:confirm:yes", theme.uiButton(" "+aff+" ", a.confirmValue))
 	noBtn := zones.mark("modal:confirm:no", theme.uiButton(" "+neg+" ", !a.confirmValue))
-	helpBtn := zones.mark("modal:help", theme.btnSecondary("帮助 F1"))
-	confirmFooter := helpBtn + theme.muted.Render("  ←/→ 切换 · Enter 确认 · Esc 取消")
+	confirmFooter := theme.muted.Render("←/→ 切换 · y/n 快捷确认")
 	lines = append(lines, yesBtn+"  "+noBtn, "", theme.renderDivider(innerWidth), confirmFooter)
 	return strings.Join(lines, "\n")
 }
@@ -459,24 +473,33 @@ func (a *activeForm) viewStandard(theme uiTheme, zones *hitRegistry, innerWidth,
 	return body + sep + theme.renderDivider(innerWidth) + "\n" + btns
 }
 
+// isLastVisibleStep 实时评估 WithHideFunc 隐藏状态，判断当前分组是否已是最后一个可见步骤。
+func (a *activeForm) isLastVisibleStep() bool {
+	if a == nil || a.form == nil {
+		return true
+	}
+	a.form.UpdateFieldPositions()
+	if pos, ok := focusedFormPosition(a.form); ok {
+		return pos.Group >= pos.LastGroup
+	}
+	return true
+}
+
 func (a *activeForm) standardFormChromeButtons(theme uiTheme, zones *hitRegistry, innerWidth int) string {
 	submitLabel := "确认提交 Enter"
+	if !a.isLastVisibleStep() {
+		submitLabel = "下一步 Enter"
+	}
 	showPrev := false
 	if pos, ok := focusedFormPosition(a.form); ok {
-		if pos.Group < pos.LastGroup {
-			submitLabel = "下一步 Enter"
-		}
 		showPrev = pos.Group > pos.FirstGroup
 	}
-	btns := make([]string, 0, 4)
+	btns := make([]string, 0, 3)
 	btns = append(btns, zones.mark("modal:submit", theme.btnPrimary(submitLabel)))
 	if showPrev {
 		btns = append(btns, zones.mark("modal:prev", theme.btnSecondary("← 上一步")))
 	}
-	btns = append(btns,
-		zones.mark("modal:help", theme.btnSecondary("帮助 F1")),
-		zones.mark("modal:cancel", theme.btnSecondary("取消 Esc")),
-	)
+	btns = append(btns, zones.mark("modal:cancel", theme.btnSecondary("取消 Esc")))
 	return renderToolbarWrap(innerWidth, btns...)
 }
 
@@ -621,9 +644,6 @@ func (m Model) handleFormMouseClick(zone string, hit bool) (tea.Model, tea.Cmd) 
 		return m, nil
 	}
 	switch zone {
-	case "modal:help":
-		m.toggleHelp()
-		return m, nil
 	case "modal:cancel":
 		m.form = nil
 		return m, nil
@@ -631,6 +651,9 @@ func (m Model) handleFormMouseClick(zone string, hit bool) (tea.Model, tea.Cmd) 
 
 	switch af.kind {
 	case formKindActionMenu:
+		if zone == "modal:menu:submit" {
+			return m, m.executeActionMenuItem(af.menuCursor)
+		}
 		if idx, isMenu := parseIndexedZone(zone, "modal:menu:"); isMenu {
 			return m, m.executeActionMenuItem(idx)
 		}
