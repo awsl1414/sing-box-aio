@@ -724,8 +724,8 @@ func (s *Service) PortSetRandom(ctx context.Context, proto string, preferCDN boo
 	}, nil
 }
 
-// PortSetWithOptions 修改指定协议监听端口，执行 state 与宿主机实时 TCP/UDP 冲突检查并原子生效。
-func (s *Service) PortSetWithOptions(ctx context.Context, proto string, port int, opts PortSetOptions) (*ApplyResult, error) {
+// PortSet 修改指定协议监听端口，执行 state 与宿主机实时 TCP/UDP 冲突检查并原子生效。
+func (s *Service) PortSet(ctx context.Context, proto string, port int, opts PortSetOptions) (*ApplyResult, error) {
 	st, err := s.loadState()
 	if err != nil {
 		return nil, err
@@ -805,8 +805,8 @@ func setProtocolEnabledState(st *state.State, proto string, enabled bool) error 
 	return nil
 }
 
-// ProtoEnableWithOptions 启用指定协议并检查就绪度与端口冲突（支持 Force 跳过宿主机占用检测或 RandomPort 自动换端口）。
-func (s *Service) ProtoEnableWithOptions(ctx context.Context, name string, opts ProtoEnableOptions) (*ApplyResult, error) {
+// ProtoEnable 启用指定协议并检查就绪度与端口冲突（支持 Force 跳过宿主机占用检测或 RandomPort 自动换端口）。
+func (s *Service) ProtoEnable(ctx context.Context, name string, opts ProtoEnableOptions) (*ApplyResult, error) {
 	st, err := s.loadState()
 	if err != nil {
 		return nil, err

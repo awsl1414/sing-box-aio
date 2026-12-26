@@ -284,13 +284,13 @@ func buildCertificateProviders(st *state.State) ([]map[string]any, error) {
 
 func mapACMEKeyType(kt string) string {
 	switch kt {
-	case "ecdsa-p256", "p256":
+	case "ecdsa-p256":
 		return "p256"
-	case "ecdsa-p384", "p384":
+	case "ecdsa-p384":
 		return "p384"
-	case "rsa-2048", "rsa2048":
+	case "rsa-2048":
 		return "rsa2048"
-	case "rsa-4096", "rsa4096":
+	case "rsa-4096":
 		return "rsa4096"
 	default:
 		return ""
@@ -472,13 +472,9 @@ func buildEndpoints(st *state.State, opts ServerRenderOptions) ([]map[string]any
 }
 
 func readOptionalPresharedKey(opts map[string]any) string {
-	for _, key := range []string{"pre_shared_key", "preshared_key"} {
-		if raw, ok := opts[key]; ok {
-			if s, ok := raw.(string); ok {
-				if trimmed := strings.TrimSpace(s); trimmed != "" {
-					return trimmed
-				}
-			}
+	if raw, ok := opts["pre_shared_key"]; ok {
+		if s, ok := raw.(string); ok {
+			return strings.TrimSpace(s)
 		}
 	}
 	return ""
@@ -610,10 +606,7 @@ func buildOutbounds(st *state.State) ([]map[string]any, error) {
 				ob["password"] = ext.Password
 			}
 			for k, v := range ext.Options {
-				if isDeprecatedOutboundOptionKey(k) {
-					continue
-				}
-				ob[k] = sanitizeOutboundValue(v)
+				ob[k] = v
 			}
 		case "vless":
 			ob["uuid"] = readOptionString(ext.Options, "uuid")
@@ -624,17 +617,13 @@ func buildOutbounds(st *state.State) ([]map[string]any, error) {
 				ob["packet_encoding"] = pe
 			}
 			if tr, ok := ext.Options["transport"].(map[string]any); ok {
-				ob["transport"] = sanitizeOutboundMap(tr)
+				ob["transport"] = tr
 			}
 			if tlsObj, ok := buildExternalOutboundTLS(ext.Options, false); ok {
 				ob["tls"] = tlsObj
 			}
 		case "hysteria2":
-			pw := strings.TrimSpace(ext.Password)
-			if pw == "" {
-				pw = readOptionString(ext.Options, "password")
-			}
-			ob["password"] = pw
+			ob["password"] = strings.TrimSpace(ext.Password)
 			if up, ok := parseOptionInt(ext.Options["up_mbps"]); ok && up > 0 {
 				ob["up_mbps"] = up
 			}
@@ -642,33 +631,19 @@ func buildOutbounds(st *state.State) ([]map[string]any, error) {
 				ob["down_mbps"] = down
 			}
 			if obfsMap, ok := ext.Options["obfs"].(map[string]any); ok {
-				ob["obfs"] = sanitizeOutboundMap(obfsMap)
-			} else if obfsType := readOptionString(ext.Options, "obfs_type"); obfsType != "" {
-				obfsObj := map[string]any{"type": obfsType}
-				if obfsPW := readOptionString(ext.Options, "obfs_password"); obfsPW != "" {
-					obfsObj["password"] = obfsPW
-				}
-				ob["obfs"] = obfsObj
+				ob["obfs"] = obfsMap
 			}
 			if tlsObj, ok := buildExternalOutboundTLS(ext.Options, true); ok {
 				ob["tls"] = tlsObj
 			}
 		case "anytls":
-			pw := strings.TrimSpace(ext.Password)
-			if pw == "" {
-				pw = readOptionString(ext.Options, "password")
-			}
-			ob["password"] = pw
+			ob["password"] = strings.TrimSpace(ext.Password)
 			if tlsObj, ok := buildExternalOutboundTLS(ext.Options, true); ok {
 				ob["tls"] = tlsObj
 			}
 		case "shadowsocks":
-			pw := strings.TrimSpace(ext.Password)
-			if pw == "" {
-				pw = readOptionString(ext.Options, "password")
-			}
 			ob["method"] = readOptionString(ext.Options, "method")
-			ob["password"] = pw
+			ob["password"] = strings.TrimSpace(ext.Password)
 			if plugin := readOptionString(ext.Options, "plugin"); plugin != "" {
 				ob["plugin"] = plugin
 			}
@@ -680,41 +655,6 @@ func buildOutbounds(st *state.State) ([]map[string]any, error) {
 		outbounds = append(outbounds, ob)
 	}
 	return outbounds, nil
-}
-
-func isDeprecatedOutboundOptionKey(key string) bool {
-	switch key {
-	case "domain_strategy", "certificate_sha256":
-		return true
-	default:
-		return false
-	}
-}
-
-func sanitizeOutboundMap(in map[string]any) map[string]any {
-	out := make(map[string]any, len(in))
-	for k, v := range in {
-		if isDeprecatedOutboundOptionKey(k) {
-			continue
-		}
-		out[k] = sanitizeOutboundValue(v)
-	}
-	return out
-}
-
-func sanitizeOutboundValue(v any) any {
-	switch tv := v.(type) {
-	case map[string]any:
-		return sanitizeOutboundMap(tv)
-	case []any:
-		out := make([]any, len(tv))
-		for i, item := range tv {
-			out[i] = sanitizeOutboundValue(item)
-		}
-		return out
-	default:
-		return v
-	}
 }
 
 func readOptionString(opts map[string]any, key string) string {
@@ -734,58 +674,12 @@ func readOptionString(opts map[string]any, key string) string {
 
 func buildExternalOutboundTLS(opts map[string]any, defaultEnabled bool) (map[string]any, bool) {
 	if rawTLS, ok := opts["tls"].(map[string]any); ok {
-		return sanitizeOutboundMap(rawTLS), true
+		return rawTLS, true
 	}
-	tlsEnabled := defaultEnabled
-	if rawFlag, ok := opts["tls"].(bool); ok {
-		tlsEnabled = rawFlag
-	} else if rawFlag, ok := opts["tls_enabled"].(bool); ok {
-		tlsEnabled = rawFlag
-	}
-
-	sni := readOptionString(opts, "server_name")
-	if sni == "" {
-		sni = readOptionString(opts, "sni")
-	}
-	fp := readOptionString(opts, "utls_fingerprint")
-	if fp == "" {
-		fp = readOptionString(opts, "fingerprint")
-	}
-	realityPub := readOptionString(opts, "reality_public_key")
-	realitySID := readOptionString(opts, "reality_short_id")
-	insecure, hasInsecure := opts["insecure"].(bool)
-
-	if sni != "" || fp != "" || realityPub != "" || hasInsecure {
-		tlsEnabled = true
-	}
-	if !tlsEnabled {
+	if !defaultEnabled {
 		return nil, false
 	}
-
-	tlsObj := map[string]any{"enabled": true}
-	if sni != "" {
-		tlsObj["server_name"] = sni
-	}
-	if hasInsecure && insecure {
-		tlsObj["insecure"] = true
-	}
-	if fp != "" {
-		tlsObj["utls"] = map[string]any{
-			"enabled":     true,
-			"fingerprint": fp,
-		}
-	}
-	if realityPub != "" {
-		reality := map[string]any{
-			"enabled":    true,
-			"public_key": realityPub,
-		}
-		if realitySID != "" {
-			reality["short_id"] = realitySID
-		}
-		tlsObj["reality"] = reality
-	}
-	return tlsObj, true
+	return map[string]any{"enabled": true}, true
 }
 
 func buildRoute(st *state.State, opts ServerRenderOptions, defaultResolver string) (map[string]any, error) {

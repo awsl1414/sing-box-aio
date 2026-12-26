@@ -53,7 +53,7 @@ func (m *Model) toggleSelectedProtocol() tea.Cmd {
 		return m.openProtocolReadinessGuide(p)
 	}
 	return m.runAction("正在启用 "+p.DisplayName+"...", "已启用 "+p.DisplayName, true, func(ctx context.Context) error {
-		_, err := m.svc.ProtoEnable(ctx, p.Name)
+		_, err := m.svc.ProtoEnable(ctx, p.Name, service.ProtoEnableOptions{})
 		return err
 	})
 }
@@ -273,8 +273,8 @@ func (m *Model) openSNIProbeResultMenu(protoDisplay string, results []sys.SNIPro
 				"正在应用伪装域名 "+host+"...",
 				true,
 				func(ctx context.Context) (string, noticeKind, error) {
-					res, err := m.svc.ProtoSetExtended(ctx, "vless_reality", service.ProtoSetExtendedOptions{
-						ProtoSetOptions: service.ProtoSetOptions{SNI: &host},
+					res, err := m.svc.ProtoSet(ctx, "vless_reality", service.ProtoSetOptions{
+						SNI: &host,
 					})
 					if err != nil {
 						return "应用伪装域名 " + host, noticeErr, err
@@ -549,9 +549,9 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 			isDark: m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				port, _ := strconv.Atoi(strings.TrimSpace(portStr))
-				opts := service.ProtoSetExtendedOptions{
-					ProtoSetOptions: service.ProtoSetOptions{Port: &port},
-					Enable:          enableOnSubmit,
+				opts := service.ProtoSetOptions{
+					Port:   &port,
+					Enable: enableOnSubmit,
 				}
 				switch p.Name {
 				case "vless_reality":
@@ -616,7 +616,7 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 					errLabel = "配置并启用 " + p.DisplayName
 				}
 				return m.runActionMsg(loadingMsg, true, func(ctx context.Context) (string, noticeKind, error) {
-					res, err := m.svc.ProtoSetExtended(ctx, p.Name, opts)
+					res, err := m.svc.ProtoSet(ctx, p.Name, opts)
 					if err != nil {
 						return errLabel, noticeErr, err
 					}

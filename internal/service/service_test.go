@@ -789,10 +789,10 @@ func TestProtocolAndPortHopOperations(t *testing.T) {
 		t.Fatalf("expected 8 protocols, got %d", len(list))
 	}
 
-	if _, err := env.svc.ProtoEnable(ctx, "shadowtls_ss2022"); err != nil {
+	if _, err := env.svc.ProtoEnable(ctx, "shadowtls_ss2022", ProtoEnableOptions{}); err != nil {
 		t.Fatalf("ProtoEnable: %v", err)
 	}
-	if _, err := env.svc.PortSet(ctx, "vless_reality", 8443); err != nil {
+	if _, err := env.svc.PortSet(ctx, "vless_reality", 8443, PortSetOptions{}); err != nil {
 		t.Fatalf("PortSet: %v", err)
 	}
 	newSNI := "www.icloud.com"
@@ -1144,7 +1144,7 @@ func TestCoreAndSubscriptionPush(t *testing.T) {
 	if _, err := env.svc.SubServerSetPort(ctx, 45678); err != nil {
 		t.Fatalf("SubServerSetPort: %v", err)
 	}
-	if _, err := env.svc.SubServerSetTLS(ctx, "behind_proxy", "https://sub.example.com"); err != nil {
+	if _, err := env.svc.SubServerSetTLS(ctx, "behind_proxy", "", "https://sub.example.com"); err != nil {
 		t.Fatalf("SubServerSetTLS: %v", err)
 	}
 

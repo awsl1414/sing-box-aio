@@ -771,7 +771,7 @@ func newRouteOutboundCommand(opts *Options) *cobra.Command {
 					extOpts["allowed_ips"] = allowed
 				}
 				if psk := strings.TrimSpace(presharedKey); psk != "" {
-					extOpts["preshared_key"] = psk
+					extOpts["pre_shared_key"] = psk
 				}
 				if f.Changed("mtu") {
 					extOpts["mtu"] = mtu
@@ -790,37 +790,57 @@ func newRouteOutboundCommand(opts *Options) *cobra.Command {
 				if v := strings.TrimSpace(flow); v != "" {
 					extOpts["flow"] = v
 				}
+				tlsObj := map[string]any{}
 				if v := strings.TrimSpace(sni); v != "" {
-					extOpts["sni"] = v
+					tlsObj["server_name"] = v
 				}
-				if f.Changed("insecure") {
-					extOpts["insecure"] = insecure
+				if f.Changed("insecure") && insecure {
+					tlsObj["insecure"] = true
 				}
 				if v := strings.TrimSpace(publicKey); v != "" {
-					extOpts["reality_public_key"] = v
+					reality := map[string]any{
+						"enabled":    true,
+						"public_key": v,
+					}
+					if sid := strings.TrimSpace(shortID); sid != "" {
+						reality["short_id"] = sid
+					}
+					tlsObj["reality"] = reality
 				}
-				if v := strings.TrimSpace(shortID); v != "" {
-					extOpts["reality_short_id"] = v
+				if len(tlsObj) > 0 {
+					tlsObj["enabled"] = true
+					extOpts["tls"] = tlsObj
 				}
 			case "hysteria2":
+				tlsObj := map[string]any{}
 				if v := strings.TrimSpace(sni); v != "" {
-					extOpts["sni"] = v
+					tlsObj["server_name"] = v
 				}
-				if f.Changed("insecure") {
-					extOpts["insecure"] = insecure
+				if f.Changed("insecure") && insecure {
+					tlsObj["insecure"] = true
+				}
+				if len(tlsObj) > 0 {
+					tlsObj["enabled"] = true
+					extOpts["tls"] = tlsObj
 				}
 				if v := strings.TrimSpace(obfsType); v != "" {
-					extOpts["obfs_type"] = v
-				}
-				if obfsPassword != "" {
-					extOpts["obfs_password"] = obfsPassword
+					obfsObj := map[string]any{"type": v}
+					if obfsPassword != "" {
+						obfsObj["password"] = obfsPassword
+					}
+					extOpts["obfs"] = obfsObj
 				}
 			case "anytls":
+				tlsObj := map[string]any{}
 				if v := strings.TrimSpace(sni); v != "" {
-					extOpts["sni"] = v
+					tlsObj["server_name"] = v
 				}
-				if f.Changed("insecure") {
-					extOpts["insecure"] = insecure
+				if f.Changed("insecure") && insecure {
+					tlsObj["insecure"] = true
+				}
+				if len(tlsObj) > 0 {
+					tlsObj["enabled"] = true
+					extOpts["tls"] = tlsObj
 				}
 			case "shadowsocks":
 				if v := strings.TrimSpace(method); v != "" {

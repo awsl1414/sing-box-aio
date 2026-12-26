@@ -188,8 +188,8 @@ func NewService(deps Deps) *Service {
 	return &Service{deps: deps}
 }
 
-// NewDefaultService 自动探测宿主机 Init/防火墙并装配生产默认依赖。
-func NewDefaultService(statePath string) *Service {
+// NewWiredService 自动探测宿主机 Init/防火墙并装配包含默认订阅渲染与重载触发器的生产依赖。
+func NewWiredService(statePath string) *Service {
 	store := state.NewStore(statePath)
 	runner := sys.ExecRunner{}
 	initSys := sys.DetectInitSystem("/", runner)
@@ -234,6 +234,8 @@ func NewDefaultService(statePath string) *Service {
 		ProbeOptions:   sys.ProbeOptions{Runner: runner},
 		SelfBinaryPath: selfBin,
 		CertDir:        cert.DefaultManagedCertDir,
+		SubRenderer:    DefaultSubscriptionRenderer{},
+		SubRefresher:   subServerReloadRefresher{svcMgr: svcMgr},
 	})
 }
 
@@ -1012,10 +1014,15 @@ type ProtocolSummary struct {
 	Checks          []protocol.ReadinessCheck `json:"checks,omitempty"`
 }
 
-// ProtoSetOptions 描述可按协议修改的参数集合（指针字段为 nil 表示保持原值）。
+// ProtoSetOptions 覆盖全部 8 协议可调参数（指针字段为 nil 表示保持原值；Enable=true 时校验就绪度并同步启用）。
 type ProtoSetOptions struct {
 	Port              *int
 	SNI               *string
+	UUID              *string
+	Password          *string
+	Username          *string
+	STLSPassword      *string
+	SSPassword        *string
 	Path              *string
 	CDNHost           *string
 	CDNAddresses      *[]string
@@ -1033,6 +1040,7 @@ type ProtoSetOptions struct {
 	DownMbps          *int
 	IPMode            *string
 	SSMethod          *string
+	Enable            bool
 }
 
 // ProtoResetResult 返回凭据重置后的协议名与 Apply 结果。
@@ -1117,252 +1125,17 @@ func (s *Service) buildProtocolSummaries(st *state.State) []ProtocolSummary {
 	return out
 }
 
-// ProtoEnable 启用指定协议并原子生效。
-func (s *Service) ProtoEnable(ctx context.Context, name string) (*ApplyResult, error) {
-	return s.ProtoEnableWithOptions(ctx, name, ProtoEnableOptions{})
-}
-
 // ProtoDisable 禁用指定协议并原子生效。
 func (s *Service) ProtoDisable(ctx context.Context, name string) (*ApplyResult, error) {
-	return s.setProtocolEnabled(ctx, name, false)
-}
-
-func (s *Service) setProtocolEnabled(ctx context.Context, name string, enabled bool) (*ApplyResult, error) {
 	st, err := s.loadState()
 	if err != nil {
 		return nil, err
 	}
 	proto := strings.TrimSpace(strings.ToLower(name))
-	switch proto {
-	case "vless_reality":
-		st.Protocols.VLESSReality.Enabled = enabled
-	case "hysteria2":
-		st.Protocols.Hysteria2.Enabled = enabled
-	case "anytls":
-		st.Protocols.AnyTLS.Enabled = enabled
-	case "tuic_v5":
-		st.Protocols.TUICv5.Enabled = enabled
-	case "vmess_ws":
-		st.Protocols.VMessWS.Enabled = enabled
-	case "naive":
-		st.Protocols.Naive.Enabled = enabled
-	case "shadowtls_ss2022":
-		st.Protocols.ShadowTLSSS2022.Enabled = enabled
-	case "vless_httpupgrade_ech":
-		st.Protocols.VLESSHTTPUpgradeECH.Enabled = enabled
-	default:
-		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
+	if err := setProtocolEnabledState(st, proto, false); err != nil {
+		return nil, err
 	}
 	return s.Apply(ctx, st)
-}
-
-// ProtoSet 修改指定协议参数并原子生效。
-func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOptions) (*ApplyResult, error) {
-	st, err := s.loadState()
-	if err != nil {
-		return nil, err
-	}
-	proto := strings.TrimSpace(strings.ToLower(name))
-	if err := rejectNonApplicablePoorNetOpts(proto, opts); err != nil {
-		return nil, err
-	}
-	if opts.Port != nil {
-		oldPort, wasEnabled, ok := protocolPortAndEnabled(st, proto)
-		if !ok {
-			return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
-		}
-		if err := s.checkPortConflict(st, proto, *opts.Port, false, wasEnabled && *opts.Port == oldPort); err != nil {
-			return nil, err
-		}
-	}
-
-	var extraWarnings []string
-	switch proto {
-	case "vless_reality":
-		cfg := &st.Protocols.VLESSReality
-		if opts.Port != nil {
-			cfg.Port = *opts.Port
-		}
-		if opts.SNI != nil {
-			cfg.SNI = strings.TrimSpace(*opts.SNI)
-		}
-		if opts.IPMode != nil {
-			mode, err := normalizeIPModeOption("protocols.vless_reality.ip_mode", *opts.IPMode)
-			if err != nil {
-				return nil, err
-			}
-			cfg.IPMode = mode
-		}
-	case "hysteria2":
-		cfg := &st.Protocols.Hysteria2
-		if opts.Port != nil {
-			cfg.Port = *opts.Port
-		}
-		if opts.CertRef != nil {
-			if s.deps.Cert != nil {
-				if err := s.deps.Cert.Bind(st, proto, strings.TrimSpace(*opts.CertRef)); err != nil {
-					return nil, err
-				}
-			} else {
-				cfg.CertRef = strings.TrimSpace(*opts.CertRef)
-			}
-		}
-		if opts.ObfsType != nil {
-			cfg.Obfs.Type = strings.TrimSpace(*opts.ObfsType)
-		}
-		if opts.ObfsPassword != nil {
-			cfg.Obfs.Password = *opts.ObfsPassword
-		}
-		if opts.ObfsMinPacketSize != nil {
-			cfg.Obfs.MinPacketSize = *opts.ObfsMinPacketSize
-		}
-		if opts.ObfsMaxPacketSize != nil {
-			cfg.Obfs.MaxPacketSize = *opts.ObfsMaxPacketSize
-		}
-		if opts.HopIntervalMax != nil {
-			cfg.HopIntervalMax = strings.TrimSpace(*opts.HopIntervalMax)
-		}
-		if opts.BBRProfile != nil {
-			cfg.BBRProfile = strings.TrimSpace(*opts.BBRProfile)
-		}
-		brutalOn, err := applyHysteria2Bandwidth(cfg, opts.UpMbps, opts.DownMbps)
-		if err != nil {
-			return nil, err
-		}
-		if brutalOn {
-			extraWarnings = append(extraWarnings, hy2BrutalWarning)
-		}
-		if opts.IPMode != nil {
-			mode, err := normalizeIPModeOption("protocols.hysteria2.ip_mode", *opts.IPMode)
-			if err != nil {
-				return nil, err
-			}
-			cfg.IPMode = mode
-		}
-	case "anytls":
-		cfg := &st.Protocols.AnyTLS
-		if opts.Port != nil {
-			cfg.Port = *opts.Port
-		}
-		if opts.CertRef != nil {
-			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
-		}
-		if opts.IPMode != nil {
-			mode, err := normalizeIPModeOption("protocols.anytls.ip_mode", *opts.IPMode)
-			if err != nil {
-				return nil, err
-			}
-			cfg.IPMode = mode
-		}
-	case "tuic_v5":
-		cfg := &st.Protocols.TUICv5
-		if opts.Port != nil {
-			cfg.Port = *opts.Port
-		}
-		if opts.CertRef != nil {
-			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
-		}
-		if opts.IPMode != nil {
-			mode, err := normalizeIPModeOption("protocols.tuic_v5.ip_mode", *opts.IPMode)
-			if err != nil {
-				return nil, err
-			}
-			cfg.IPMode = mode
-		}
-	case "vmess_ws":
-		cfg := &st.Protocols.VMessWS
-		if opts.Port != nil {
-			cfg.Port = *opts.Port
-		}
-		if opts.Path != nil {
-			cfg.Path = strings.TrimSpace(*opts.Path)
-		}
-		if opts.TLS != nil {
-			cfg.TLS = *opts.TLS
-		}
-		if opts.CertRef != nil {
-			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
-		}
-		if opts.CDNHost != nil {
-			cfg.CDNHost = strings.TrimSpace(*opts.CDNHost)
-		}
-		if opts.CDNAddresses != nil {
-			addrs, err := cleanCDNAddresses("protocols.vmess_ws.cdn_addresses", *opts.CDNAddresses)
-			if err != nil {
-				return nil, err
-			}
-			cfg.CDNAddresses = addrs
-		}
-	case "naive":
-		cfg := &st.Protocols.Naive
-		if opts.Port != nil {
-			cfg.Port = *opts.Port
-		}
-		if opts.CertRef != nil {
-			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
-		}
-		if opts.QUIC != nil {
-			cfg.QUIC = *opts.QUIC
-		}
-	case "shadowtls_ss2022":
-		cfg := &st.Protocols.ShadowTLSSS2022
-		if opts.Port != nil {
-			cfg.Port = *opts.Port
-		}
-		if opts.SNI != nil {
-			cfg.SNI = strings.TrimSpace(*opts.SNI)
-		}
-		if opts.SSMethod != nil {
-			cfg.SSMethod = strings.TrimSpace(*opts.SSMethod)
-		}
-		if opts.IPMode != nil {
-			mode, err := normalizeIPModeOption("protocols.shadowtls_ss2022.ip_mode", *opts.IPMode)
-			if err != nil {
-				return nil, err
-			}
-			cfg.IPMode = mode
-		}
-	case "vless_httpupgrade_ech":
-		cfg := &st.Protocols.VLESSHTTPUpgradeECH
-		if opts.Port != nil {
-			cfg.Port = *opts.Port
-		}
-		if opts.Path != nil {
-			cfg.Path = strings.TrimSpace(*opts.Path)
-		}
-		if opts.CertRef != nil {
-			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
-		}
-		if opts.ECHEnabled != nil {
-			cfg.ECHEnabled = *opts.ECHEnabled
-		}
-		if opts.CDNHost != nil {
-			cfg.CDNHost = strings.TrimSpace(*opts.CDNHost)
-		}
-		if opts.CDNAddresses != nil {
-			addrs, err := cleanCDNAddresses("protocols.vless_httpupgrade_ech.cdn_addresses", *opts.CDNAddresses)
-			if err != nil {
-				return nil, err
-			}
-			cfg.CDNAddresses = addrs
-		}
-		if err := s.ensureECHKeypair(ctx, st); err != nil {
-			return nil, err
-		}
-	default:
-		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
-	}
-	applyRes, err := s.Apply(ctx, st)
-	if err != nil {
-		return nil, err
-	}
-	applyRes.Warnings = append(applyRes.Warnings, extraWarnings...)
-	if curPort, _, ok := protocolPortAndEnabled(st, proto); ok {
-		if warn := cdnPortWarning(st, proto, curPort); warn != "" {
-			applyRes.Warnings = append(applyRes.Warnings, warn)
-		}
-	}
-	return applyRes, nil
 }
 
 func (s *Service) ensureECHKeypair(ctx context.Context, st *state.State) error {
@@ -1411,11 +1184,6 @@ func (s *Service) ProtoResetUUID(ctx context.Context, name string) (*ProtoResetR
 		return nil, err
 	}
 	return &ProtoResetResult{Protocol: proto, Apply: applyRes}, nil
-}
-
-// PortSet 修改指定协议的监听端口并原子生效（联动防火墙放行）。
-func (s *Service) PortSet(ctx context.Context, proto string, port int) (*ApplyResult, error) {
-	return s.PortSetWithOptions(ctx, proto, port, PortSetOptions{})
 }
 
 // PortHopAdd 为 hysteria2 添加 UDP 跳跃端口/区间，或为 tuic_v5 添加额外复用端口，并联动防火墙生效。
@@ -1907,29 +1675,24 @@ func (s *Service) dispatchCertAlerts(ctx context.Context, st *state.State, repor
 	}
 }
 
-// CertReload 对当前状态执行渲染与 sing-box check 预检，校验通过后重载受影响服务（供外部续期钩子回调）。
-func (s *Service) CertReload(ctx context.Context) (*CertReloadResult, error) {
+// CertReload 对当前状态执行渲染与 sing-box check 预检，校验通过后重载受影响服务（传入非空 tags 时校验标签存在并仅重载关联服务）。
+func (s *Service) CertReload(ctx context.Context, tags ...string) (*CertReloadResult, error) {
 	st, err := s.loadState()
 	if err != nil {
 		return nil, err
 	}
-	return s.reloadServicesWithCheck(ctx, st)
-}
-
-// CertReloadTag 校验指定证书标签存在性后，执行配置预检并重载其关联服务；tag 为空时等价于 CertReload。
-func (s *Service) CertReloadTag(ctx context.Context, tag string) (*CertReloadResult, error) {
-	trimmed := strings.TrimSpace(tag)
-	if trimmed == "" {
-		return s.CertReload(ctx)
+	var filterTags []string
+	for _, raw := range tags {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if !certTagExists(st, trimmed) {
+			return nil, app.NotFoundError("cert_not_found", fmt.Sprintf("未找到证书 %q", trimmed), nil)
+		}
+		filterTags = append(filterTags, trimmed)
 	}
-	st, err := s.loadState()
-	if err != nil {
-		return nil, err
-	}
-	if !certTagExists(st, trimmed) {
-		return nil, app.NotFoundError("cert_not_found", fmt.Sprintf("未找到证书 %q", trimmed), nil)
-	}
-	return s.reloadServicesWithCheck(ctx, st, trimmed)
+	return s.reloadServicesWithCheck(ctx, st, filterTags...)
 }
 
 func (s *Service) reloadServicesWithCheck(ctx context.Context, st *state.State, filterTags ...string) (*CertReloadResult, error) {
@@ -2986,23 +2749,6 @@ func (s *Service) SubServerSetPort(ctx context.Context, port int) (*SubServerAct
 		host = h
 	}
 	st.Subscription.Server.Listen = net.JoinHostPort(host, strconv.Itoa(port))
-	action := ""
-	if st.Subscription.Server.Enabled {
-		action = "restart_if_active"
-	}
-	return s.applySubServerChange(ctx, st, action)
-}
-
-// SubServerSetTLS 设置订阅服务 TLS 模式与可选对外公网 URL。
-func (s *Service) SubServerSetTLS(ctx context.Context, mode, publicURL string) (*SubServerActionResult, error) {
-	st, err := s.loadState()
-	if err != nil {
-		return nil, err
-	}
-	st.Subscription.Server.TLSMode = strings.ToLower(strings.TrimSpace(mode))
-	if strings.TrimSpace(publicURL) != "" {
-		st.Subscription.Server.PublicURL = strings.TrimSpace(publicURL)
-	}
 	action := ""
 	if st.Subscription.Server.Enabled {
 		action = "restart_if_active"

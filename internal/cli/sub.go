@@ -266,7 +266,7 @@ func newSubServerManageCommand(opts *Options) *cobra.Command {
 		Short: "设置订阅服务 TLS 模式（支持 --cert-ref 与 --public-url）",
 		Args:  exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			res, err := opts.service().SubServerSetTLSWithCertRef(cmd.Context(), args[0], certRef, publicURL)
+			res, err := opts.service().SubServerSetTLS(cmd.Context(), args[0], certRef, publicURL)
 			if err != nil {
 				return err
 			}

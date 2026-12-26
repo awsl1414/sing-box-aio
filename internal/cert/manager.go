@@ -660,9 +660,6 @@ func (m *Manager) Bind(st *state.State, target, tag string) error {
 		return app.ValidationError("state_nil", "状态对象不能为空", nil)
 	}
 	normalizedTarget := strings.ToLower(strings.TrimSpace(target))
-	if normalizedTarget == "sub_server" {
-		normalizedTarget = "sub-server"
-	}
 
 	resolved, err := m.ResolveCertRef(st, tag)
 	if err != nil {

@@ -14,7 +14,7 @@ var (
 	ErrUnsupportedSchemaVersion = fmt.Errorf("%w: unsupported schema version", ErrValidation)
 )
 
-// Migrate 在反序列化前执行状态版本迁移，保留既有字段并拒绝未来版本。
+// Migrate 在反序列化前校验 schema_version，要求严格等于 CurrentSchemaVersion（禁止隐式迁移）。
 func Migrate(raw []byte) ([]byte, error) {
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &envelope); err != nil {
@@ -24,30 +24,18 @@ func Migrate(raw []byte) ([]byte, error) {
 		return nil, fmt.Errorf("%w: state must be a JSON object", ErrValidation)
 	}
 
-	version := 0
-	if rawVer, ok := envelope["schema_version"]; ok && len(rawVer) > 0 {
-		if err := json.Unmarshal(rawVer, &version); err != nil {
-			return nil, fmt.Errorf("%w: invalid schema_version: %v", ErrValidation, err)
-		}
+	rawVer, ok := envelope["schema_version"]
+	if !ok || len(rawVer) == 0 {
+		return nil, fmt.Errorf("%w: missing schema_version, expected %d", ErrUnsupportedSchemaVersion, CurrentSchemaVersion)
 	}
-
-	switch {
-	case version < 0 || version > CurrentSchemaVersion:
-		return nil, fmt.Errorf("%w: got %d, max supported %d", ErrUnsupportedSchemaVersion, version, CurrentSchemaVersion)
-	case version == 0:
-		verBytes, err := json.Marshal(CurrentSchemaVersion)
-		if err != nil {
-			return nil, fmt.Errorf("marshal migrated schema_version: %w", err)
-		}
-		envelope["schema_version"] = verBytes
-		migrated, err := json.Marshal(envelope)
-		if err != nil {
-			return nil, fmt.Errorf("marshal migrated state: %w", err)
-		}
-		return migrated, nil
-	default:
-		return raw, nil
+	var version int
+	if err := json.Unmarshal(rawVer, &version); err != nil {
+		return nil, fmt.Errorf("%w: invalid schema_version: %v", ErrValidation, err)
 	}
+	if version != CurrentSchemaVersion {
+		return nil, fmt.Errorf("%w: got %d, expected %d", ErrUnsupportedSchemaVersion, version, CurrentSchemaVersion)
+	}
+	return raw, nil
 }
 
 // Validate 校验状态关键字段与 sing-box 1.14+ 安全合规约束。
@@ -329,8 +317,11 @@ func validateHysteria2Bandwidth(upMbps, downMbps int) error {
 	return nil
 }
 
-// ValidateExternalOutbound 校验外部出口类型及其协议必填字段。
+// ValidateExternalOutbound 校验外部出口类型、禁止已弃用选项键及其协议必填字段。
 func ValidateExternalOutbound(ob ExternalOutbound) error {
+	if err := rejectDeprecatedOutboundOptionKeys(ob.Tag, ob.Options, "options"); err != nil {
+		return err
+	}
 	obType := strings.ToLower(strings.TrimSpace(ob.Type))
 	switch obType {
 	case "":
@@ -354,9 +345,7 @@ func ValidateExternalOutbound(ob ExternalOutbound) error {
 			return err
 		}
 		if strings.TrimSpace(ob.Password) == "" {
-			if _, ok := nonEmptyOptionString(ob.Options, "password"); !ok {
-				return fmt.Errorf("%w: %s outbound %q requires non-empty password", ErrValidation, obType, ob.Tag)
-			}
+			return fmt.Errorf("%w: %s outbound %q requires non-empty password", ErrValidation, obType, ob.Tag)
 		}
 		return nil
 	case "shadowsocks":
@@ -367,14 +356,35 @@ func ValidateExternalOutbound(ob ExternalOutbound) error {
 			return fmt.Errorf("%w: shadowsocks outbound %q requires non-empty options.method", ErrValidation, ob.Tag)
 		}
 		if strings.TrimSpace(ob.Password) == "" {
-			if _, ok := nonEmptyOptionString(ob.Options, "password"); !ok {
-				return fmt.Errorf("%w: shadowsocks outbound %q requires non-empty password", ErrValidation, ob.Tag)
-			}
+			return fmt.Errorf("%w: shadowsocks outbound %q requires non-empty password", ErrValidation, ob.Tag)
 		}
 		return nil
 	default:
 		return fmt.Errorf("%w: type %q is unsupported (allowed: socks, http, wireguard, vless, hysteria2, anytls, shadowsocks)", ErrValidation, ob.Type)
 	}
+}
+
+func rejectDeprecatedOutboundOptionKeys(tag string, raw any, path string) error {
+	switch tv := raw.(type) {
+	case map[string]any:
+		for k, v := range tv {
+			childPath := path + "." + k
+			switch k {
+			case "domain_strategy", "certificate_sha256":
+				return fmt.Errorf("%w: 外部出口 %q 包含已弃用选项键 %s（%s）", ErrValidation, tag, k, childPath)
+			}
+			if err := rejectDeprecatedOutboundOptionKeys(tag, v, childPath); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for i, item := range tv {
+			if err := rejectDeprecatedOutboundOptionKeys(tag, item, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func validateExternalEndpoint(ob ExternalOutbound, obType string) error {

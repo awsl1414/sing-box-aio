@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/awsl1414/sing-box-aio/internal/cert"
 	"github.com/awsl1414/sing-box-aio/internal/state"
@@ -1031,6 +1031,37 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 func TestRenderShareLinksBase64AndQR(t *testing.T) {
 	st := makeFullClientTestState(t)
 
+	// 显式启用 gecko 混淆时，Share URI 应与 Mihomo 一致跳过 hysteria2://。
+	geckoLinks, err := RenderShareLinks(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderShareLinks(gecko): %v", err)
+	}
+	for _, l := range geckoLinks {
+		if strings.HasPrefix(l, "hysteria2://") {
+			t.Fatalf("RenderShareLinks must skip hysteria2 with gecko obfs, got %s", l)
+		}
+	}
+	wantGeckoSchemes := []string{"vless://", "anytls://", "tuic://", "vmess://", "naive+quic://", "ss://"}
+	for _, scheme := range wantGeckoSchemes {
+		found := false
+		for _, l := range geckoLinks {
+			if strings.HasPrefix(l, scheme) {
+				if scheme == "naive+quic://" && strings.Contains(l, "quic=1") {
+					t.Errorf("naive+quic URI must not include legacy quic=1 query param: %s", l)
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing share link scheme %q in %v", scheme, geckoLinks)
+		}
+	}
+
+	// 切换为无混淆 Hysteria2 与 Naive HTTPS，验证 hysteria2:// 与 naive+https:// 输出。
+	st.Protocols.Hysteria2.Obfs.Type = ""
+	st.Protocols.Hysteria2.Obfs.Password = ""
+	st.Protocols.Naive.QUIC = false
 	links, err := RenderShareLinks(st, ClientRenderOptions{})
 	if err != nil {
 		t.Fatalf("RenderShareLinks: %v", err)
@@ -1717,7 +1748,7 @@ func TestManagedCertPublicCAZeroPinningAndSNIDerivation(t *testing.T) {
 			if !strings.Contains(l, "sni="+wantSNI) {
 				t.Errorf("tuic URI unexpected: %s", l)
 			}
-		case strings.HasPrefix(l, "naive+https://"):
+		case strings.HasPrefix(l, "naive+quic://") || strings.HasPrefix(l, "naive+https://"):
 			sawNaive = true
 			if !strings.Contains(l, wantSNI) {
 				t.Errorf("naive URI unexpected: %s", l)

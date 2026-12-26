@@ -103,7 +103,7 @@ func TestCertSelfSignInspectReloadAndTUICHops(t *testing.T) {
 	}
 
 	// TUIC extra_ports 增查删
-	if _, err := env.svc.ProtoEnable(ctx, "tuic_v5"); err != nil {
+	if _, err := env.svc.ProtoEnable(ctx, "tuic_v5", ProtoEnableOptions{}); err != nil {
 		t.Fatalf("ProtoEnable tuic_v5: %v", err)
 	}
 	if _, err := env.svc.PortHopAdd(ctx, "tuic_v5", "40001"); err != nil {
@@ -204,10 +204,10 @@ func TestRemainingRoutesCoreSubAndDefaultService(t *testing.T) {
 		t.Fatalf("SubTelegramDisable: %v", err)
 	}
 
-	// NewDefaultService 冒烟（不 panic）
-	defSvc := NewDefaultService(filepath.Join(t.TempDir(), "state.json"))
+	// NewWiredService 冒烟（不 panic）
+	defSvc := NewWiredService(filepath.Join(t.TempDir(), "state.json"))
 	if defSvc == nil {
-		t.Fatalf("NewDefaultService returned nil")
+		t.Fatalf("NewWiredService returned nil")
 	}
 
 	// parseScheduleInterval 表驱动
@@ -513,10 +513,10 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 		}
 	})
 
-	t.Run("CertReloadTag and cert_ref sub-server binding", func(t *testing.T) {
+	t.Run("CertReload with tag and cert_ref sub-server binding", func(t *testing.T) {
 		env := newTestEnv(t, true)
 		ctx := context.Background()
-		if _, err := env.svc.CertReloadTag(ctx, "missing-tag"); app.ExitCodeOf(err) != app.ExitNotFound {
+		if _, err := env.svc.CertReload(ctx, "missing-tag"); app.ExitCodeOf(err) != app.ExitNotFound {
 			t.Fatalf("expected ExitNotFound for unknown tag, got %d (%v)", app.ExitCodeOf(err), err)
 		}
 
@@ -542,9 +542,9 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 		}
 
 		env.svcMgr.actions = nil
-		res, err := env.svc.CertReloadTag(ctx, "sub-only-cert")
+		res, err := env.svc.CertReload(ctx, "sub-only-cert")
 		if err != nil {
-			t.Fatalf("CertReloadTag sub-only-cert failed: %v", err)
+			t.Fatalf("CertReload sub-only-cert failed: %v", err)
 		}
 		if len(res.ReloadedTargets) != 1 || res.ReloadedTargets[0] != sys.SubServerServiceName {
 			t.Fatalf("expected only sub-server restarted, got %v (actions=%v)", res.ReloadedTargets, env.svcMgr.actions)
@@ -598,7 +598,7 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 		}
 	})
 
-	t.Run("ProtoSet and ProtoSetExtended auto-generate ECH keypair", func(t *testing.T) {
+	t.Run("ProtoSet auto-generates ECH keypair", func(t *testing.T) {
 		env := newTestEnv(t, true)
 		echCore := &fakeECHCore{fakeCore: env.core}
 		env.svc.deps.Core = echCore
@@ -621,10 +621,10 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 		}
 
 		// 已有密钥时不重复生成
-		if _, err := env.svc.ProtoSetExtended(context.Background(), "vless_httpupgrade_ech", ProtoSetExtendedOptions{
-			ProtoSetOptions: ProtoSetOptions{ECHEnabled: &on},
+		if _, err := env.svc.ProtoSet(context.Background(), "vless_httpupgrade_ech", ProtoSetOptions{
+			ECHEnabled: &on,
 		}); err != nil {
-			t.Fatalf("ProtoSetExtended ECH failed: %v", err)
+			t.Fatalf("ProtoSet ECH (existing key) failed: %v", err)
 		}
 		if echCore.calls != 1 {
 			t.Fatalf("expected no regeneration when ECHKey already present, got calls=%d", echCore.calls)

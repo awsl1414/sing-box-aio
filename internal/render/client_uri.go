@@ -46,7 +46,8 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 		}
 	}
 
-	if cfg := st.Protocols.Hysteria2; cfg.Enabled && allowsProto(filter, "hysteria2") {
+	// 标准 URI 客户端不支持 gecko 混淆，与 Mihomo 保持一致跳过该节点避免输出不可用链接。
+	if cfg := st.Protocols.Hysteria2; cfg.Enabled && allowsProto(filter, "hysteria2") && cfg.Obfs.Type != "gecko" {
 		sni, sha, _ := resolveClientCertInfo(st, cfg.CertRef)
 		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
 			q := url.Values{}
@@ -179,20 +180,19 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 
 	if cfg := st.Protocols.Naive; cfg.Enabled && allowsProto(filter, "naive") {
 		sni, _, _ := resolveClientCertInfo(st, cfg.CertRef)
+		scheme := "naive+https"
+		if cfg.QUIC {
+			scheme = "naive+quic"
+		}
 		for _, target := range resolveClientStackTargets(st, opts, "") {
 			host := target.addr
 			if sni != "" {
 				host = sni
 			}
-			q := url.Values{}
-			if cfg.QUIC {
-				q.Set("quic", "1")
-			}
 			u := url.URL{
-				Scheme:   "naive+https",
+				Scheme:   scheme,
 				User:     url.UserPassword(cfg.Username, cfg.Password),
 				Host:     formatHostPort(host, cfg.Port),
-				RawQuery: q.Encode(),
 				Fragment: nodeLabel(st, opts, "naive"+target.suffix),
 			}
 			links = append(links, u.String())
