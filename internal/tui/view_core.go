@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -53,6 +54,12 @@ func (m Model) updateCore(kp tea.KeyPressMsg, key string) (tea.Model, tea.Cmd) {
 			m.coreOverride, cmd = m.coreOverride.Update(kp)
 		}
 		return m, cmd
+	case "w":
+		if m.coreSub == coreSubLogs {
+			m.logRawMode = !m.logRawMode
+			m.applyLogViewportContent()
+		}
+		return m, nil
 	case "enter", "a":
 		return m, m.openCoreActionMenu()
 	default:
@@ -649,6 +656,69 @@ func (m *Model) refreshOverridePreview() {
 	m.coreOverride.SetContent(string(b))
 }
 
+var (
+	reJournalShortPrefix = regexp.MustCompile(`^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+(\d{2}:\d{2}:\d{2})\s+\S+\s+([^\[ :\s]+)(?:\[\d+\])?:\s*`)
+	reJournalISOPrefix   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+\S+\s+([^\[ :\s]+)(?:\[\d+\])?:\s*`)
+	reSingBoxTimestamp   = regexp.MustCompile(`^(?:\x1b\[[0-9;]*m)*(?:[+-]\d{4}\s+)?\d{4}[-/]\d{2}[-/]\d{2}[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?(?:\x1b\[[0-9;]*m)*\s+`)
+)
+
+// compactLogLine 压缩 journalctl 前缀与 sing-box 重复双时间戳为单段 [HH:MM:SS]，
+// 释放约 58 列水平空间，避免窄屏/宽屏下核心日志正文被截断。
+func compactLogLine(line string) string {
+	if loc := reJournalShortPrefix.FindStringSubmatchIndex(line); loc != nil {
+		ts := line[loc[2]:loc[3]]
+		proc := line[loc[4]:loc[5]]
+		rest := line[loc[1]:]
+		if sbLoc := reSingBoxTimestamp.FindStringSubmatchIndex(rest); sbLoc != nil {
+			ts = rest[sbLoc[2]:sbLoc[3]]
+			rest = rest[sbLoc[1]:]
+		}
+		if proc == "sing-box" {
+			return "[" + ts + "] " + rest
+		}
+		return "[" + ts + "] " + proc + ": " + rest
+	}
+	if loc := reJournalISOPrefix.FindStringSubmatchIndex(line); loc != nil {
+		ts := line[loc[2]:loc[3]]
+		proc := line[loc[4]:loc[5]]
+		rest := line[loc[1]:]
+		if sbLoc := reSingBoxTimestamp.FindStringSubmatchIndex(rest); sbLoc != nil {
+			ts = rest[sbLoc[2]:sbLoc[3]]
+			rest = rest[sbLoc[1]:]
+		}
+		if proc == "sing-box" {
+			return "[" + ts + "] " + rest
+		}
+		return "[" + ts + "] " + proc + ": " + rest
+	}
+	if sbLoc := reSingBoxTimestamp.FindStringSubmatchIndex(line); sbLoc != nil {
+		ts := line[sbLoc[2]:sbLoc[3]]
+		rest := line[sbLoc[1]:]
+		return "[" + ts + "] " + rest
+	}
+	return line
+}
+
+// formatLogContent 根据精简与折行开关格式化日志正文，供渲染与 resize 重排共用。
+func formatLogContent(raw string, compact bool, wrapWidth int) string {
+	if !compact || raw == "" {
+		return raw
+	}
+	lines := strings.Split(raw, "\n")
+	for i, l := range lines {
+		lines[i] = compactLogLine(l)
+	}
+	joined := strings.Join(lines, "\n")
+	if wrapWidth > 0 {
+		return wrapTextVisual(joined, wrapWidth)
+	}
+	return joined
+}
+
+func (m *Model) applyLogViewportContent() {
+	m.logViewport.SetContent(formatLogContent(m.logContent, !m.logRawMode, m.logViewport.Width()))
+}
+
 const coreLogBarRows = 2 // 刷新按钮行 + 分隔空行
 
 func (m Model) renderCore(w int) string {
@@ -735,8 +805,15 @@ func (m Model) renderCore(w int) string {
 				)
 
 			case coreSubLogs:
+				wrapBtnLabel := "原始单行 w"
+				logTitle := fmt.Sprintf("运行日志（精简折行 · w 切换原始 · %d%%）", int(m.logViewport.ScrollPercent()*100))
+				if m.logRawMode {
+					wrapBtnLabel = "精简折行 w"
+					logTitle = fmt.Sprintf("运行日志（原始单行 · w 切换折行 · %d%%）", int(m.logViewport.ScrollPercent()*100))
+				}
 				logBtn := renderToolbarWrap(viewportContentWidth(mainW),
 					m.zones.mark("core:logs", m.theme.btnPrimary("刷新日志")),
+					m.zones.mark("core:logs:wrap", m.theme.btnSecondary(wrapBtnLabel)),
 				)
 				logH := viewportBoxHeight(mainH, coreLogBarRows)
 				content := clampLinesCount(m.logViewport.View(), logH)
@@ -744,7 +821,7 @@ func (m Model) renderCore(w int) string {
 					msg := m.theme.muted.Render("点击上方「刷新日志」或按 a 读取最近 120 行服务日志")
 					content = centerBlock(msg, viewportContentWidth(mainW), logH)
 				}
-				return m.theme.renderCardSized(fmt.Sprintf("运行日志（%d%%）", int(m.logViewport.ScrollPercent()*100)), logBtn+"\n\n"+content, mainW, mainH, true)
+				return m.theme.renderCardSized(logTitle, logBtn+"\n\n"+content, mainW, mainH, true)
 
 			case coreSubAPI:
 				var leftLines []string

@@ -160,6 +160,8 @@ type Model struct {
 	subViewport     viewport.Model
 	subPreview      string
 	subErr          string
+	subRawMode      bool
+	subQRModal      bool
 	gitlabLinks     []service.GitLabDirectLink
 	gitlabPaths     []string
 	gitlabWithToken bool
@@ -168,6 +170,7 @@ type Model struct {
 	coreSub      coreSubTab
 	logViewport  viewport.Model
 	logContent   string
+	logRawMode   bool
 	coreOverride viewport.Model
 }
 
@@ -448,7 +451,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.setNotice(noticeOK, "已刷新 sing-box 日志")
 		}
-		m.logViewport.SetContent(m.logContent)
+		m.applyLogViewportContent()
 		m.logViewport.GotoBottom()
 		return m, m.clearNoticeLater()
 
@@ -640,6 +643,10 @@ func (m Model) isBusySafeKey(key string) bool {
 		return true
 	case "h", "l", "left", "right", "j", "k", "up", "down", "pgup", "pgdown":
 		return true
+	case "w":
+		return m.activeTab == viewSubscription || (m.activeTab == viewCore && m.coreSub == coreSubLogs)
+	case "z":
+		return m.activeTab == viewSubscription
 	case "f", "c":
 		return m.activeTab == viewSubscription || m.activeTab == viewDashboard
 	case "L":
@@ -680,6 +687,18 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.copyInitSuccessSubURL()
 		}
 		return m, nil
+	}
+
+	// 全屏二维码浮层活跃时优先拦截按键，支持 c 复制与 Esc/Enter/z/q 零丢态关闭。
+	if m.subQRModal {
+		if key == "?" {
+			m.toggleHelp()
+			return m, nil
+		}
+		if key == "ctrl+t" {
+			return m.toggleTheme()
+		}
+		return m.handleQRModalKey(key)
 	}
 
 	// 全局 busy 写锁：阻断并发写操作，放行只读导航、帮助与已完成写入后的快照刷新。
@@ -796,6 +815,12 @@ func (m Model) renderLayout() string {
 	ctx := m.layoutContext()
 	w := ctx.termW
 	cw := ctx.contentW
+
+	// 全屏居中二维码浮层独占整个终端高度，确保 80x24 下完整容纳订阅二维码。
+	if m.subQRModal && !m.showHelp && m.form == nil && m.initSuccess == nil {
+		return m.zones.scanAndStrip(m.renderQRModalOverlay(w, ctx.termH))
+	}
+
 	header := m.renderHeader(w)
 	tabs := m.renderTabBar(w)
 	footer := m.renderFooter(w)
@@ -1013,9 +1038,21 @@ func (m Model) contextHints() string {
 	case viewRouting:
 		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("a", "更多操作")
 	case viewSubscription:
-		return m.theme.hint("←/→", "切格式") + " " + m.theme.hint("c", "复制") + " " + m.theme.hint("a", "更多操作")
+		hints := m.theme.hint("←/→", "切格式") + " " + m.theme.hint("c", "复制")
+		if m.subFmt == subFmtURI || m.subFmt == subFmtBase64 {
+			hints += " " + m.theme.hint("w", "折行/单行")
+		} else if m.subFmt == subFmtQR {
+			hints += " " + m.theme.hint("z/Enter", "放大")
+		} else {
+			hints += " " + m.theme.hint("z", "二维码")
+		}
+		return hints + " " + m.theme.hint("a", "更多操作")
 	case viewCore:
-		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "滚动") + " " + m.theme.hint("a", "更多操作")
+		hints := m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "滚动")
+		if m.coreSub == coreSubLogs {
+			hints += " " + m.theme.hint("w", "折行/原始")
+		}
+		return hints + " " + m.theme.hint("a", "更多操作")
 	default:
 		return ""
 	}
@@ -1399,11 +1436,17 @@ func (m *Model) syncViewports() {
 	}
 	m.subViewport.SetWidth(subVPW)
 	m.subViewport.SetHeight(subVPH)
+	if m.subPreview != "" {
+		m.applySubViewportContent()
+	}
 
 	// 内核页面：由统一侧边栏/横排工作区原语计算精确右侧/下方宽高。
 	coreMetrics := sidebarWorkspaceMetrics(ctx, coreSubLabels[:], "更多操作 a")
 	m.logViewport.SetWidth(viewportContentWidth(coreMetrics.mainW))
 	m.logViewport.SetHeight(viewportBoxHeight(coreMetrics.mainH, coreLogBarRows))
+	if m.logContent != "" {
+		m.applyLogViewportContent()
+	}
 
 	// 配置与维护页 JSON 覆写预览。
 	ovW := viewportContentWidth(coreMetrics.mainW)

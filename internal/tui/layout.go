@@ -353,7 +353,9 @@ func viewportContentWidth(paneW int) int {
 	return max(paneW-cardHorizChrome, 24)
 }
 
-// wrapTextVisual 按终端显示列宽软折行（CJK 双列安全），避免长 URL 与说明文案出现无谓截断。
+// wrapTextVisual 按终端显示列宽智能软折行（ANSI 安全、CJK 双列安全），
+// 优先在英文词边界与 URL 自然分隔符处折行，并遵循中文避头尾标点规则避免孤立标点成行；
+// 对超长连续串（Base64/Hex/Token）平滑硬折行且绝不突破容器宽度。
 func wrapTextVisual(s string, maxWidth int) string {
 	if maxWidth <= 0 || s == "" {
 		return s
@@ -365,26 +367,307 @@ func wrapTextVisual(s string, maxWidth int) string {
 			out = append(out, line)
 			continue
 		}
-		var b strings.Builder
-		curW := 0
-		for i := 0; i < len(line); {
-			r, size := utf8.DecodeRuneInString(line[i:])
-			chunk := line[i : i+size]
+		out = append(out, wrapLineVisual(line, maxWidth)...)
+	}
+	return strings.Join(out, "\n")
+}
+
+type wrapToken struct {
+	text string
+	isWS bool
+}
+
+func readANSISequence(s string, i int) int {
+	if i+1 >= len(s) || s[i] != '\x1b' || s[i+1] != '[' {
+		return i
+	}
+	j := i + 2
+	for j < len(s) {
+		b := s[j]
+		j++
+		if b >= 0x40 && b <= 0x7e {
+			return j
+		}
+	}
+	return len(s)
+}
+
+func isASCIIWordRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') ||
+		(r >= 'A' && r <= 'Z') ||
+		(r >= '0' && r <= '9') ||
+		r == '-' || r == '_' || r == '.' || r == '+' || r == '\''
+}
+
+func isKinsokuLineStart(r rune) bool {
+	switch r {
+	case '。', '，', '、', '；', '：', '！', '？',
+		'）', '】', '》', '」', '”', '’', '』', '〕', '〉',
+		')', ']', '}', '!':
+		return true
+	default:
+		return false
+	}
+}
+
+func isKinsokuLineEnd(r rune) bool {
+	switch r {
+	case '（', '【', '《', '「', '“', '‘', '『', '〔', '〈':
+		return true
+	default:
+		return false
+	}
+}
+
+func isTrailingBreakDelim(r rune) bool {
+	switch r {
+	case '/', ',', ':', ';', '=', '@':
+		return true
+	default:
+		return false
+	}
+}
+
+func isLeadingBreakDelim(r rune) bool {
+	switch r {
+	case '?', '&', '#':
+		return true
+	default:
+		return false
+	}
+}
+
+func tokenizeWrapLine(line string) []wrapToken {
+	raw := make([]wrapToken, 0, 16)
+	var pendingANSI strings.Builder
+	var cur strings.Builder
+
+	flush := func(isWS bool) {
+		if cur.Len() == 0 {
+			return
+		}
+		raw = append(raw, wrapToken{text: cur.String(), isWS: isWS})
+		cur.Reset()
+	}
+
+	i := 0
+	for i < len(line) {
+		if line[i] == '\x1b' {
+			if end := readANSISequence(line, i); end > i {
+				pendingANSI.WriteString(line[i:end])
+				i = end
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(line[i:])
+		if pendingANSI.Len() > 0 {
+			cur.WriteString(pendingANSI.String())
+			pendingANSI.Reset()
+		}
+
+		// 空白序列作为独立 token，保留行首缩进、便于折行处丢弃冗余空白。
+		if r == ' ' || r == '\t' {
+			flush(false)
+			for i < len(line) {
+				nr, nsize := utf8.DecodeRuneInString(line[i:])
+				if nr != ' ' && nr != '\t' {
+					break
+				}
+				cur.WriteString(line[i : i+nsize])
+				i += nsize
+			}
+			flush(true)
+			continue
+		}
+
+		// URL 协议头分隔符 "://" 与前导词保持一体。
+		if r == ':' && strings.HasPrefix(line[i:], "://") {
+			cur.WriteString("://")
+			i += 3
+			flush(false)
+			continue
+		}
+
+		if isLeadingBreakDelim(r) {
+			flush(false)
+			cur.WriteRune(r)
+			i += size
+			continue
+		}
+
+		if isASCIIWordRune(r) {
+			cur.WriteRune(r)
+			i += size
+			for i < len(line) {
+				if line[i] == '\x1b' {
+					if end := readANSISequence(line, i); end > i {
+						cur.WriteString(line[i:end])
+						i = end
+						continue
+					}
+				}
+				nr, nsize := utf8.DecodeRuneInString(line[i:])
+				if nr == ':' && strings.HasPrefix(line[i:], "://") {
+					cur.WriteString("://")
+					i += 3
+					break
+				}
+				if isASCIIWordRune(nr) {
+					cur.WriteRune(nr)
+					i += nsize
+					continue
+				}
+				if isTrailingBreakDelim(nr) || isKinsokuLineStart(nr) {
+					cur.WriteRune(nr)
+					i += nsize
+					if isTrailingBreakDelim(nr) {
+						break
+					}
+					continue
+				}
+				break
+			}
+			flush(false)
+			continue
+		}
+
+		cur.WriteRune(r)
+		i += size
+		// 避尾开括号暂不 flush，使其与下一字符/单词保持同行。
+		if !isKinsokuLineEnd(r) {
+			flush(false)
+		}
+	}
+
+	if pendingANSI.Len() > 0 {
+		if cur.Len() > 0 {
+			cur.WriteString(pendingANSI.String())
+			flush(false)
+		} else if len(raw) > 0 {
+			raw[len(raw)-1].text += pendingANSI.String()
+		} else {
+			raw = append(raw, wrapToken{text: pendingANSI.String()})
+		}
+	} else {
+		flush(false)
+	}
+
+	// 二次归并中文避头标点到前一非空白 token，并把避尾开括号归并到后一非空白 token。
+	merged := make([]wrapToken, 0, len(raw))
+	for idx := 0; idx < len(raw); idx++ {
+		tok := raw[idx]
+		if !tok.isWS && tok.text != "" {
+			first, _ := utf8.DecodeRuneInString(stripLeadingANSI(tok.text))
+			if isKinsokuLineStart(first) && len(merged) > 0 && !merged[len(merged)-1].isWS {
+				merged[len(merged)-1].text += tok.text
+				continue
+			}
+		}
+		merged = append(merged, tok)
+	}
+	return merged
+}
+
+func stripLeadingANSI(s string) string {
+	i := 0
+	for i < len(s) && s[i] == '\x1b' {
+		end := readANSISequence(s, i)
+		if end == i {
+			break
+		}
+		i = end
+	}
+	return s[i:]
+}
+
+func wrapLineVisual(line string, maxWidth int) []string {
+	tokens := tokenizeWrapLine(line)
+	var (
+		out      []string
+		b        strings.Builder
+		curW     int
+		wrapped  bool
+		lastIsWS bool
+	)
+
+	flush := func() {
+		s := strings.TrimRight(b.String(), " \t")
+		out = append(out, s)
+		b.Reset()
+		curW = 0
+		lastIsWS = false
+		wrapped = true
+	}
+
+	emitHard := func(s string) {
+		var pendingANSI strings.Builder
+		for i := 0; i < len(s); {
+			if s[i] == '\x1b' {
+				if end := readANSISequence(s, i); end > i {
+					pendingANSI.WriteString(s[i:end])
+					i = end
+					continue
+				}
+			}
+			r, size := utf8.DecodeRuneInString(s[i:])
+			chunk := s[i : i+size]
 			rw := lipgloss.Width(chunk)
 			if curW > 0 && curW+rw > maxWidth {
-				out = append(out, b.String())
-				b.Reset()
-				curW = 0
+				flush()
+			}
+			if pendingANSI.Len() > 0 {
+				b.WriteString(pendingANSI.String())
+				pendingANSI.Reset()
 			}
 			b.WriteRune(r)
 			curW += rw
+			lastIsWS = r == ' ' || r == '\t'
 			i += size
 		}
-		if b.Len() > 0 {
-			out = append(out, b.String())
+		if pendingANSI.Len() > 0 {
+			b.WriteString(pendingANSI.String())
 		}
 	}
-	return strings.Join(out, "\n")
+
+	for _, tok := range tokens {
+		tw := lipgloss.Width(tok.text)
+		if curW == 0 && wrapped && tok.isWS {
+			continue
+		}
+		if curW > 0 && curW+tw > maxWidth {
+			if tok.isWS {
+				flush()
+				continue
+			}
+			// 完整词或避头合并单元能装进整行时整块下移，避免断词和孤立标点。
+			if tw <= maxWidth {
+				flush()
+			} else {
+				// 超长连续串（Base64/Hex/长 token）：剩余空间过窄时先换行再硬折行。
+				if maxWidth-curW < 4 && curW >= maxWidth/2 {
+					flush()
+				}
+				emitHard(tok.text)
+				continue
+			}
+		}
+		if tw > maxWidth {
+			emitHard(tok.text)
+			continue
+		}
+		b.WriteString(tok.text)
+		curW += tw
+		lastIsWS = tok.isWS
+	}
+
+	if b.Len() > 0 || len(out) == 0 {
+		s := b.String()
+		if wrapped && lastIsWS {
+			s = strings.TrimRight(s, " \t")
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 // clampLinesCount 将渲染文本限制在 maxLines 行以内，防止溢出遮挡底栏。

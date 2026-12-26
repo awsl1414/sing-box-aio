@@ -865,17 +865,20 @@ func (m Model) renderProtocols(w int) string {
 	if strings.TrimSpace(sel.CompatNote) != "" {
 		detailLines = append(detailLines, m.theme.warnText.Render(wrapTextVisual("兼容提示："+sel.CompatNote, viewportContentWidth(detailW))))
 	}
+	detailInnerW := viewportContentWidth(detailW)
 	if len(sel.Checks) > 0 {
 		detailLines = append(detailLines, "", m.theme.tableHead.Render("启用条件"))
 		for _, ck := range sel.Checks {
 			if ck.Satisfied {
-				detailLines = append(detailLines, m.theme.okText.Render("✓ ")+ck.Label)
+				wrapped := wrapTextVisual("✓ "+ck.Label, detailInnerW)
+				detailLines = append(detailLines, m.theme.okText.Render("✓ ")+strings.TrimPrefix(wrapped, "✓ "))
 			} else {
-				line := ck.Label
+				line := "✗ " + ck.Label
 				if strings.TrimSpace(ck.Detail) != "" {
 					line += "：" + ck.Detail
 				}
-				detailLines = append(detailLines, m.theme.warnText.Render("✗ ")+line)
+				wrapped := wrapTextVisual(line, detailInnerW)
+				detailLines = append(detailLines, m.theme.warnText.Render("✗ ")+strings.TrimPrefix(wrapped, "✗ "))
 			}
 		}
 	}
