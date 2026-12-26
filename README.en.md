@@ -96,7 +96,7 @@ sudo sbaio
 | AnyTLS | No domain, default on | Length-fingerprint mitigation, idle session reuse | sing-box / Mihomo / Shadowrocket / v2rayN |
 | TUIC-v5 | No domain, opt-in | Low-latency QUIC, native UDP relay, extra ports | sing-box / Mihomo / Shadowrocket / v2rayN |
 | ShadowTLS v3 + SS2022 | No domain, opt-in | Borrowed TLS handshake + SS2022 replay protection | sing-box / Mihomo / Shadowrocket |
-| NaiveProxy | Real domain cert | Chromium TLS stack mimicry, HTTP/2 &amp; HTTP/3 | sing-box / NaiveProxy clients |
+| NaiveProxy | Real domain cert | Chromium TLS stack mimicry, HTTP/2 &amp; HTTP/3 | sing-box / Mihomo (>= 1.19.36) / NaiveProxy clients |
 | VMess-WS (TLS) | CDN or TLS cert | Cloudflare &amp; multi-CDN endpoint expansion | sing-box / Mihomo / Shadowrocket / v2rayN |
 | VLESS-HTTPUpgrade + ECH | TLS cert | HTTPUpgrade transport, optional native ECH | sing-box 1.14+ (plain TLS on Mihomo) |
 

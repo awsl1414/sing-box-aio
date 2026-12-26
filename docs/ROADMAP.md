@@ -42,6 +42,7 @@
 | **防火墙隔离边界与卸载零残留** | 已完成 | 防火墙运行态优先探测（活跃 UFW/firewalld > nft > iptables）、UDP 跳跃 `iifname != "lo" fib daddr type local` 隔离、`ExecStartPre` 重启自愈、消除 `/cache.db` 与卸载跨后端清理 | `firewall-uninstall-boundaries` |
 | **自建 S3 证书与公信 CA 零钉扎** | 已完成 | 自建 S3（RustFS/MinIO/R2）默认 Path-Style、内网 `--allow-insecure` 显式持久化、`--domain` / `cert set-domain` 域名校验与公信 CA 零指纹钉扎，支持 90 天自动续期零断线 | `cert-s3-compat`、`managed-cert-sni-and-sub-polish` |
 | **双核 DNS 分流架构与去兼容收敛** | 已完成 | 彻底拔除全仓历史兼容层与双轨字段；修复 `sing-box 1.14` 空 `direct` detour 崩溃、海外域名 DNS 零泄漏、`cnip` 精准直连与 Mihomo 零 MMDB DNS 架构，并完成 `sing-box 1.14` 与 `mihomo 1.19` 双核实测验收 | `remove-compat-layers`、`dual-core-dns-routing-architecture` |
+| **Mihomo 原生 NaiveProxy 支持** | 已完成 | 为 Clash/Mihomo (`>= 1.19.36`) 订阅原生输出 `type: naive`（`quic` / `https` + `udp-over-tcp v2`），补齐可选真机 `mihomo -t` 校验并完成双栈端到端连通实测 | `mihomo-naive-support` |
 
 ---
 
@@ -49,7 +50,7 @@
 
 保持务实克制，优先围绕真实部署稳定性与用户反馈推进：
 
-1. **首个正式版 `v0.1.0` 已就绪**：通过 GitHub Actions Release 流水线发布 `linux/amd64` 与 `linux/arm64` 静态二进制、校验和与一键安装脚本。
+1. **正式版持续演进（`v0.1.0` → `v0.1.1`）**：通过 GitHub Actions Release 流水线持续交付 `linux/amd64` 与 `linux/arm64` 静态二进制、SHA-256 校验和与一键安装脚本。
 2. **多发行版实机回归矩阵**：在 Debian / Ubuntu / RHEL 系 / Alpine（`amd64` 与 `arm64`）实机上持续回归安装、防火墙隔离、服务热重载与证书同步闭环。
 3. **真实链路反馈驱动调优**：基于跨境实测与 `doctor` 反馈持续优化客户端分流预设、弱网参数引导与故障排障文案。
 4. **按需扩展进阶能力**：如确有需求，再以独立 OpenSpec 提案评估 `Snell`、`Tailscale Exit Node`、`Hysteria2 Realm`、`MASQUE` 等进阶协议或特性。
