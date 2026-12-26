@@ -141,9 +141,11 @@ func defaultHelpSpecs() map[string]helpSpec {
 			Summary:  "直显通用订阅链接、当前分流档位（含去广告状态）、二维码与格式切换，支持一键切换档位与推送。",
 			Items: []helpItem{
 				{Key: "←/→ (h/l)", Desc: "切换订阅格式（含终端二维码）"},
-				{Key: "Space / Enter", Desc: "按顺序轮转预览格式"},
+				{Key: "Space / Enter", Desc: "轮转预览格式；二维码子页 Enter 全屏放大"},
 				{Key: "↑/↓ / 滚轮", Desc: "上下滚动订阅预览内容"},
-				{Key: "c / 复制订阅链接", Desc: "通过 OSC 52 一键复制订阅链接或内容"},
+				{Key: "w", Desc: "在分享 URI / Base64 子页切换软折行与原始单行"},
+				{Key: "z / 放大二维码", Desc: "打开全屏居中二维码浮层（方便手机扫码）"},
+				{Key: "c / 复制订阅链接", Desc: "通过 OSC 52 一键复制原始未折行订阅链接或内容"},
 				{Key: "切换分流档位", Desc: "直接切换极简/均衡推荐/精细全分组并刷新预览"},
 				{Key: "推送订阅", Desc: "已启用 GitLab/TG 时直出，一键同步订阅"},
 				{Key: "a / 更多操作", Desc: "启停订阅、端口/TLS、推送凭据与轮换令牌"},
@@ -158,6 +160,7 @@ func defaultHelpSpecs() map[string]helpSpec {
 			Items: []helpItem{
 				{Key: "←/→ (h/l)", Desc: "切换子页（服务/日志/管理接口/配置与维护）"},
 				{Key: "↑/↓ (k/j)", Desc: "上下滚动日志或配置预览"},
+				{Key: "w", Desc: "在运行日志子页切换「精简折行」与「原始单行」"},
 				{Key: "升级内核 / 更新自身", Desc: "分别升级 sing-box 内核或检查/更新 sing-box-aio 自身"},
 				{Key: "L1 胶囊按钮", Desc: "重载配置、重启服务、校验、刷新日志、导出备份等"},
 				{Key: "Enter / a", Desc: "打开更多操作（含停服/导入恢复/安全卸载）"},

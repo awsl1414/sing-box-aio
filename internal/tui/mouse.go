@@ -466,6 +466,11 @@ func (m Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// 全屏二维码浮层。
+	if m.subQRModal {
+		return m.handleQRModalClick(zone, ok)
+	}
+
 	if !ok {
 		m.recordClick("", now)
 		return m, nil
@@ -543,8 +548,8 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		return m.handleFormMouseWheel(delta)
 	}
 
-	// 部署成功卡片忽略滚轮。
-	if m.initSuccess != nil {
+	// 部署成功卡片与全屏二维码浮层忽略滚轮。
+	if m.initSuccess != nil || m.subQRModal {
 		return m, nil
 	}
 
@@ -811,6 +816,8 @@ func (m Model) handleSubscriptionClick(zone string) (tea.Model, tea.Cmd) {
 	switch zone {
 	case "sub:copy":
 		return m, m.copySubscriptionFromSubView()
+	case "sub:qr-zoom":
+		return m, m.openQRModal()
 	case "sub:preset":
 		if m.busy && m.busyWrite {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
@@ -877,6 +884,10 @@ func (m Model) handleCoreClick(zone string) (tea.Model, tea.Cmd) {
 	case "core:logs":
 		m.coreSub = coreSubLogs
 		return m, m.fetchLogsCmd()
+	case "core:logs:wrap":
+		m.logRawMode = !m.logRawMode
+		m.applyLogViewportContent()
+		return m, nil
 	case "core:api":
 		return m, m.openCoreAPIForm()
 	case "core:export":

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
@@ -31,11 +33,27 @@ func (m Model) updateSubscription(kp tea.KeyPressMsg, key string) (tea.Model, te
 		m.subFmt = (m.subFmt - 1 + subFmtCount) % subFmtCount
 		m.refreshSubPreview()
 		return m, nil
-	case "right", "l", "space", "enter":
+	case "right", "l", "space":
 		m.gitlabShowQR = false
 		m.subFmt = (m.subFmt + 1) % subFmtCount
 		m.refreshSubPreview()
 		return m, nil
+	case "enter":
+		if m.subFmt == subFmtQR || (m.gitlabShowQR && len(m.gitlabLinks) > 0) {
+			return m, m.openQRModal()
+		}
+		m.gitlabShowQR = false
+		m.subFmt = (m.subFmt + 1) % subFmtCount
+		m.refreshSubPreview()
+		return m, nil
+	case "w":
+		if m.subFmt == subFmtURI || m.subFmt == subFmtBase64 {
+			m.subRawMode = !m.subRawMode
+			m.applySubViewportContent()
+		}
+		return m, nil
+	case "z":
+		return m, m.openQRModal()
 	case "j", "down", "k", "up", "pgdown", "pgup":
 		var cmd tea.Cmd
 		m.subViewport, cmd = m.subViewport.Update(kp)
@@ -462,7 +480,7 @@ func (m *Model) refreshSubPreview() {
 	m.subErr = ""
 	if m.rawState == nil {
 		m.subPreview = "（请先完成初始化以预览客户端订阅内容）"
-		m.subViewport.SetContent(m.subPreview)
+		m.applySubViewportContent()
 		return
 	}
 
@@ -518,8 +536,280 @@ func (m *Model) refreshSubPreview() {
 	} else {
 		m.subPreview = content
 	}
-	m.subViewport.SetContent(m.subPreview)
+	m.applySubViewportContent()
 	m.subViewport.GotoTop()
+}
+
+// unescapeYAMLUnicode 仅在 TUI 预览层把 yaml.v3 对非 BMP/非 ASCII 字符的 \UXXXXXXXX / \uXXXX 转义
+// 安全还原为可打印字符（如 🚀/🤖/🎯），保留字面反斜杠（\\）与控制字符不变。
+func unescapeYAMLUnicode(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '\\' && i+1 < len(s) {
+			next := s[i+1]
+			if next == '\\' {
+				b.WriteString(`\\`)
+				i += 2
+				continue
+			}
+			hexLen := 0
+			switch next {
+			case 'U':
+				hexLen = 8
+			case 'u':
+				hexLen = 4
+			}
+			if hexLen > 0 && i+2+hexLen <= len(s) {
+				hexPart := s[i+2 : i+2+hexLen]
+				if val, err := strconv.ParseUint(hexPart, 16, 32); err == nil {
+					r := rune(val)
+					if r > 0x7f && utf8.ValidRune(r) && unicode.IsPrint(r) {
+						b.WriteRune(r)
+						i += 2 + hexLen
+						continue
+					}
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func isQRMatrixLine(line string) bool {
+	return strings.ContainsAny(line, "▀▄█")
+}
+
+// formatSubPreview 仅负责 TUI 视口展示格式化，不修改 m.subPreview，确保按 c 始终复制原始完整内容。
+func formatSubPreview(raw string, fmtType subFormat, wrap bool, wrapWidth int) string {
+	if raw == "" {
+		return raw
+	}
+	switch fmtType {
+	case subFmtMihomo:
+		return unescapeYAMLUnicode(raw)
+	case subFmtURI, subFmtBase64:
+		if wrap && wrapWidth > 0 {
+			return wrapTextVisual(raw, wrapWidth)
+		}
+		return raw
+	case subFmtQR:
+		if wrapWidth <= 0 {
+			return raw
+		}
+		lines := strings.Split(raw, "\n")
+		out := make([]string, 0, len(lines))
+		for _, l := range lines {
+			if isQRMatrixLine(l) {
+				out = append(out, l)
+			} else {
+				out = append(out, wrapTextVisual(l, wrapWidth))
+			}
+		}
+		return strings.Join(out, "\n")
+	default:
+		return raw
+	}
+}
+
+func (m *Model) applySubViewportContent() {
+	if m.gitlabShowQR && len(m.gitlabLinks) > 0 {
+		m.subViewport.SetContent(m.subPreview)
+		return
+	}
+	m.subViewport.SetContent(formatSubPreview(m.subPreview, m.subFmt, !m.subRawMode, m.subViewport.Width()))
+}
+
+func (m Model) qrModalTarget() (title, target, qr string, err error) {
+	if m.gitlabShowQR && len(m.gitlabLinks) > 0 {
+		for _, l := range m.gitlabLinks {
+			if strings.TrimSpace(l.URL) == "" {
+				continue
+			}
+			q := l.QR
+			if strings.TrimSpace(q) == "" {
+				q, err = render.RenderQRCode(l.URL)
+			}
+			return "GitLab 直链二维码 · " + l.Path, l.URL, strings.TrimRight(q, "\n"), err
+		}
+	}
+	target = strings.TrimSpace(m.subEndpointURL())
+	if target == "" && m.rawState != nil {
+		opts := render.ClientRenderOptions{
+			PublicBaseURL: service.ResolveSubscriptionBaseURL(m.rawState),
+		}
+		if links, lErr := render.RenderShareLinks(m.rawState, opts); lErr == nil && len(links) > 0 {
+			target = strings.TrimSpace(links[0])
+		} else if lErr != nil {
+			err = lErr
+		}
+	}
+	if target == "" || err != nil {
+		return "订阅二维码（全屏扫码）", target, "", err
+	}
+	qr, err = render.RenderQRCode(target)
+	return "订阅二维码（全屏扫码）", target, strings.TrimRight(qr, "\n"), err
+}
+
+func (m *Model) openQRModal() tea.Cmd {
+	_, target, qr, err := m.qrModalTarget()
+	if err != nil {
+		m.setNotice(noticeErr, formatTUIError("生成二维码失败", err))
+		return m.clearNoticeLater()
+	}
+	if target == "" || strings.TrimSpace(qr) == "" {
+		m.setNotice(noticeWarn, "当前暂无可用于生成二维码的订阅链接或分享链接")
+		return m.clearNoticeLater()
+	}
+	m.subQRModal = true
+	return nil
+}
+
+func (m Model) handleQRModalKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "esc", "enter", "z", "q":
+		m.subQRModal = false
+		return m, nil
+	case "c":
+		_, target, _, _ := m.qrModalTarget()
+		if target != "" {
+			return m, m.copyToClipboard(target, "订阅链接")
+		}
+		return m, nil
+	default:
+		return m, nil
+	}
+}
+
+func (m Model) handleQRModalClick(zone string, hit bool) (tea.Model, tea.Cmd) {
+	switch zone {
+	case "qr:copy":
+		_, target, _, _ := m.qrModalTarget()
+		if target != "" {
+			return m, m.copyToClipboard(target, "订阅链接")
+		}
+		return m, nil
+	case "qr:close":
+		m.subQRModal = false
+		return m, nil
+	case "qr:box":
+		return m, nil
+	default:
+		if !hit {
+			m.subQRModal = false
+		}
+		return m, nil
+	}
+}
+
+func (m Model) renderQRModalOverlay(w, h int) string {
+	title, target, qr, err := m.qrModalTarget()
+	hintLine := m.theme.hint("c", "复制链接") + " · " + m.theme.hint("Esc/Enter/z", "关闭返回")
+	if m.notice.kind != noticeNone && strings.TrimSpace(m.notice.text) != "" {
+		hintLine = m.renderNoticeBanner(max(w-4, 20))
+	}
+
+	if err != nil || strings.TrimSpace(qr) == "" {
+		msg := "暂无可用于生成二维码的订阅链接。"
+		if err != nil {
+			msg = "二维码生成失败：" + err.Error()
+		}
+		btns := renderToolbarWrap(max(w-10, 20),
+			m.zones.mark("qr:close", m.theme.btnPrimary("关闭 Esc")),
+		)
+		content := m.theme.cardTitle.Render("◆ "+title) + "\n\n" + wrapTextVisual(msg, max(w-10, 20)) + "\n\n" + btns
+		box := m.zones.mark("qr:box", m.theme.modal.Width(min(max(w-4, 30), 68)).Render(content))
+		return centerBlock(box, w, h)
+	}
+
+	qrLines := strings.Split(qr, "\n")
+	qrH := len(qrLines)
+	qrW := lipgloss.Width(qr)
+
+	// 标准带框居中模式：高度与宽度充足时显示标题、URL 与按钮。
+	if qrH+7 <= h && qrW+6 <= w {
+		btns := renderToolbarWrap(max(w-10, 20),
+			m.zones.mark("qr:copy", m.theme.btnPrimary("复制链接 c")),
+			m.zones.mark("qr:close", m.theme.btnSecondary("关闭 Esc")),
+		)
+		urlMaxW := max(min(w-10, 72), qrW)
+		urlLine := m.theme.accent.Render(wrapTextVisual(target, urlMaxW))
+		inner := lipgloss.JoinVertical(lipgloss.Center,
+			m.theme.cardTitle.Render("◆ "+title),
+			"",
+			qr,
+			"",
+			urlLine,
+			"",
+			btns,
+		)
+		style := modalStyleForHeight(m.theme, h)
+		box := m.zones.mark("qr:box", style.Render(inner))
+		return m.overlayQRNotice(centerBlock(box, w, h), w)
+	}
+
+	// 紧凑带框模式（典型如 80x24 下的 Version 4 QR，18 行 QR + 标题 + 按钮 + 上下边框 = 22~24 行）。
+	if qrH+4 <= h && qrW+6 <= w {
+		actionRow := lipgloss.JoinHorizontal(lipgloss.Center,
+			m.zones.mark("qr:copy", m.theme.btnPrimary("复制 c")),
+			"  ",
+			m.zones.mark("qr:close", m.theme.btnSecondary("关闭 Esc")),
+		)
+		inner := lipgloss.JoinVertical(lipgloss.Center,
+			m.theme.cardTitle.Render("◆ "+title),
+			qr,
+			actionRow,
+		)
+		box := m.zones.mark("qr:box", m.theme.modal.Padding(0, 2).Render(inner))
+		return m.overlayQRNotice(centerBlock(box, w, h), w)
+	}
+
+	// 极紧凑无外框全屏模式（例如 80x24 下 101 字符 Version 6 URL 产生 22 行 QR，留 1 行提示确保零裁切）。
+	if qrH+1 <= h && qrW <= w {
+		bottom := truncateVisual(hintLine, w)
+		block := lipgloss.JoinVertical(lipgloss.Center, qr, bottom)
+		return centerBlock(m.zones.mark("qr:box", block), w, h)
+	}
+
+	// 终端实在过矮/过窄无法完整容纳二维码时，给出清晰最小推荐尺寸与复制按钮。
+	recH := qrH + 4
+	recW := qrW + 6
+	warnLines := []string{
+		m.theme.cardTitle.Render("◆ " + title),
+		"",
+		m.theme.warnText.Render(wrapTextVisual(fmt.Sprintf("当前终端（%d×%d）空间不足以完整显示此二维码。", w, h), max(w-10, 20))),
+		wrapTextVisual(fmt.Sprintf("建议将终端调整至至少 %d 列 × %d 行后再扫码，或直接复制订阅链接手动导入。", recW, recH), max(w-10, 20)),
+		"",
+		m.theme.accent.Render(wrapTextVisual(target, max(w-10, 20))),
+		"",
+		renderToolbarWrap(max(w-10, 20),
+			m.zones.mark("qr:copy", m.theme.btnPrimary("复制链接 c")),
+			m.zones.mark("qr:close", m.theme.btnSecondary("关闭 Esc")),
+		),
+	}
+	boxW := min(max(w-4, 30), 68)
+	box := m.zones.mark("qr:box", modalStyleForHeight(m.theme, h).Width(boxW).Render(strings.Join(warnLines, "\n")))
+	out := centerBlock(box, w, h)
+	return m.overlayQRNotice(out, w)
+}
+
+func (m Model) overlayQRNotice(rendered string, w int) string {
+	if m.notice.kind == noticeNone || strings.TrimSpace(m.notice.text) == "" {
+		return rendered
+	}
+	lines := strings.Split(rendered, "\n")
+	if len(lines) == 0 {
+		return rendered
+	}
+	lines[len(lines)-1] = m.renderNoticeBanner(w)
+	return strings.Join(lines, "\n")
 }
 
 func (m *Model) setGitLabQRPreview() {
@@ -531,13 +821,16 @@ func (m *Model) setGitLabQRPreview() {
 		if i > 0 {
 			b.WriteString("\n\n")
 		}
-		b.WriteString(l.Path + ": " + l.URL)
+		b.WriteString(l.Path)
+		b.WriteString(": ")
+		b.WriteString(l.URL)
 		if l.QR != "" {
-			b.WriteString("\n" + l.QR)
+			b.WriteByte('\n')
+			b.WriteString(l.QR)
 		}
 	}
 	m.subPreview = b.String()
-	m.subViewport.SetContent(m.subPreview)
+	m.applySubViewportContent()
 	m.subViewport.GotoTop()
 }
 
@@ -595,6 +888,7 @@ func (m Model) renderSubscription(w int) string {
 
 	btns := []string{
 		m.zones.mark("sub:copy", m.theme.btnPrimary("复制订阅链接 c")),
+		m.zones.mark("sub:qr-zoom", m.theme.btnSecondary("放大二维码 z")),
 		m.zones.mark("sub:preset", m.theme.btnSecondary("切换分流档位")),
 	}
 	if pushEnabled {
@@ -614,17 +908,29 @@ func (m Model) renderSubscription(w int) string {
 		}
 	}
 
-	// 宽屏左栏剩余高度足够时，将「手机扫码导入」与二维码优雅水平+垂直居中。
+	// 宽屏下若右侧已是终端 QR 子页，左栏改为展示扫码指引，杜绝双栏重复渲染相同二维码。
 	if isSplit && subURL != "-" {
-		headerUsed := lipgloss.Height(strings.Join(leftLines, "\n")) + 2 + cardChromeLines // 空行 + 分割线 + 卡片边框标题
-		qrAreaH := max(availH-headerUsed, 0)
-		if qr, err := render.RenderQRCode(subURL); err == nil && strings.TrimSpace(qr) != "" {
-			qrTrim := strings.TrimRight(qr, "\n")
-			qrBlock := lipgloss.JoinVertical(lipgloss.Center, m.theme.tableHead.Render("手机扫码导入"), qrTrim)
-			if qrAreaH >= lipgloss.Height(qrBlock) && leftInnerW >= lipgloss.Width(qrBlock) {
-				leftLines = append(leftLines, "", m.theme.renderDivider(max(leftInnerW, 18)), centerBlock(qrBlock, leftInnerW, qrAreaH))
-			} else {
-				leftLines = append(leftLines, "", m.theme.muted.Render("提示：当前空间较紧，点击右侧「终端 QR 二维码」查看。"))
+		if m.subFmt == subFmtQR && !m.gitlabShowQR {
+			guideLines := []string{
+				m.theme.renderDivider(max(leftInnerW, 18)),
+				m.theme.tableHead.Render("手机扫码导入指引"),
+				wrapTextVisual("• 支持客户端：sing-box、Clash Verge / Mihomo、Shadowrocket、v2rayN 等", leftInnerW),
+				wrapTextVisual("• 右侧已展示完整订阅二维码，可直接用相机或客户端扫码导入", leftInnerW),
+				wrapTextVisual("• 按 z 或 Enter 可打开全屏居中二维码，扫码更清晰", leftInnerW),
+				wrapTextVisual("• 按 c 可一键复制原始完整订阅链接", leftInnerW),
+			}
+			leftLines = append(leftLines, "", strings.Join(guideLines, "\n"))
+		} else {
+			headerUsed := lipgloss.Height(strings.Join(leftLines, "\n")) + 2 + cardChromeLines // 空行 + 分割线 + 卡片边框标题
+			qrAreaH := max(availH-headerUsed, 0)
+			if qr, err := render.RenderQRCode(subURL); err == nil && strings.TrimSpace(qr) != "" {
+				qrTrim := strings.TrimRight(qr, "\n")
+				qrBlock := lipgloss.JoinVertical(lipgloss.Center, m.theme.tableHead.Render("手机扫码导入"), qrTrim)
+				if qrAreaH >= lipgloss.Height(qrBlock) && leftInnerW >= lipgloss.Width(qrBlock) {
+					leftLines = append(leftLines, "", m.theme.renderDivider(max(leftInnerW, 18)), centerBlock(qrBlock, leftInnerW, qrAreaH))
+				} else {
+					leftLines = append(leftLines, "", m.theme.muted.Render(wrapTextVisual("提示：当前空间较紧，按 z 放大二维码或切换右侧「终端 QR 二维码」查看。", leftInnerW)))
+				}
 			}
 		}
 	}
@@ -641,9 +947,19 @@ func (m Model) renderSubscription(w int) string {
 	}
 	fmtBar := truncateVisual(strings.Join(fmtTabs, " "), rightInnerW)
 
-	previewTitle := fmt.Sprintf("订阅预览 — %s（%d%%）", subFormatLabels[m.subFmt], int(m.subViewport.ScrollPercent()*100))
-	if m.gitlabShowQR && len(m.gitlabLinks) > 0 {
-		previewTitle = fmt.Sprintf("GitLab Raw 直链二维码（%d%%）", int(m.subViewport.ScrollPercent()*100))
+	pct := int(m.subViewport.ScrollPercent() * 100)
+	previewTitle := fmt.Sprintf("订阅预览 — %s（%d%%）", subFormatLabels[m.subFmt], pct)
+	switch {
+	case m.gitlabShowQR && len(m.gitlabLinks) > 0:
+		previewTitle = fmt.Sprintf("GitLab Raw 直链二维码（z/Enter 放大 · %d%%）", pct)
+	case m.subFmt == subFmtURI || m.subFmt == subFmtBase64:
+		if m.subRawMode {
+			previewTitle = fmt.Sprintf("订阅预览 — %s（原始单行 · w 折行 · %d%%）", subFormatLabels[m.subFmt], pct)
+		} else {
+			previewTitle = fmt.Sprintf("订阅预览 — %s（软折行 · w 单行 · %d%%）", subFormatLabels[m.subFmt], pct)
+		}
+	case m.subFmt == subFmtQR:
+		previewTitle = fmt.Sprintf("订阅预览 — %s（z/Enter 放大 · %d%%）", subFormatLabels[m.subFmt], pct)
 	}
 
 	if isSplit {
