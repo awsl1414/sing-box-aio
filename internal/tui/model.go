@@ -541,6 +541,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.clearNoticeLater()
 		}
 		return m, m.openSNIProbeResultMenu(msg.protoDisplay, msg.results)
+
+	case selfUpdateCheckedMsg:
+		m.finishBusy()
+		if msg.err != nil {
+			m.setNotice(noticeErr, formatTUIError("检查 sing-box-aio 更新失败", msg.err))
+			return m, m.clearNoticeLater()
+		}
+		return m, m.openSelfUpdateCheckResult(msg.res)
+
+	case selfUpdateAppliedMsg:
+		m.finishBusy()
+		if msg.err != nil {
+			m.setNotice(noticeErr, formatTUIError("更新 sing-box-aio 自身失败", msg.err))
+			return m, m.clearNoticeLater()
+		}
+		return m, m.openSelfUpdateResultDialog(msg.res, msg.noRestartSub)
 	}
 
 	// 全局 F1 帮助与 F2/ctrl+g 鼠标切换必须在 m.form != nil 分支前拦截，确保草稿零丢失。

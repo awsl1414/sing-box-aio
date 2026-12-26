@@ -83,6 +83,7 @@ func NewRootCommand(opts *Options) *cobra.Command {
 	cmd.AddCommand(newSubCommand(opts))
 	cmd.AddCommand(newSubServerCommand(opts))
 	cmd.AddCommand(newCoreCommand(opts))
+	cmd.AddCommand(newSelfUpdateCommand(opts))
 	cmd.AddCommand(newStateCommand(opts))
 	cmd.AddCommand(newUninstallCommand(opts))
 	cmd.AddCommand(newVersionCommand(opts))

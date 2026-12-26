@@ -154,15 +154,19 @@ func defaultHelpSpecs() map[string]helpSpec {
 			ID:       helpCore,
 			TabLabel: "内核",
 			Title:    "内核与维护",
-			Summary:  "各子页直出安全高频运维操作（重载/重启/校验/升级、刷新日志、配置 API、导出备份/覆写），高危操作留菜单确认。",
+			Summary:  "明确区分「sing-box 代理内核」与「sing-box-aio 管理工具自身」两类更新，并直出常用安全运维操作。",
 			Items: []helpItem{
 				{Key: "←/→ (h/l)", Desc: "切换子页（服务/日志/管理接口/配置与维护）"},
 				{Key: "↑/↓ (k/j)", Desc: "上下滚动日志或配置预览"},
+				{Key: "升级内核 / 更新自身", Desc: "分别升级 sing-box 内核或检查/更新 sing-box-aio 自身"},
 				{Key: "L1 胶囊按钮", Desc: "重载配置、重启服务、校验、刷新日志、导出备份等"},
-				{Key: "Enter / a", Desc: "打开更多操作（停服/导入恢复/安全卸载等）"},
+				{Key: "Enter / a", Desc: "打开更多操作（含停服/导入恢复/安全卸载）"},
 				{Key: "r", Desc: "刷新服务与内核状态"},
 			},
-			Tips: []string{"停止服务、覆盖导入配置与卸载操作均位于「更多操作 a」并先弹安全确认框。"},
+			Tips: []string{
+				"更新 sing-box-aio 自身前会校验 SHA-256 并自检新二进制，失败自动回滚；完成后按 q 退出并重新运行 sbaio。",
+				"停止服务、覆盖导入配置与卸载操作均位于「更多操作 a」并先弹安全确认框。",
+			},
 		},
 		{
 			ID:       helpFormDefault,
@@ -252,7 +256,7 @@ func defaultHelpSpecs() map[string]helpSpec {
 			ID:       helpFormCore,
 			TabLabel: "维护表单",
 			Title:    "内核与维护表单说明",
-			Summary:  "用于升级程序版本、配置管理接口、导入导出备份或执行安全卸载。",
+			Summary:  "用于升级 sing-box 内核、检查/更新 sing-box-aio 自身、配置管理接口、导入导出备份或执行安全卸载。",
 			Items: []helpItem{
 				{Key: "Tab / Enter", Desc: "移至下一项或确认执行"},
 				{Key: "Shift+Tab", Desc: "返回上一项修改"},
@@ -260,7 +264,10 @@ func defaultHelpSpecs() map[string]helpSpec {
 				{Key: "F1", Desc: "随时查看帮助（保留输入）"},
 				{Key: "Esc", Desc: "取消操作并返回内核页面"},
 			},
-			Tips: []string{"对外分享配置备份前建议开启脱敏导出，保护密钥与访问令牌。"},
+			Tips: []string{
+				"更新 sing-box-aio 自身支持仅检查、更新到最新稳定版与切换到指定版本；更新成功后按 q 退出再运行 sbaio 生效。",
+				"对外分享配置备份前建议开启脱敏导出，保护密钥与访问令牌。",
+			},
 		},
 		{
 			ID:       helpActionMenu,

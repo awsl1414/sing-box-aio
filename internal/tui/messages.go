@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/awsl1414/sing-box-aio/internal/cert"
+	"github.com/awsl1414/sing-box-aio/internal/selfupdate"
 	"github.com/awsl1414/sing-box-aio/internal/service"
 	"github.com/awsl1414/sing-box-aio/internal/state"
 	"github.com/awsl1414/sing-box-aio/internal/sys"
@@ -129,5 +130,16 @@ type doctorLoadedMsg struct {
 type sniProbeLoadedMsg struct {
 	protoDisplay string
 	results      []sys.SNIProbeResult
+	err          error
+}
+
+type selfUpdateCheckedMsg struct {
+	res *selfupdate.CheckResult
+	err error
+}
+
+type selfUpdateAppliedMsg struct {
+	res          *selfupdate.UpdateResult
+	noRestartSub bool
 	err          error
 }

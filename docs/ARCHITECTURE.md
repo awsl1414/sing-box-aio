@@ -93,6 +93,7 @@ sing-box-aio/
 │   ├── render/                          # 服务端 config.json（含 override）与客户端多格式渲染
 │   ├── subserver/                       # 独立 HTTP/TLS 订阅服务、UA 协商与 /rules/ 自托管
 │   ├── core/                            # sing-box 下载、校验、check 执行与 Control API 客户端
+│   ├── selfupdate/                      # sing-box-aio 原生自更新（检查、SHA-256、自检、原子替换与回滚）
 │   ├── cert/                            # 统一证书中心（自签/Provider/Local/HTTP/WebDAV/S3 SigV4）
 │   ├── routing/                         # 规则集源/缓存同步（.srs/.mrs）、双端规则、WARP 与外部出口
 │   ├── sys/                             # 环境探测、systemd/OpenRC/timer/cron、防火墙、NAT 与 doctor 引擎
@@ -236,7 +237,7 @@ sing-box-aio/
 ### 4.3 声明式权限门禁（`internal/cli/privilege.go`）
 
 - 默认原则：所有会触碰系统托管路径（`/etc`、`/var/lib/sing-box`、`/var/lib/sing-box-aio`、`/usr`、`/lib`、`/root`）的可执行子命令及 TTY 根命令均要求 root。
-- 声明式豁免：通过 `markPrivilegeNone(cmd)` 标注免 root 只读命令（`doctor`、`version`、`completion`），内置 `help` / 补全探测命令与非 Runnable 父级分组命令自动放行；指向非系统路径的测试 `--state` 路径亦不拦截。
+- 声明式豁免：通过 `markPrivilegeNone(cmd)` 标注免 root 命令（`doctor`、`version`、`completion`、`self-update`），内置 `help` / 补全探测命令与非 Runnable 父级分组命令自动放行；指向非系统路径的测试 `--state` 路径亦不拦截。`self-update` 的实际写入由 `internal/selfupdate` 在下载前做目标目录写权限预检并返回 `ExitPermission`（`5`）。
 - 失败体验：返回 `ExitPermission`（`5`），人类模式输出中文原因与带正确 shell 转义的 `sudo sbaio ...` 重试命令；`--json` 模式返回标准错误码 `permission_denied`。
 
 ### 4.4 CLI 命令树
@@ -286,6 +287,7 @@ sbaio                                   # TTY 进入 TUI；非 TTY 输出帮助�
 ├── core
 │   ├── install|upgrade|start|stop|restart|reload|check|logs [-f]
 │   └── api enable|disable|dashboard
+├── self-update                         # 免 root --check；写入前目录预检并返回退出码 5
 ├── state
 │   ├── show | export | import <file>
 │   └── override show|set|edit|clear
