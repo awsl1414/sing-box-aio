@@ -53,7 +53,7 @@
 - **统一证书中心**：内置 ECDSA P-256 自签，支持 ACME（HTTP-01 / DNS-01）、Cloudflare Origin CA，以及本地 / HTTPS / WebDAV / S3 多源定时同步
 - **面板与 CLI 对等**：`sudo sbaio` 进入全鼠标/键盘终端面板（浅/深双主题、`Ctrl+T` 切换、`F1` 帮助），全部功能均有等价 CLI 与 `--json`
 - **内置网络体检**：免 root 运行 `sbaio doctor` 检查内核 BBR / kTLS 与双栈延迟丢包
-- **内核与迁移**：支持 `sing-box` 正式版/测试版/指定版本切换、实时日志、配置导出迁移与干净卸载
+- **内核与自身维护**：支持 `sing-box` 正式版/测试版/指定版本切换、实时日志、配置导出迁移、干净卸载，以及 `sbaio self-update` 原生原子自更新（SHA-256 校验、预检与失败自动回滚）
 
 ## 安装与首次部署
 
@@ -108,6 +108,7 @@ sudo sbaio status                  # 查看内核、协议端口、证书、防�
 sudo sbaio sub show                # 打印节点分享链接与订阅地址
 sudo sbaio proto list              # 查看全部协议状态
 sudo sbaio route preset set full   # 切换为精细全分组分流预设
+sbaio self-update --check          # 检查管理工具自身是否有新版本（免 root）
 sbaio doctor                       # 检查内核 BBR / kTLS 与双栈网络质量（免 root）
 ```
 

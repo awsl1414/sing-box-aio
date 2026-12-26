@@ -53,7 +53,7 @@
 - **Unified certificate center**: built-in ECDSA P-256 self-signed certs, native ACME (HTTP-01 / DNS-01), Cloudflare Origin CA, and scheduled sync from local files, HTTPS, WebDAV, or S3
 - **TUI & CLI parity**: run `sudo sbaio` for a mouse/keyboard terminal dashboard (light/dark themes, `Ctrl+T`, `F1` help), with matching CLI commands and `--json` output
 - **Network diagnostics**: run `sbaio doctor` without root to check BBR, kTLS, and dual-stack latency/loss
-- **Core & migration**: switch `sing-box` versions (stable / beta / pinned), stream logs, export/migrate state, or cleanly uninstall
+- **Core & self-update**: switch `sing-box` versions (stable / beta / pinned), stream logs, export/migrate state, cleanly uninstall, and atomically self-update `sbaio` with SHA-256 verification and automatic rollback
 
 ## Install & First Run
 
@@ -108,6 +108,7 @@ sudo sbaio status                  # Overview of core, ports, certs, firewall, a
 sudo sbaio sub show                # Print share URIs and subscription URLs
 sudo sbaio proto list              # List status of all 8 protocols
 sudo sbaio route preset set full   # Switch to the full routing preset
+sbaio self-update --check          # Check for sing-box-aio updates (no root)
 sbaio doctor                       # Check BBR / kTLS and dual-stack network quality (no root)
 ```
 

@@ -871,6 +871,8 @@ func (m Model) handleCoreClick(zone string) (tea.Model, tea.Cmd) {
 		})
 	case "core:upgrade":
 		return m, m.openCoreInstallForm()
+	case "core:self-update":
+		return m, m.openCoreSelfUpdateForm()
 	case "core:logs":
 		m.coreSub = coreSubLogs
 		return m, m.fetchLogsCmd()

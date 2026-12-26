@@ -126,6 +126,7 @@ type Deps struct {
 	PortAvailable   func(network string, port int) bool
 	DoctorDialer    sys.DialContextFunc
 	SNIProber       func(ctx context.Context, hosts []string) []sys.SNIProbeResult
+	SelfUpdater     func(currentVersion string) SelfUpdater
 	Now             func() time.Time
 	ProbeOptions    sys.ProbeOptions
 	SelfBinaryPath  string
