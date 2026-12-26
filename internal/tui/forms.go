@@ -69,6 +69,16 @@ type activeForm struct {
 	// 共享表单鼠标热区状态，通过 formMouseTheme 注入全部分组与字段。
 	mouse *formMouseState
 
+	// 标准长表单滚动视口与焦点自动跟随状态（formKindStandard）。
+	scrollOffset  int
+	followFocus   bool
+	lastFocusKey  formFieldKey
+	hasLastFocus  bool
+	lastSelectRow int
+	lastAvailH    int
+	lastFormTotal int
+	lastFormVis   int
+
 	// 打开该弹窗时的 Model 指针，用于在值接收者 Update 复制后回收闭包内写入的新弹窗与 busy 状态。
 	owner *Model
 
@@ -124,14 +134,15 @@ func newActiveFormWithOptions(opts activeFormOptions, groups ...*huh.Group) *act
 	}
 
 	return &activeForm{
-		title:     opts.title,
-		hint:      opts.hint,
-		helpID:    helpID,
-		kind:      opts.kind,
-		form:      f,
-		onSubmit:  opts.onSubmit,
-		themeDark: themeDark,
-		mouse:     mouse,
+		title:       opts.title,
+		hint:        opts.hint,
+		helpID:      helpID,
+		kind:        opts.kind,
+		form:        f,
+		onSubmit:    opts.onSubmit,
+		themeDark:   themeDark,
+		mouse:       mouse,
+		followFocus: true,
 	}
 }
 
@@ -176,7 +187,8 @@ func (m *Model) openFormFromKey(af *activeForm, triggerKey string) tea.Cmd {
 	}
 	af.setDarkBg(m.hasDarkBg)
 	af.setWidth(m.width)
-	af.setHeight(m.height)
+	af.setAvailHeight(m.availBodyHeight())
+	af.resetScroll()
 	if af.mouse != nil {
 		af.mouse.setZones(m.zones)
 	}
@@ -305,6 +317,9 @@ func (m *Model) updateForm(msg tea.Msg) tea.Cmd {
 	}
 	if m.form.form == nil {
 		return nil
+	}
+	if _, isKey := msg.(tea.KeyPressMsg); isKey {
+		m.form.followFocus = true
 	}
 	updated, cmd := m.form.form.Update(msg)
 	if f, ok := updated.(*huh.Form); ok {

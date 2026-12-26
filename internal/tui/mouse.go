@@ -417,6 +417,7 @@ func (m Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 			order := m.helpBrowseOrder()
 			if idx >= 0 && idx < len(order) {
 				m.helpID = order[idx]
+				m.helpScroll = 0
 			}
 			return m, nil
 		}
@@ -481,14 +482,7 @@ func (m Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 			if m.uninitialized && target != viewDashboard {
 				return m, nil
 			}
-			m.activeTab = target
-			m.syncViewports()
-			if m.activeTab == viewSubscription {
-				m.refreshSubPreview()
-			}
-			if m.activeTab == viewCore {
-				m.refreshOverridePreview()
-			}
+			m.switchActiveTab(target)
 		}
 		return m, nil
 	}
@@ -524,8 +518,12 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// 帮助浮层滚轮翻页。
+	// 帮助浮层：内容溢出时滚轮滚动正文，内容完整落入视口时保持滚轮翻页。
 	if m.showHelp {
+		if res := m.helpScrollMetrics(); res.scrollable {
+			m.helpScroll = min(max(m.helpScroll+delta*wheelScrollLines, 0), res.maxOffset)
+			return m, nil
+		}
 		m.stepHelpPage(delta)
 		return m, nil
 	}
@@ -556,6 +554,8 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 	case viewDashboard:
 		if m.uninitialized {
 			m.welcomeCursor = moveCursor(m.welcomeCursor, delta, 2)
+		} else {
+			m.scrollPageBy(delta * wheelScrollLines)
 		}
 	case viewProtocols:
 		if len(m.protocols) > 0 {
@@ -604,6 +604,8 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 			} else {
 				m.coreOverride.ScrollDown(wheelScrollLines)
 			}
+		} else {
+			m.scrollPageBy(delta * wheelScrollLines)
 		}
 	}
 	return m, nil
@@ -644,8 +646,7 @@ func (m Model) handleDashboardClick(zone string) (tea.Model, tea.Cmd) {
 	case "dash:copy":
 		return m, m.copySubscriptionFromDashboard()
 	case "dash:sub":
-		m.activeTab = viewSubscription
-		m.refreshSubPreview()
+		m.switchActiveTab(viewSubscription)
 		return m, nil
 	case "dash:preset":
 		if m.busy && m.busyWrite {

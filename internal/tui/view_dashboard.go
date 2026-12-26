@@ -45,9 +45,14 @@ func (m Model) updateDashboard(key string) (tea.Model, tea.Cmd) {
 	}
 
 	switch key {
+	case "up", "k":
+		m.scrollPageBy(-1)
+		return m, nil
+	case "down", "j":
+		m.scrollPageBy(1)
+		return m, nil
 	case "enter":
-		m.activeTab = viewSubscription
-		m.refreshSubPreview()
+		m.switchActiveTab(viewSubscription)
 		return m, nil
 	case "c":
 		return m, m.copySubscriptionFromDashboard()
@@ -690,6 +695,33 @@ func (m Model) renderDashboard(w int) string {
 		m.theme.kv("预警阈值", fmt.Sprintf("到期前 %d 天", st.WarnBeforeDays)),
 	}, "\n")
 
+	rightSubCert := subBody + "\n" + m.theme.renderDivider(rightBotInnerW) + "\n" + certBody
+
+	// 窄屏堆叠下将 6 个快捷操作紧凑编排在摘要与明细之间，轻滚即可触达且不压缩明细底边框。
+	if w < wideBreakpoint {
+		compactBar := renderToolbarWrap(max(w-2, 24),
+			m.zones.mark("dash:copy", m.theme.btnPrimary("复制订阅链接 c")),
+			m.zones.mark("dash:sub", m.theme.btnSecondary("订阅与二维码")),
+			m.zones.mark("dash:preset", m.theme.btnSecondary("切换分流档位")),
+			m.zones.mark("dash:reload", m.theme.btnSecondary("重载生效")),
+			m.zones.mark("dash:doctor", m.theme.btnSecondary("网络体检 d")),
+			m.zones.mark("dash:menu", m.theme.btnSecondary("更多操作 a")),
+		)
+		row1 := renderSplitPanes(m.theme, w, 0, dashTopRatio,
+			paneSpec{title: "服务器环境", body: hostBody},
+			paneSpec{title: "服务与运行状态", body: coreBody},
+		)
+		row2 := renderSplitPanes(m.theme, w, 0, dashBottomRatio,
+			paneSpec{title: protoTitle, body: strings.Join(protoLines, "\n"), active: true},
+			paneSpec{title: "订阅服务与证书健康", body: rightSubCert},
+		)
+		sections := make([]string, 0, len(topBanners)+3+len(bottomCards))
+		sections = append(sections, topBanners...)
+		sections = append(sections, row1, compactBar, row2)
+		sections = append(sections, bottomCards...)
+		return strings.Join(sections, "\n")
+	}
+
 	actionBar := renderToolbarWrap(leftBotInnerW,
 		m.zones.mark("dash:copy", m.theme.btnPrimary("复制订阅链接 c")),
 		m.zones.mark("dash:sub", m.theme.btnSecondary("订阅与二维码")),
@@ -698,8 +730,6 @@ func (m Model) renderDashboard(w int) string {
 		m.zones.mark("dash:doctor", m.theme.btnSecondary("网络体检 d")),
 		m.zones.mark("dash:menu", m.theme.btnSecondary("更多操作 a")),
 	)
-
-	rightSubCert := subBody + "\n" + m.theme.renderDivider(rightBotInnerW) + "\n" + certBody
 
 	// 计算可选横幅与底部卡片占用的高度，将剩余垂直空间均衡分配给 2x2 主网格。
 	optH := 0
@@ -711,37 +741,28 @@ func (m Model) renderDashboard(w int) string {
 	}
 	gridH := max(ctx.bodyH-optH, 0)
 
-	row1H, row2H := 0, 0
-	if w >= wideBreakpoint {
-		row1Nat := lipgloss.Height(renderSplitPanes(m.theme, w, 0, dashTopRatio,
-			paneSpec{title: "服务器环境", body: hostBody},
-			paneSpec{title: "服务与运行状态", body: coreBody},
-		))
-		row2Nat := lipgloss.Height(renderSplitPanes(m.theme, w, 0, dashBottomRatio,
-			paneSpec{title: protoTitle, body: strings.Join(protoLines, "\n") + "\n\n" + actionBar, active: true},
-			paneSpec{title: "订阅服务与证书健康", body: rightSubCert},
-		))
-		if gridH > row1Nat+row2Nat {
-			row1H = gridH / 2
-			row2H = gridH - row1H
-			if row1H < row1Nat {
-				row1H = row1Nat
-				row2H = max(gridH-row1H, row2Nat)
-			} else if row2H < row2Nat {
-				row2H = row2Nat
-				row1H = max(gridH-row2H, row1Nat)
-			}
-		} else {
+	row1Nat := lipgloss.Height(renderSplitPanes(m.theme, w, 0, dashTopRatio,
+		paneSpec{title: "服务器环境", body: hostBody},
+		paneSpec{title: "服务与运行状态", body: coreBody},
+	))
+	row2Nat := lipgloss.Height(renderSplitPanes(m.theme, w, 0, dashBottomRatio,
+		paneSpec{title: protoTitle, body: strings.Join(protoLines, "\n") + "\n\n" + actionBar, active: true},
+		paneSpec{title: "订阅服务与证书健康", body: rightSubCert},
+	))
+	row1H, row2H := row1Nat, row2Nat
+	if gridH > row1Nat+row2Nat {
+		row1H = gridH / 2
+		row2H = gridH - row1H
+		if row1H < row1Nat {
 			row1H = row1Nat
+			row2H = max(gridH-row1H, row2Nat)
+		} else if row2H < row2Nat {
 			row2H = row2Nat
+			row1H = max(gridH-row2H, row1Nat)
 		}
 	}
 
-	leftProtoBody := strings.Join(protoLines, "\n") + "\n\n" + actionBar
-	if row2H > 0 {
-		leftProtoBody = pinBottomInCard(strings.Join(protoLines, "\n"), actionBar, row2H, true)
-	}
-
+	leftProtoBody := pinBottomInCard(strings.Join(protoLines, "\n"), actionBar, row2H, true)
 	row1 := renderSplitPanes(m.theme, w, row1H, dashTopRatio,
 		paneSpec{title: "服务器环境", body: hostBody},
 		paneSpec{title: "服务与运行状态", body: coreBody},

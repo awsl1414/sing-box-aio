@@ -361,6 +361,7 @@ func (m *Model) toggleHelp() {
 		return
 	}
 	m.helpID = m.currentHelpID()
+	m.helpScroll = 0
 	m.showHelp = true
 }
 
@@ -385,14 +386,27 @@ func (m *Model) stepHelpPage(delta int) {
 	}
 	next := (cur + delta + len(order)) % len(order)
 	m.helpID = order[next]
+	m.helpScroll = 0
 }
 
-func (m Model) renderHelpOverlay(w int) string {
+type helpLayoutParts struct {
+	boxWidth   int
+	innerWidth int
+	availH     int
+	header     []string
+	body       string
+	footer     []string
+	bodyBudget int
+}
+
+func (m Model) buildHelpLayout(w int) helpLayoutParts {
 	activeID := m.helpID
 	if activeID == "" {
 		activeID = m.currentHelpID()
 	}
 	spec := lookupHelpSpec(activeID)
+	availH := max(m.availBodyHeight(), 1)
+	compact := availH <= modalCompactThreshold
 	boxWidth := min(max(w-6, 52), 96)
 	innerWidth := max(boxWidth-6, 40)
 
@@ -418,6 +432,12 @@ func (m Model) renderHelpOverlay(w int) string {
 		navStrip = truncateVisual(navStrip, innerWidth)
 	}
 
+	header := []string{
+		m.theme.cardTitle.Render("快捷键与操作说明 · " + spec.Title),
+		navStrip,
+		m.theme.renderDivider(innerWidth),
+	}
+
 	// 当前页/表单大白话说明 + 与动作菜单共用的两列对齐原语。
 	keys := make([]string, len(spec.Items))
 	for i, it := range spec.Items {
@@ -425,40 +445,92 @@ func (m Model) renderHelpOverlay(w int) string {
 	}
 	keyColWidth := measureLabelColWidth(keys, 12, 20) + 2
 
-	sections := []string{
-		m.theme.cardTitle.Render("快捷键与操作说明 · " + spec.Title),
-		navStrip,
-		m.theme.renderDivider(innerWidth),
-		m.theme.rowIdle.Render(spec.Summary),
+	bodyLines := []string{
+		m.theme.rowIdle.Render(wrapTextVisual(spec.Summary, innerWidth)),
 		"",
 	}
-
 	for _, it := range spec.Items {
 		descMax := max(innerWidth-keyColWidth-1, 16)
 		keyCell := m.theme.keyHint.Render(padVisualRight(it.Key, keyColWidth))
 		descCell := m.theme.rowIdle.Render(truncateVisual(it.Desc, descMax))
-		sections = append(sections, keyCell+" "+descCell)
+		bodyLines = append(bodyLines, keyCell+" "+descCell)
 	}
-
 	if len(spec.Tips) > 0 {
-		sections = append(sections, "")
+		bodyLines = append(bodyLines, "")
 		for _, tip := range spec.Tips {
-			sections = append(sections, m.theme.muted.Render("• "+truncateVisual(tip, max(innerWidth-2, 16))))
+			wrappedTip := wrapTextVisual("• "+tip, innerWidth)
+			bodyLines = append(bodyLines, m.theme.muted.Render(wrappedTip))
 		}
 	}
 
-	// 底部可点击翻页/关闭控件 + 精简全局与鼠标操作说明。
+	// 底部固定翻页/关闭按钮行；紧凑屏将全局/鼠标提示收入滚动正文，确保按钮永不被裁切。
 	prevBtn := m.zones.mark("help:prev", m.theme.btnSecondary("← 上一页"))
 	nextBtn := m.zones.mark("help:next", m.theme.btnSecondary("下一页 →"))
 	closeBtn := m.zones.mark("help:close", m.theme.btnPrimary("关闭 Esc"))
-	sections = append(sections,
-		"",
-		renderToolbar(prevBtn, nextBtn, closeBtn),
-		m.theme.renderDivider(innerWidth),
+	globalHints := []string{
 		m.theme.muted.Render(truncateVisual("全局导航：1-6 切页 · Tab/Shift+Tab 前后切 · r 刷新 · c 复制订阅 · q 退出", innerWidth)),
 		m.theme.muted.Render(truncateVisual("鼠标交互：单击选行/切页/按钮 · 双击开菜单 · 滚轮滚动/翻页 · F2/ctrl+g 切换划词", innerWidth)),
-	)
+	}
 
-	box := m.zones.mark("help:box", m.theme.modal.Width(boxWidth).Render(strings.Join(sections, "\n")))
-	return centerBlock(box, w, max(m.availBodyHeight(), 12))
+	var footer []string
+	if compact {
+		bodyLines = append(bodyLines, "")
+		bodyLines = append(bodyLines, globalHints...)
+		footer = []string{
+			m.theme.renderDivider(innerWidth),
+			renderToolbar(prevBtn, nextBtn, closeBtn),
+		}
+	} else {
+		footer = []string{
+			"",
+			renderToolbar(prevBtn, nextBtn, closeBtn),
+			m.theme.renderDivider(innerWidth),
+			globalHints[0],
+			globalHints[1],
+		}
+	}
+
+	fixedChrome := modalVertChrome(availH) + len(header) + len(footer)
+	bodyBudget := modalMaxBodyLines(availH, fixedChrome)
+
+	return helpLayoutParts{
+		boxWidth:   boxWidth,
+		innerWidth: innerWidth,
+		availH:     availH,
+		header:     header,
+		body:       strings.Join(bodyLines, "\n"),
+		footer:     footer,
+		bodyBudget: bodyBudget,
+	}
+}
+
+func (m Model) helpScrollMetrics() scrollWindowResult {
+	parts := m.buildHelpLayout(max(m.width, minTermWidth))
+	return sliceScrollWindow(parts.body, m.helpScroll, parts.bodyBudget, scrollWindowOptions{
+		reserveIndicators: true,
+		topHint:           "  ↑ 上方还有内容（↑/k 或滚轮查看）",
+		bottomHint:        "  ↓ 下方还有内容 (%d%%)",
+		maxWidth:          parts.innerWidth,
+		mutedStyle:        m.theme.muted,
+	})
+}
+
+func (m Model) renderHelpOverlay(w int) string {
+	parts := m.buildHelpLayout(w)
+	res := sliceScrollWindow(parts.body, m.helpScroll, parts.bodyBudget, scrollWindowOptions{
+		reserveIndicators: true,
+		topHint:           "  ↑ 上方还有内容（↑/k 或滚轮查看）",
+		bottomHint:        "  ↓ 下方还有内容 (%d%%)",
+		maxWidth:          parts.innerWidth,
+		mutedStyle:        m.theme.muted,
+	})
+
+	sections := make([]string, 0, len(parts.header)+1+len(parts.footer))
+	sections = append(sections, parts.header...)
+	sections = append(sections, res.content)
+	sections = append(sections, parts.footer...)
+
+	modalStyle := modalStyleForHeight(m.theme, parts.availH)
+	box := m.zones.mark("help:box", modalStyle.Width(parts.boxWidth).Render(strings.Join(sections, "\n")))
+	return centerBlock(box, w, max(parts.availH, 1))
 }

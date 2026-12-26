@@ -5,25 +5,140 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 )
 
 const (
 	defaultMenuMaxVisible = 10
-	minMenuMaxVisible     = 5
+	minMenuMaxVisible     = 1
 	maxMenuMaxVisible     = 10
+	modalCompactThreshold = 22
 )
 
+func modalStyleForHeight(theme uiTheme, availH int) lipgloss.Style {
+	if availH <= modalCompactThreshold {
+		return theme.modal.Padding(0, 2)
+	}
+	return theme.modal
+}
+
+func modalVertChrome(availH int) int {
+	if availH <= modalCompactThreshold {
+		return 2 // 上下圆角边框各 1 行（Padding(0,2)）
+	}
+	return 4 // 上下圆角边框各 1 行 + Padding(1,2) 各 1 行
+}
+
+// modalMaxBodyLines 是全应用模态框（动作菜单、标准表单、F1 帮助浮层）的唯一高度预算原语，
+// 替代分散的 h-N 魔数，保证任何终端高度下圆角边框与底部操作按钮均完整可见。
+func modalMaxBodyLines(availH, fixedChromeLines int) int {
+	return max(availH-fixedChromeLines, 1)
+}
+
+func (a *activeForm) modalHeaderText(theme uiTheme) string {
+	header := theme.cardTitle.Render("◆ " + a.title)
+	if a.hint != "" && !(a.kind == formKindActionMenu && strings.TrimSpace(a.menuDesc) != "") {
+		header += "\n" + theme.muted.Render(a.hint)
+	}
+	return header
+}
+
+func (a *activeForm) modalHeaderChromeLines(availH int) int {
+	lines := max(lipgloss.Height(a.title), 1)
+	if a.hint != "" && !(a.kind == formKindActionMenu && strings.TrimSpace(a.menuDesc) != "") {
+		lines += lipgloss.Height(a.hint)
+	}
+	if availH > modalCompactThreshold {
+		lines++ // 标题区与主体之间的空行
+	}
+	return lines
+}
+
+func (a *activeForm) menuFixedChromeLines(availH int) int {
+	compact := availH <= modalCompactThreshold
+	chrome := modalVertChrome(availH) + a.modalHeaderChromeLines(availH)
+	if strings.TrimSpace(a.menuDesc) != "" {
+		chrome++
+		if !compact {
+			chrome++
+		}
+	}
+	if !compact {
+		chrome++ // 分隔线上方空行
+	}
+	chrome += 2 // 分隔线 + 底部按钮栏
+	return chrome
+}
+
+func menuMaxVisibleForAvailHeight(availH int, a *activeForm) int {
+	fixed := modalVertChrome(availH) + 1 + 1 + 2 // 无 *activeForm 时的最小结构估算
+	if a != nil {
+		fixed = a.menuFixedChromeLines(availH)
+	} else if availH > modalCompactThreshold {
+		fixed += 3
+	}
+	bodyBudget := modalMaxBodyLines(availH, fixed)
+	total := 0
+	if a != nil {
+		total = len(a.menuItems)
+	}
+	if total > 0 && total <= bodyBudget {
+		return min(total, maxMenuMaxVisible)
+	}
+	// 需要滚动时预留最多 2 行给 ↑/↓ 提示（极矮屏保底至少 1 项可见）。
+	reserved := 2
+	if bodyBudget <= 2 {
+		reserved = max(bodyBudget-1, 0)
+	}
+	return min(max(bodyBudget-reserved, minMenuMaxVisible), maxMenuMaxVisible)
+}
+
 func menuMaxVisibleForHeight(height int) int {
-	return min(max(height-16, minMenuMaxVisible), maxMenuMaxVisible)
+	return menuMaxVisibleForAvailHeight(max(height-5, 1), nil)
+}
+
+func (a *activeForm) resetScroll() {
+	if a == nil {
+		return
+	}
+	a.scrollOffset = 0
+	a.followFocus = true
+	a.hasLastFocus = false
+	a.lastFormTotal = 0
+	a.lastFormVis = 0
 }
 
 func (a *activeForm) setHeight(height int) {
 	if a == nil {
 		return
 	}
-	a.menuMaxVisible = menuMaxVisibleForHeight(height)
+	a.setAvailHeight(max(height-5, 1))
+}
+
+func (a *activeForm) setAvailHeight(availH int) {
+	if a == nil {
+		return
+	}
+	if a.lastAvailH != availH {
+		a.lastAvailH = availH
+		a.followFocus = true
+	}
+	a.menuMaxVisible = menuMaxVisibleForAvailHeight(availH, a)
 	a.ensureMenuVisible()
+}
+
+func (a *activeForm) isScrollable() bool {
+	return a != nil && a.lastFormVis > 0 && a.lastFormTotal > a.lastFormVis
+}
+
+func (a *activeForm) scrollBy(delta int) {
+	if a == nil || !a.isScrollable() {
+		return
+	}
+	maxOff := max(a.lastFormTotal-a.lastFormVis, 0)
+	a.scrollOffset = min(max(a.scrollOffset+delta, 0), maxOff)
+	a.followFocus = false
 }
 
 func (a *activeForm) maxVisible() int {
@@ -62,17 +177,17 @@ func (a *activeForm) moveMenuCursor(delta int) {
 	a.ensureMenuVisible()
 }
 
-func (a *activeForm) view(theme uiTheme, zones *hitRegistry, innerWidth int) string {
+func (a *activeForm) view(theme uiTheme, zones *hitRegistry, innerWidth, availH int) string {
 	if a == nil {
 		return ""
 	}
 	switch a.kind {
 	case formKindActionMenu:
-		return a.viewActionMenu(theme, zones, innerWidth)
+		return a.viewActionMenu(theme, zones, innerWidth, availH)
 	case formKindConfirm:
 		return a.viewConfirm(theme, zones, innerWidth)
 	default:
-		return a.viewStandard(theme, zones, innerWidth)
+		return a.viewStandard(theme, zones, innerWidth, availH)
 	}
 }
 
@@ -82,10 +197,15 @@ func (a *activeForm) modalChromeButtons(theme uiTheme, zones *hitRegistry) strin
 	return helpBtn + "  " + cancelBtn
 }
 
-func (a *activeForm) viewActionMenu(theme uiTheme, zones *hitRegistry, innerWidth int) string {
+func (a *activeForm) viewActionMenu(theme uiTheme, zones *hitRegistry, innerWidth, availH int) string {
+	compact := availH <= modalCompactThreshold
+	a.menuMaxVisible = menuMaxVisibleForAvailHeight(availH, a)
 	lines := make([]string, 0, len(a.menuItems)+6)
 	if desc := strings.TrimSpace(a.menuDesc); desc != "" {
-		lines = append(lines, theme.muted.Render(truncateVisual(desc, innerWidth)), "")
+		lines = append(lines, theme.muted.Render(truncateVisual(desc, innerWidth)))
+		if !compact {
+			lines = append(lines, "")
+		}
 	}
 
 	vis := a.maxVisible()
@@ -135,7 +255,10 @@ func (a *activeForm) viewActionMenu(theme uiTheme, zones *hitRegistry, innerWidt
 		lines = append(lines, theme.muted.Render(fmt.Sprintf("  ↓ 下方还有 %d 项（滚轮或 ↓ 查看）", total-end)))
 	}
 
-	lines = append(lines, "", theme.renderDivider(innerWidth), a.modalChromeButtons(theme, zones))
+	if !compact {
+		lines = append(lines, "")
+	}
+	lines = append(lines, theme.renderDivider(innerWidth), a.modalChromeButtons(theme, zones))
 	return strings.Join(lines, "\n")
 }
 
@@ -160,7 +283,58 @@ func (a *activeForm) viewConfirm(theme uiTheme, zones *hitRegistry, innerWidth i
 	return strings.Join(lines, "\n")
 }
 
-func (a *activeForm) viewStandard(theme uiTheme, zones *hitRegistry, innerWidth int) string {
+// findFocusedFormLineRange 优先通过当前聚焦字段的私有 CSI 热区编号定位精确行区间，
+// 缺失热区时回退检测 huh 聚焦左竖线 "┃"，并优先锁定 Select 高亮行 "▸ "。
+func findFocusedFormLineRange(lines []string, zones *hitRegistry, form *huh.Form) (start, end, anchor int, found bool) {
+	if len(lines) == 0 || form == nil {
+		return 0, 0, 0, false
+	}
+	start, end, anchor = -1, -1, -1
+	if zones != nil {
+		if pos, ok := focusedFormPosition(form); ok {
+			num := zones.numberFor(fmt.Sprintf("form:field:%d:%d", pos.Group, pos.Field))
+			openMark := fmt.Sprintf("%s%d%s", hitMarkerOpenPrefix, num, hitMarkerSuffix)
+			for i, line := range lines {
+				if strings.Contains(line, openMark) {
+					if start < 0 {
+						start = i
+					}
+					end = i
+					if anchor < 0 && strings.Contains(stripANSICodes(line), "▸ ") {
+						anchor = i
+					}
+				}
+			}
+			if start >= 0 {
+				if anchor < 0 {
+					anchor = start
+				}
+				return start, end, anchor, true
+			}
+		}
+	}
+	for i, line := range lines {
+		plain := stripANSICodes(line)
+		if strings.Contains(plain, "┃") {
+			if start < 0 {
+				start = i
+			}
+			end = i
+			if anchor < 0 && strings.Contains(plain, "▸ ") {
+				anchor = i
+			}
+		}
+	}
+	if start >= 0 {
+		if anchor < 0 {
+			anchor = start
+		}
+		return start, end, anchor, true
+	}
+	return 0, 0, 0, false
+}
+
+func (a *activeForm) viewStandard(theme uiTheme, zones *hitRegistry, innerWidth, availH int) string {
 	if a.form != nil {
 		a.form.UpdateFieldPositions()
 		if a.mouse != nil && a.mouse.getZones() != zones {
@@ -168,11 +342,87 @@ func (a *activeForm) viewStandard(theme uiTheme, zones *hitRegistry, innerWidth 
 			a.form.Update(nil)
 		}
 	}
-	body := ""
-	if a.form != nil {
-		body = a.form.View()
+	compact := availH <= modalCompactThreshold
+	btns := a.standardFormChromeButtons(theme, zones, innerWidth)
+	btnsH := lipgloss.Height(btns)
+
+	fixedChrome := modalVertChrome(availH) + a.modalHeaderChromeLines(availH) + 1 + btnsH
+	if !compact {
+		fixedChrome++ // 分隔线上方空行
 	}
-	return body + "\n\n" + theme.renderDivider(innerWidth) + "\n" + a.standardFormChromeButtons(theme, zones, innerWidth)
+	bodyBudget := modalMaxBodyLines(availH, fixedChrome)
+
+	rawBody := ""
+	if a.form != nil {
+		rawBody = a.form.View()
+	}
+	lines := strings.Split(rawBody, "\n")
+	total := len(lines)
+
+	var body string
+	if total <= bodyBudget {
+		a.scrollOffset = 0
+		a.lastFormTotal = total
+		a.lastFormVis = total
+		body = rawBody
+	} else {
+		// 提前按滚动视口实际正文行数做焦点自动跟随，确保光标/高亮项永不被裁出视口。
+		indLines := 2
+		if bodyBudget <= 2 {
+			indLines = max(bodyBudget-1, 0)
+		}
+		visH := max(bodyBudget-indLines, 1)
+		maxOff := max(total-visH, 0)
+
+		focusChanged := false
+		if pos, ok := focusedFormPosition(a.form); ok {
+			fk := formFieldKey{group: pos.Group, field: pos.Field}
+			selRow, _ := a.mouse.getSelectActiveRow(pos.Group, pos.Field)
+			if !a.hasLastFocus || a.lastFocusKey != fk || a.lastSelectRow != selRow {
+				a.hasLastFocus = true
+				a.lastFocusKey = fk
+				a.lastSelectRow = selRow
+				focusChanged = true
+			}
+		}
+
+		if a.followFocus || focusChanged {
+			if fStart, fEnd, anchor, ok := findFocusedFormLineRange(lines, zones, a.form); ok {
+				if fEnd-fStart+1 <= visH {
+					if fStart < a.scrollOffset {
+						a.scrollOffset = fStart
+					} else if fEnd >= a.scrollOffset+visH {
+						a.scrollOffset = fEnd - visH + 1
+					}
+				} else {
+					if anchor < a.scrollOffset {
+						a.scrollOffset = anchor
+					} else if anchor >= a.scrollOffset+visH {
+						a.scrollOffset = anchor - visH + 1
+					}
+				}
+			}
+		}
+		a.scrollOffset = min(max(a.scrollOffset, 0), maxOff)
+
+		res := sliceScrollWindow(rawBody, a.scrollOffset, bodyBudget, scrollWindowOptions{
+			reserveIndicators: true,
+			topHint:           "  ↑ 上方还有内容（滚轮或 Shift+Tab 查看）",
+			bottomHint:        "  ↓ 下方还有内容 (%d%%)",
+			maxWidth:          innerWidth,
+			mutedStyle:        theme.muted,
+		})
+		a.scrollOffset = res.offset
+		a.lastFormTotal = res.totalLines
+		a.lastFormVis = res.visibleLines
+		body = res.content
+	}
+
+	sep := "\n"
+	if !compact {
+		sep = "\n\n"
+	}
+	return body + sep + theme.renderDivider(innerWidth) + "\n" + btns
 }
 
 func (a *activeForm) standardFormChromeButtons(theme uiTheme, zones *hitRegistry, innerWidth int) string {
@@ -399,7 +649,11 @@ func (m Model) handleFormMouseWheel(delta int) (tea.Model, tea.Cmd) {
 	case formKindConfirm:
 		return m, nil
 	default:
-		// huh/v2 中 Submit 仅绑定 Enter，Tab 在末字段被禁用，因此合成 Tab/Shift+Tab 安全切换字段。
+		if af.isScrollable() {
+			af.scrollBy(delta * wheelScrollLines)
+			return m, nil
+		}
+		// 表单未溢出时，huh/v2 中 Submit 仅绑定 Enter，Tab 在末字段被禁用，因此合成 Tab/Shift+Tab 安全切换字段。
 		var synth tea.KeyPressMsg
 		if delta > 0 {
 			synth = tea.KeyPressMsg{Code: tea.KeyTab}

@@ -399,6 +399,130 @@ func clampLinesCount(s string, maxLines int) string {
 	return strings.Join(lines[:maxLines], "\n")
 }
 
+// scrollWindowOptions 控制统一垂直滚动视口的行为（页面堆叠态、长表单、帮助浮层共用）。
+type scrollWindowOptions struct {
+	reserveIndicators bool   // true 时在溢出期间预留上下提示槽位，避免浮层滚动时高度跳动
+	singleBottomBar   bool   // true 时仅在底部固定 1 行滚动状态条（用于一级页面堆叠态）
+	topHint           string // 上方仍有内容时的提示文案
+	bottomHint        string // 下方仍有内容时的提示模板（可包含 %d 百分比）
+	maxWidth          int    // 提示行最大视觉列宽
+	mutedStyle        lipgloss.Style
+}
+
+type scrollWindowResult struct {
+	content      string
+	offset       int
+	visibleLines int
+	totalLines   int
+	maxOffset    int
+	scrollable   bool
+}
+
+// sliceScrollWindow 是全应用统一的垂直滚动裁剪原语。
+// 依赖 hitRegistry.mark 逐行插入零宽标记的不变量，按行切片后绝不会撕裂热区标记，
+// 且滚出视口的行不会进入 scanAndStrip，天然避免错点不可见控件。
+func sliceScrollWindow(content string, offset, availH int, opts scrollWindowOptions) scrollWindowResult {
+	if availH <= 0 {
+		return scrollWindowResult{}
+	}
+	lines := strings.Split(content, "\n")
+	total := len(lines)
+	if total <= availH {
+		return scrollWindowResult{
+			content:      content,
+			offset:       0,
+			visibleLines: total,
+			totalLines:   total,
+			maxOffset:    0,
+			scrollable:   false,
+		}
+	}
+
+	if opts.singleBottomBar {
+		visH := max(availH-1, 1)
+		maxOff := max(total-visH, 0)
+		off := min(max(offset, 0), maxOff)
+		end := min(off+visH, total)
+		pct := end * 100 / total
+		var bar string
+		switch {
+		case off == 0:
+			bar = fmt.Sprintf("  ↓ 下方还有内容 · PgDn/滚轮 滚动 (%d%%)", pct)
+		case end >= total:
+			bar = fmt.Sprintf("  ↑ 已到底部 · PgUp/滚轮 返回 (%d%%)", pct)
+		default:
+			bar = fmt.Sprintf("  ↑/↓ 滚动页面 · PgUp/PgDn (%d%%)", pct)
+		}
+		if opts.maxWidth > 0 {
+			bar = truncateVisual(bar, opts.maxWidth)
+		}
+		sliced := make([]string, 0, visH+1)
+		sliced = append(sliced, lines[off:end]...)
+		sliced = append(sliced, opts.mutedStyle.Render(bar))
+		return scrollWindowResult{
+			content:      strings.Join(sliced, "\n"),
+			offset:       off,
+			visibleLines: visH,
+			totalLines:   total,
+			maxOffset:    maxOff,
+			scrollable:   true,
+		}
+	}
+
+	// 浮层模式（长表单 / 帮助页）：溢出时预留上下提示槽位，极矮屏保底至少 1 行正文。
+	indLines := 2
+	if availH <= 2 {
+		indLines = max(availH-1, 0)
+	}
+	visH := max(availH-indLines, 1)
+	maxOff := max(total-visH, 0)
+	off := min(max(offset, 0), maxOff)
+	end := min(off+visH, total)
+	pct := end * 100 / total
+
+	topHint := opts.topHint
+	if topHint == "" {
+		topHint = "  ↑ 上方还有内容"
+	}
+	botHint := opts.bottomHint
+	if botHint == "" {
+		botHint = fmt.Sprintf("  ↓ 下方还有内容 (%d%%)", pct)
+	} else if strings.Contains(botHint, "%d") {
+		botHint = fmt.Sprintf(botHint, pct)
+	}
+	if opts.maxWidth > 0 {
+		topHint = truncateVisual(topHint, opts.maxWidth)
+		botHint = truncateVisual(botHint, opts.maxWidth)
+	}
+
+	out := make([]string, 0, visH+indLines)
+	if indLines >= 2 {
+		if off > 0 {
+			out = append(out, opts.mutedStyle.Render(topHint))
+		} else {
+			out = append(out, "")
+		}
+	}
+	out = append(out, lines[off:end]...)
+	if indLines >= 1 {
+		if end < total {
+			out = append(out, opts.mutedStyle.Render(botHint))
+		} else if off > 0 && indLines == 1 {
+			out = append(out, opts.mutedStyle.Render(topHint))
+		} else if opts.reserveIndicators {
+			out = append(out, opts.mutedStyle.Render("  ✓ 已到底部 (100%)"))
+		}
+	}
+	return scrollWindowResult{
+		content:      strings.Join(out, "\n"),
+		offset:       off,
+		visibleLines: visH,
+		totalLines:   total,
+		maxOffset:    maxOff,
+		scrollable:   true,
+	}
+}
+
 // pinBottomInCard 按实际渲染行数将底部内容贴合卡片内框底边，防止折行元素导致总高度溢出 1~2 行。
 func pinBottomInCard(topBody, bottomBody string, cardH int, hasTitle bool) string {
 	chrome := cardBorderLines
