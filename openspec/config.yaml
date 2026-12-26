@@ -5,7 +5,7 @@ context: |
   项目定位：sing-box-aio — 面向 Linux VPS 的 Go 单二进制多协议代理管理、全本地化订阅与服务端分流套件（sing-box >= 1.14，前瞻兼容 1.15；客户端同步支持 Mihomo >= 1.19.36）。
   文档职责：README.md（门面与导航）、docs/FEATURE_TREE.md（产品功能树与边界）、docs/ARCHITECTURE.md（系统架构与 state.json 状态模型）、docs/ROADMAP.md（里程碑与演进路线）。
   技术栈：Go 1.26+（单静态二进制、Cobra CLI 与 Bubble Tea v2 charm.land/bubbletea/v2 双一等公民）、sing-box >= 1.14、Mihomo >= 1.19.36、rulesync、OpenSpec 2.x。
-  核心工程原则：唯一真相源、高拓展性与高维护性、禁止写兼容代码（从源头彻底解决）、禁止使用已弃用及明确即将弃用的内容。
+  核心工程原则：唯一真相源、高拓展性与高维护性、禁止写兼容代码（从源头彻底解决）、禁止使用已弃用及明确即将弃用的内容、TUI 二级页面上下文自包含与单点提示。
   验证门禁：make verify（Agent 同步校验 + OpenSpec 全面校验 + go vet/test），涉及并发或交互时追加 go test -race ./...。
 skillsScope: project
 
