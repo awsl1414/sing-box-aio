@@ -108,10 +108,12 @@ type Model struct {
 	lastClickZone string
 	lastClickAt   time.Time
 
-	activeTab viewTab
-	showHelp  bool
-	helpID    string
-	lastKey   string
+	activeTab  viewTab
+	showHelp   bool
+	helpID     string
+	helpScroll int
+	pageScroll [viewCount]int
+	lastKey    string
 
 	busy           bool
 	busyWrite      bool
@@ -290,6 +292,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = max(msg.Width, 40)
 		m.height = max(msg.Height, 16)
 		m.syncViewports()
+		m.clampPageScroll()
 		return m, nil
 
 	case tea.BackgroundColorMsg:
@@ -422,13 +425,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.runInitCmd(msg.opts)
 
 	case switchTabMsg:
-		m.activeTab = msg.tab
-		if m.activeTab == viewSubscription {
-			m.refreshSubPreview()
-		}
-		if m.activeTab == viewCore {
-			m.refreshOverridePreview()
-		}
+		m.switchActiveTab(msg.tab)
 		return m, nil
 
 	case openProtoReadinessGuideMsg:
@@ -611,6 +608,22 @@ func (m Model) handleHelpKey(key string) (tea.Model, tea.Cmd) {
 		if m.form == nil {
 			m.showHelp = false
 		}
+	case "up", "k":
+		if res := m.helpScrollMetrics(); res.scrollable {
+			m.helpScroll = max(m.helpScroll-1, 0)
+		}
+	case "down", "j":
+		if res := m.helpScrollMetrics(); res.scrollable {
+			m.helpScroll = min(m.helpScroll+1, res.maxOffset)
+		}
+	case "pgup":
+		if res := m.helpScrollMetrics(); res.scrollable {
+			m.helpScroll = max(m.helpScroll-max(res.visibleLines-1, 3), 0)
+		}
+	case "pgdown":
+		if res := m.helpScrollMetrics(); res.scrollable {
+			m.helpScroll = min(m.helpScroll+max(res.visibleLines-1, 3), res.maxOffset)
+		}
 	case "left", "h":
 		m.stepHelpPage(-1)
 	case "right", "l":
@@ -684,49 +697,28 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+t":
 		return m.toggleTheme()
 	case "esc":
-		m.setNotice(noticeNone, "")
+		m.clearNotice()
 		return m, nil
 	case "1":
-		m.activeTab = viewDashboard
+		m.switchActiveTab(viewDashboard)
 		return m, nil
 	case "2", "3", "4", "5", "6":
 		if m.uninitialized {
 			return m, nil
 		}
-		m.activeTab = viewTab(key[0] - '1')
-		m.syncViewports()
-		if m.activeTab == viewSubscription {
-			m.refreshSubPreview()
-		}
-		if m.activeTab == viewCore {
-			m.refreshOverridePreview()
-		}
+		m.switchActiveTab(viewTab(key[0] - '1'))
 		return m, nil
 	case "tab", "]":
 		if m.uninitialized {
 			return m, nil
 		}
-		m.activeTab = (m.activeTab + 1) % viewCount
-		m.syncViewports()
-		if m.activeTab == viewSubscription {
-			m.refreshSubPreview()
-		}
-		if m.activeTab == viewCore {
-			m.refreshOverridePreview()
-		}
+		m.switchActiveTab((m.activeTab + 1) % viewCount)
 		return m, nil
 	case "shift+tab", "[":
 		if m.uninitialized {
 			return m, nil
 		}
-		m.activeTab = (m.activeTab - 1 + viewCount) % viewCount
-		m.syncViewports()
-		if m.activeTab == viewSubscription {
-			m.refreshSubPreview()
-		}
-		if m.activeTab == viewCore {
-			m.refreshOverridePreview()
-		}
+		m.switchActiveTab((m.activeTab - 1 + viewCount) % viewCount)
 		return m, nil
 	case "r":
 		if m.busy {
@@ -734,6 +726,19 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		tick := m.beginRefresh()
 		return m, tea.Batch(tick, m.loadSnapshotCmd())
+	}
+
+	if !m.hasEmbeddedViewportFocus() && !(m.activeTab == viewDashboard && m.uninitialized) {
+		switch key {
+		case "pgdown":
+			if m.scrollPageBy(max(m.availBodyHeight()-3, 3)) {
+				return m, nil
+			}
+		case "pgup":
+			if m.scrollPageBy(-max(m.availBodyHeight()-3, 3)) {
+				return m, nil
+			}
+		}
 	}
 
 	switch m.activeTab {
@@ -824,24 +829,22 @@ func (m Model) renderLayout() string {
 	case m.busy && len(m.busySteps) > 0:
 		body = m.renderBusyConsole(cw)
 	default:
-		switch m.activeTab {
-		case viewDashboard:
-			body = m.renderDashboard(cw)
-		case viewProtocols:
-			body = m.renderProtocols(cw)
-		case viewCerts:
-			body = m.renderCerts(cw)
-		case viewRouting:
-			body = m.renderRouting(cw)
-		case viewSubscription:
-			body = m.renderSubscription(cw)
-		case viewCore:
-			body = m.renderCore(cw)
-		}
+		body = m.renderActiveTabBody(cw)
 	}
 
-	// 严格视口高度预算：确保总行数 <= m.height 且底栏永远锚定可见。
-	if !isModal || lipgloss.Height(body) > availH {
+	// 严格视口高度预算：窄屏堆叠页面启用统一垂直滚动容器，确保底栏永远锚定可见。
+	if !isModal {
+		if m.busy && len(m.busySteps) > 0 {
+			body = clampLinesCount(body, availH)
+		} else if lipgloss.Height(body) > availH {
+			res := sliceScrollWindow(body, m.pageScroll[m.activeTab], availH, scrollWindowOptions{
+				singleBottomBar: true,
+				maxWidth:        cw,
+				mutedStyle:      m.theme.muted,
+			})
+			body = res.content
+		}
+	} else if lipgloss.Height(body) > availH {
 		body = clampLinesCount(body, availH)
 	}
 
@@ -921,18 +924,18 @@ func (m Model) renderTabBar(w int) string {
 }
 
 func (m Model) renderNoticeBanner(w int) string {
-	style := m.theme.bannerOK
+	style := m.theme.okText
 	prefix := "✓ "
 	switch m.notice.kind {
 	case noticeWarn:
-		style = m.theme.bannerWarn
+		style = m.theme.warnText
 		prefix = "⚠ "
 	case noticeErr:
-		style = m.theme.bannerErr
+		style = m.theme.errText
 		prefix = "✗ "
 	}
-	msg := truncateVisual(prefix+m.notice.text, max(w-cardHorizChrome, 20))
-	return style.Width(max(w, 20)).Render(msg)
+	msg := truncateVisual(prefix+m.notice.text, max(w-2, 20))
+	return style.Render(padVisualRight(" "+msg, w))
 }
 
 func (m Model) renderFooter(w int) string {
@@ -1019,16 +1022,19 @@ func (m Model) contextHints() string {
 }
 
 func (m Model) renderFormOverlay(w int) string {
+	availH := max(m.availBodyHeight(), 1)
+	compact := availH <= modalCompactThreshold
 	fw := formWidthForWindow(w)
-	header := m.theme.cardTitle.Render("◆ " + m.form.title)
-	sub := ""
-	if m.form.hint != "" && !(m.form.kind == formKindActionMenu && strings.TrimSpace(m.form.menuDesc) != "") {
-		sub = "\n" + m.theme.muted.Render(m.form.hint)
+	header := m.form.modalHeaderText(m.theme)
+	body := m.form.view(m.theme, m.zones, fw, availH)
+	sep := "\n\n"
+	if compact {
+		sep = "\n"
 	}
-	body := m.form.view(m.theme, m.zones, fw)
-	content := header + sub + "\n\n" + body
-	box := m.zones.mark("modal:box", m.theme.modal.Width(fw+6).Render(content))
-	return centerBlock(box, w, max(m.availBodyHeight(), 12))
+	content := header + sep + body
+	modalStyle := modalStyleForHeight(m.theme, availH)
+	box := m.zones.mark("modal:box", modalStyle.Width(fw+6).Render(content))
+	return centerBlock(box, w, availH)
 }
 
 const (
@@ -1412,7 +1418,7 @@ func (m *Model) syncViewports() {
 
 	if m.form != nil {
 		m.form.setWidth(m.width)
-		m.form.setHeight(m.height)
+		m.form.setAvailHeight(m.availBodyHeight())
 	}
 
 	// 部署控制台实时日志视口尺寸与 renderBusyConsole 共享同一布局度量。
@@ -1425,6 +1431,91 @@ func (m *Model) syncViewports() {
 	}
 }
 
+const (
+	noticeOKDuration    = 3500 * time.Millisecond
+	noticeAlertDuration = 8 * time.Second
+)
+
+func (m Model) renderActiveTabBody(cw int) string {
+	switch m.activeTab {
+	case viewDashboard:
+		return m.renderDashboard(cw)
+	case viewProtocols:
+		return m.renderProtocols(cw)
+	case viewCerts:
+		return m.renderCerts(cw)
+	case viewRouting:
+		return m.renderRouting(cw)
+	case viewSubscription:
+		return m.renderSubscription(cw)
+	case viewCore:
+		return m.renderCore(cw)
+	default:
+		return ""
+	}
+}
+
+func (m Model) hasEmbeddedViewportFocus() bool {
+	return m.activeTab == viewSubscription ||
+		(m.activeTab == viewCore && (m.coreSub == coreSubLogs || m.coreSub == coreSubState))
+}
+
+func (m Model) currentPageScrollBounds() (maxOff int, scrollable bool) {
+	if m.showHelp || m.form != nil || m.initSuccess != nil || (m.busy && len(m.busySteps) > 0) {
+		return 0, false
+	}
+	ctx := m.layoutContext()
+	body := m.renderActiveTabBody(ctx.contentW)
+	res := sliceScrollWindow(body, m.pageScroll[m.activeTab], ctx.bodyH, scrollWindowOptions{
+		singleBottomBar: true,
+		maxWidth:        ctx.contentW,
+		mutedStyle:      m.theme.muted,
+	})
+	return res.maxOffset, res.scrollable
+}
+
+func (m *Model) scrollPageBy(delta int) bool {
+	maxOff, scrollable := m.currentPageScrollBounds()
+	if !scrollable {
+		m.pageScroll[m.activeTab] = 0
+		return false
+	}
+	cur := min(max(m.pageScroll[m.activeTab], 0), maxOff)
+	m.pageScroll[m.activeTab] = min(max(cur+delta, 0), maxOff)
+	return true
+}
+
+func (m *Model) clampPageScroll() {
+	maxOff, scrollable := m.currentPageScrollBounds()
+	if !scrollable {
+		m.pageScroll[m.activeTab] = 0
+		return
+	}
+	m.pageScroll[m.activeTab] = min(max(m.pageScroll[m.activeTab], 0), maxOff)
+}
+
+func (m *Model) switchActiveTab(target viewTab) {
+	// 切换顶层 Tab 时清理上一页无关的成功提示，保留未读警告/错误告警。
+	if m.activeTab != target && m.notice.kind == noticeOK {
+		m.clearNotice()
+	}
+	m.activeTab = target
+	m.syncViewports()
+	if m.activeTab == viewSubscription {
+		m.refreshSubPreview()
+	}
+	if m.activeTab == viewCore {
+		m.refreshOverridePreview()
+	}
+	m.clampPageScroll()
+}
+
+func (m *Model) clearNotice() {
+	m.noticeSeq++
+	m.notice = notice{}
+	m.syncViewports()
+}
+
 func (m *Model) setNotice(kind noticeKind, text string) {
 	m.noticeSeq++
 	m.notice = notice{kind: kind, text: text}
@@ -1433,7 +1524,11 @@ func (m *Model) setNotice(kind noticeKind, text string) {
 
 func (m *Model) clearNoticeLater() tea.Cmd {
 	seq := m.noticeSeq
-	return tea.Tick(8*time.Second, func(time.Time) tea.Msg {
+	d := noticeAlertDuration
+	if m.notice.kind == noticeOK {
+		d = noticeOKDuration
+	}
+	return tea.Tick(d, func(time.Time) tea.Msg {
 		return clearNoticeMsg{seq: seq}
 	})
 }

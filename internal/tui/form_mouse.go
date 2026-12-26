@@ -198,38 +198,28 @@ func (cf *clickableField) WithTheme(t huh.Theme) huh.Field {
 		cf.mouse = mt.mouse
 		t = mt.inner
 	}
-	if f, ok := cf.inner.WithTheme(t).(huh.Field); ok {
-		cf.inner = f
-	}
+	cf.inner = cf.inner.WithTheme(t)
 	return cf
 }
 
 func (cf *clickableField) WithKeyMap(k *huh.KeyMap) huh.Field {
-	if f, ok := cf.inner.WithKeyMap(k).(huh.Field); ok {
-		cf.inner = f
-	}
+	cf.inner = cf.inner.WithKeyMap(k)
 	return cf
 }
 
 func (cf *clickableField) WithWidth(w int) huh.Field {
-	if f, ok := cf.inner.WithWidth(w).(huh.Field); ok {
-		cf.inner = f
-	}
+	cf.inner = cf.inner.WithWidth(w)
 	return cf
 }
 
 func (cf *clickableField) WithHeight(h int) huh.Field {
-	if f, ok := cf.inner.WithHeight(h).(huh.Field); ok {
-		cf.inner = f
-	}
+	cf.inner = cf.inner.WithHeight(h)
 	return cf
 }
 
 func (cf *clickableField) WithPosition(p huh.FieldPosition) huh.Field {
 	cf.pos = p
-	if f, ok := cf.inner.WithPosition(p).(huh.Field); ok {
-		cf.inner = f
-	}
+	cf.inner = cf.inner.WithPosition(p)
 	return cf
 }
 
@@ -643,6 +633,7 @@ func (m *Model) submitStandardForm() tea.Cmd {
 		return cmd
 	}
 	af.form.UpdateFieldPositions()
+	af.resetScroll()
 	if focused := af.form.GetFocusedField(); focused != nil {
 		focused.Focus()
 	}
@@ -657,6 +648,7 @@ func (m *Model) prevStandardFormGroup() tea.Cmd {
 	}
 	cmd := af.form.PrevGroup()
 	af.form.UpdateFieldPositions()
+	af.resetScroll()
 	if focused := af.form.GetFocusedField(); focused != nil {
 		focused.Focus()
 	}
