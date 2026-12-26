@@ -53,7 +53,7 @@
 - **统一证书中心**：内置 ECDSA P-256 自签，支持 ACME（HTTP-01 / DNS-01）、Cloudflare Origin CA，以及本地 / HTTPS / WebDAV / S3 多源定时同步
 - **面板与 CLI 对等**：`sudo sbaio` 进入全鼠标/键盘终端面板（浅/深双主题、`Ctrl+T` 切换、`F1` 帮助），全部功能均有等价 CLI 与 `--json`
 - **内置网络体检**：免 root 运行 `sbaio doctor` 检查内核 BBR / kTLS 与双栈延迟丢包
-- **内核与自身维护**：支持 `sing-box` 正式版/测试版/指定版本切换、实时日志、配置导出迁移、干净卸载，以及 `sbaio self-update` 原生原子自更新（SHA-256 校验、预检与失败自动回滚）
+- **内核与工具维护**：支持 `sing-box` 正式版/测试版/指定版本切换、实时日志、配置导出迁移、干净卸载，以及 `sbaio self-update` 原生原子自更新（SHA-256 校验、预检与失败自动回滚）
 
 ## 安装与首次部署
 
@@ -63,7 +63,7 @@ sudo sbaio
 ```
 
 <div align="center">
-  <img src="docs/assets/install-init.gif" alt="sing-box-aio v0.2.0 一键安装到初始化实录：SHA-256 校验安装、443 端口冲突选择、6 阶段实时部署日志与终端扫码" width="96%" />
+  <img src="docs/assets/install-init.gif" alt="sing-box-aio 一键安装到初始化实录：SHA-256 校验安装、443 端口冲突选择、6 阶段实时部署日志与终端扫码" width="96%" />
 </div>
 
 > 如需非特权目录安装，可追加 `-- --install-dir ~/.local/bin`；纯命令行部署可直接运行 `sudo sbaio init`。
@@ -71,7 +71,7 @@ sudo sbaio
 ## 界面预览
 
 <div align="center">
-  <img src="docs/assets/demo.gif" alt="sing-box-aio v0.2.0 终端面板全景演示：深色默认主题仪表盘、8 大协议与统一端口格式、证书中心、分流预设、Mihomo 真实 Emoji 与全屏二维码弹窗、对称双卡内核与工具版本更新、带现状摘要的分组动作菜单及帮助浮层" width="96%" />
+  <img src="docs/assets/demo.gif" alt="sing-box-aio 终端面板全景演示：深色默认主题仪表盘、8 大协议与统一端口格式、证书中心、分流预设、Mihomo 真实 Emoji 与全屏二维码弹窗、对称双卡内核与工具版本更新、带现状摘要的分组动作菜单及帮助浮层" width="96%" />
 </div>
 
 <br />
@@ -83,7 +83,7 @@ sudo sbaio
 
 | 订阅预览与居中二维码（深色默认） | 浅色终端主题（支持 `Ctrl+T` 切换） |
 | :---: | :---: |
-| <img src="docs/assets/tui-subscription-qr.png" alt="sing-box-aio v0.2.0 Mihomo YAML 订阅预览（含零 MMDB DNS 与真实 Emoji）与居中二维码" width="100%" /> | <img src="docs/assets/tui-dashboard-light.png" alt="sing-box-aio v0.2.0 浅色终端主题仪表盘（紧凑上区、6/8 对齐协议与跳跃/复用端口）" width="100%" /> |
+| <img src="docs/assets/tui-subscription-qr.png" alt="sing-box-aio Mihomo YAML 订阅预览（含零 MMDB DNS 与真实 Emoji）与居中二维码" width="100%" /> | <img src="docs/assets/tui-dashboard-light.png" alt="sing-box-aio 浅色终端主题仪表盘（紧凑上区、6/8 对齐协议与跳跃/复用端口）" width="100%" /> |
 
 </details>
 
