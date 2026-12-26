@@ -188,8 +188,8 @@ func CheckReadiness(st *state.State, name string) ReadinessReport {
 		cfg := st.Protocols.Naive
 		report.NeedsConfig = true
 		report.NeedsDomainCert = true
-		report.ClientSupport = []string{"sing-box", "NaiveProxy 客户端"}
-		report.CompatNote = "需真实域名证书（不支持自签）；Clash/Mihomo 不支持 NaiveProxy"
+		report.ClientSupport = []string{"sing-box", "Clash/Mihomo", "NaiveProxy 客户端"}
+		report.CompatNote = "需真实域名证书（不支持自签）；Clash/Mihomo 需内核 >= 1.19.36"
 		report.addCheck("监听端口", validPort(cfg.Port), portDetail(cfg.Port))
 		credOK := strings.TrimSpace(cfg.Username) != "" && strings.TrimSpace(cfg.Password) != ""
 		report.addCheck("认证凭据", credOK, "用户名与密码不能为空")

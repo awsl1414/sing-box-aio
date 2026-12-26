@@ -96,7 +96,7 @@ sudo sbaio
 | AnyTLS | 免域名，默认开启 | 抗包长特征、空闲会话复用 | sing-box / Mihomo / Shadowrocket / v2rayN |
 | TUIC-v5 | 免域名，按需开启 | 低延迟 QUIC、原生 UDP 转发、多端口复用 | sing-box / Mihomo / Shadowrocket / v2rayN |
 | ShadowTLS v3 + SS2022 | 免域名，按需开启 | 借壳 TLS 握手 + SS2022 抗重放 | sing-box / Mihomo / Shadowrocket |
-| NaiveProxy | 需真实域名证书 | Chromium 流量拟态、H2 / H3 | sing-box / NaiveProxy 客户端 |
+| NaiveProxy | 需真实域名证书 | Chromium 流量拟态、H2 / H3 | sing-box / Mihomo (>= 1.19.36) / NaiveProxy 客户端 |
 | VMess-WS (TLS) | 需 CDN 或 TLS 证书 | Cloudflare 等 CDN 多优选节点展开 | sing-box / Mihomo / Shadowrocket / v2rayN |
 | VLESS-HTTPUpgrade + ECH | 需 TLS 证书 | HTTPUpgrade 传输、可选原生 ECH | sing-box 1.14+（Mihomo 按普通 TLS 连接） |
 

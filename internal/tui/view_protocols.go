@@ -63,7 +63,7 @@ func (m *Model) openProtocolReadinessGuide(p service.ProtocolSummary) tea.Cmd {
 	if p.Name == "naive" && len(domainTags) == 0 {
 		return m.openActionMenu(
 			"启用 NaiveProxy 前需先配置真实域名证书",
-			"NaiveProxy 不支持内置自签证书，且 Clash/Mihomo 不支持该协议",
+			"NaiveProxy 强依赖真实域名证书（不支持内置自签证书）；Clash/Mihomo 需内核 >= 1.19.36",
 			helpProtocols,
 			[]actionItem{
 				{

@@ -326,6 +326,34 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 		}
 	}
 
+	if cfg := st.Protocols.Naive; cfg.Enabled && allowsProto(filter, "naive") {
+		sni, _, _ := resolveClientCertInfo(st, cfg.CertRef)
+		naiveProto := "https"
+		if cfg.QUIC {
+			naiveProto = "quic"
+		}
+		for _, target := range resolveClientStackTargets(st, opts, "") {
+			name := nodeLabel(st, opts, "naive"+target.suffix)
+			// Mihomo >= 1.19.36 使用 protocol 字符串字段而非布尔 quic；NaiveProxy 强绑定公信 CA 证书，省略 fingerprint 以兼容自动续期。
+			p := map[string]any{
+				"name":                 name,
+				"type":                 "naive",
+				"server":               target.addr,
+				"port":                 cfg.Port,
+				"username":             cfg.Username,
+				"password":             cfg.Password,
+				"protocol":             naiveProto,
+				"udp":                  true,
+				"udp-over-tcp":         true,
+				"udp-over-tcp-version": 2,
+			}
+			if sni != "" {
+				p["sni"] = sni
+			}
+			appendProxy(name, target.stack, false, p)
+		}
+	}
+
 	if cfg := st.Protocols.ShadowTLSSS2022; cfg.Enabled && allowsProto(filter, "shadowtls_ss2022") {
 		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
 			name := nodeLabel(st, opts, "shadowtls-ss2022"+target.suffix)
