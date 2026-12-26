@@ -60,10 +60,21 @@ func RenderClientSingBox(st *state.State, opts ClientRenderOptions) ([]byte, err
 
 func buildClientSingBoxInbounds(st *state.State) []map[string]any {
 	tunAddrs := []string{"172.19.0.1/30"}
-	excludeAddrs := []string{"100.64.0.0/10"}
+	// 排除私网与非物理组网网段，防止 auto_detect_interface 将内网/VPN 流量强绑至物理默认网卡；
+	// 刻意跳过 172.19.0.0/16 与 fc00::/7 整体，避开 TUN 自身地址及 FakeIP 网段。
+	excludeAddrs := []string{
+		"10.0.0.0/8",
+		"100.64.0.0/10",
+		"169.254.0.0/16",
+		"172.16.0.0/15",
+		"172.18.0.0/16",
+		"172.20.0.0/14",
+		"172.24.0.0/13",
+		"192.168.0.0/16",
+	}
 	if isClientIPv6Enabled(st) {
 		tunAddrs = append(tunAddrs, "fdfe:dcba:9876::1/126")
-		excludeAddrs = append(excludeAddrs, "fd7a:115c:a1e0::/48")
+		excludeAddrs = append(excludeAddrs, "fe80::/10", "fd7a:115c:a1e0::/48")
 	}
 	return []map[string]any{
 		{

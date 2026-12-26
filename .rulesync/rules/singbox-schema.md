@@ -32,7 +32,7 @@ globs: ["internal/protocol/**", "internal/render/**", "internal/cert/**", "inter
 - **隧道、WireGuard 与客户端 TUN**：
   - Cloudflare 固定隧道使用原生 `cloudflared` inbound，不依赖外部二进制。
   - WARP / WireGuard 使用顶层 `endpoints`（`type: wireguard`），`peers[]` 必须包含 `allowed_ips`（如 `["0.0.0.0/0", "::/0"]`），禁止硬编码默认回退账户。
-  - 客户端 TUN 省略 `stack` 字段，启用新版内置高性能 TCP/IP 栈，并通过 `route_exclude_address` 排除 Tailscale 网段（`100.64.0.0/10`，启用 `client_ipv6` 时追加 `fd7a:115c:a1e0::/48`）。
+  - 客户端 TUN 省略 `stack` 字段，启用新版内置高性能 TCP/IP 栈，并通过 `route_exclude_address` 排除安全私网/组网网段（IPv4：`10.0.0.0/8`、`100.64.0.0/10`、`169.254.0.0/16`、`172.16.0.0/15`、`172.18.0.0/16`、`172.20.0.0/14`、`172.24.0.0/13`、`192.168.0.0/16`；启用 `client_ipv6` 时追加 `fe80::/10`、`fd7a:115c:a1e0::/48`），避开 `172.19.0.0/16` 与 `fc00::/7` 整体以防与 TUN/FakeIP 冲突。
 
 ## Mihomo (>= 1.19.36) 客户端现代规范
 

@@ -5,7 +5,7 @@
 - [x] 3. 修改 `internal/render/client_singbox.go`：
   - [x] 3.1 `naive` 与 `shadowtls_ss2022`（`shadowsocks` 出站）补齐 `udp_over_tcp: {enabled: true, version: 2}`；
   - [x] 3.2 `buildClientSingBoxDNS` 支持 `directDomainSets`、`proxyDomainSets` 非 A/AAAA 直走 `dns-remote`、`eval-local` 限定 `query_type: fakeIPQueryTypes`；
-  - [x] 3.3 `buildClientSingBoxInbounds` 的 `tun-in` 增加 `route_exclude_address`（Tailscale IPv4/按需 IPv6 网段）；
+  - [x] 3.3 `buildClientSingBoxInbounds` 的 `tun-in` 增加 `route_exclude_address`（安全私网/组网 IPv4 及按需 IPv6 网段，避开 TUN 与 FakeIP 网段）；
   - [x] 3.4 `vless_httpupgrade_ech` 仅在无内联 `ech.config` 时输出 `query_server_name`。
 - [x] 4. 修改 `internal/render/client_mihomo.go`：
   - [x] 4.1 `shadowtls_ss2022` 的 `ss` 节点补齐 `udp-over-tcp: true` 与 `udp-over-tcp-version: 2`；

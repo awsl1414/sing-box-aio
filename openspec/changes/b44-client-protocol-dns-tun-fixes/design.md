@@ -40,10 +40,10 @@
 - 将硬编码键 `"rule-set:private,cn"` 改为 `"rule-set:private," + strings.Join(directDomainSets, ",")`。
 - `minimal` / `balanced` 下键值仍为 `"rule-set:private,cn"`；`full` 下自动展开为 `"rule-set:private,apple,cn,google,microsoft"`。
 
-### 4. `sing-box` TUN 排除 Tailscale 网段
-- `buildClientSingBoxInbounds(st)` 在 `tun-in` 增加 `route_exclude_address`：
-  - IPv4 固定包含 `"100.64.0.0/10"`；
-  - 当 `isClientIPv6Enabled(st)` 为真时同时包含 `"fd7a:115c:a1e0::/48"`。
+### 4. `sing-box` TUN 排除安全私网与组网网段
+- `buildClientSingBoxInbounds(st)` 在 `tun-in` 增加 `route_exclude_address`，确保非物理网卡内网/组网流量不会被 `auto_detect_interface: true` 强行绑到物理默认网卡，同时严格避开 TUN 自身地址（`172.19.0.1/30`、`fdfe:dcba:9876::1/126`）与 FakeIP 网段（`198.18.0.0/15`、`fc00::/18`）：
+  - IPv4 固定包含：`10.0.0.0/8`、`100.64.0.0/10`、`169.254.0.0/16`、`172.16.0.0/15`、`172.18.0.0/16`、`172.20.0.0/14`、`172.24.0.0/13`、`192.168.0.0/16`（刻意跳过 `172.19.0.0/16`，保护 `172.19.0.1/30` 与 TUN DNS `172.19.0.2`）；
+  - 当 `isClientIPv6Enabled(st)` 为真时追加：`fe80::/10`、`fd7a:115c:a1e0::/48`（禁止整段排除 `fc00::/7`）。
 
 ### 5. `VLESS-HTTPUpgrade + ECH` 条件输出 `query_server_name`
 - `if cfgs := parseECHKeyLines(cfg.ECHConfig); len(cfgs) > 0` 时仅输出 `ech["config"] = cfgs`；

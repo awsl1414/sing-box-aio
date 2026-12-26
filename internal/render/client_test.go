@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -845,6 +846,24 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 }
 
 func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
+	wantTUNExcludeV4 := []string{
+		"10.0.0.0/8",
+		"100.64.0.0/10",
+		"169.254.0.0/16",
+		"172.16.0.0/15",
+		"172.18.0.0/16",
+		"172.20.0.0/14",
+		"172.24.0.0/13",
+		"192.168.0.0/16",
+	}
+	wantTUNExcludeV4V6 := append(slices.Clone(wantTUNExcludeV4), "fe80::/10", "fd7a:115c:a1e0::/48")
+	protectedPrefixes := []netip.Prefix{
+		netip.MustParsePrefix("172.19.0.1/30"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("fdfe:dcba:9876::1/126"),
+		netip.MustParsePrefix("fc00::/18"),
+	}
+
 	presetCases := []struct {
 		preset          string
 		wantDirectSets  []string
@@ -865,7 +884,7 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 			wantMHPolicyKey: "rule-set:private,cn",
 			clientIPv6:      true,
 			wantQueryTypes:  []string{"A", "AAAA"},
-			wantTUNExclude:  []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"},
+			wantTUNExclude:  wantTUNExcludeV4V6,
 			mirror:          "github",
 			wantSBClient:    DefaultProxyHTTPClientTag,
 			wantMHProxy:     ClientGroupProxy,
@@ -877,7 +896,7 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 			wantMHPolicyKey: "rule-set:private,cn",
 			clientIPv6:      false,
 			wantQueryTypes:  []string{"A"},
-			wantTUNExclude:  []string{"100.64.0.0/10"},
+			wantTUNExclude:  wantTUNExcludeV4,
 			mirror:          "jsdelivr",
 			wantSBClient:    DefaultProxyHTTPClientTag,
 			wantMHProxy:     ClientGroupProxy,
@@ -890,7 +909,7 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 			wantMHPolicyKey: "rule-set:private,apple,cn,google,microsoft",
 			clientIPv6:      true,
 			wantQueryTypes:  []string{"A", "AAAA"},
-			wantTUNExclude:  []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"},
+			wantTUNExclude:  wantTUNExcludeV4V6,
 			mirror:          "custom_url",
 			wantSBClient:    DefaultProxyHTTPClientTag,
 			wantMHProxy:     ClientGroupProxy,
@@ -903,7 +922,7 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 			wantMHPolicyKey: "rule-set:private,cn",
 			clientIPv6:      true,
 			wantQueryTypes:  []string{"A", "AAAA"},
-			wantTUNExclude:  []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"},
+			wantTUNExclude:  wantTUNExcludeV4V6,
 			mirror:          "self-hosted",
 			wantSBClient:    DefaultHTTPClientTag,
 			wantMHProxy:     "",
@@ -955,7 +974,7 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 				return out
 			}
 
-			// 验证 TUN 排除 Tailscale 网段（IPv4 固定排除，IPv6 随 client_ipv6 切换）。
+			// 验证 TUN 排除安全私网与组网网段，且不与 TUN 自身或 FakeIP 网段重叠。
 			var foundTUN bool
 			for _, rawIn := range sbDoc["inbounds"].([]any) {
 				in := rawIn.(map[string]any)
@@ -964,6 +983,18 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 					gotExclude := toStringSlice(in["route_exclude_address"])
 					if !slices.Equal(gotExclude, tc.wantTUNExclude) {
 						t.Errorf("tun-in.route_exclude_address = %v, want %v", gotExclude, tc.wantTUNExclude)
+					}
+					for _, rawCIDR := range gotExclude {
+						excl, err := netip.ParsePrefix(rawCIDR)
+						if err != nil {
+							t.Errorf("invalid route_exclude_address %q: %v", rawCIDR, err)
+							continue
+						}
+						for _, prot := range protectedPrefixes {
+							if excl.Overlaps(prot) {
+								t.Errorf("route_exclude_address %s overlaps protected prefix %s", excl, prot)
+							}
+						}
 					}
 				}
 			}
