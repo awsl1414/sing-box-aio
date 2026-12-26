@@ -71,7 +71,7 @@ sudo sbaio
 ## 界面预览
 
 <div align="center">
-  <img src="docs/assets/demo.gif" alt="sing-box-aio v0.2.0 终端面板全景演示：深色默认主题仪表盘、8 大协议与统一端口格式、证书中心、分流预设、Mihomo 真实 Emoji 与全屏二维码弹窗、内核与自身更新、分组动作菜单及帮助浮层" width="96%" />
+  <img src="docs/assets/demo.gif" alt="sing-box-aio v0.2.0 终端面板全景演示：深色默认主题仪表盘、8 大协议与统一端口格式、证书中心、分流预设、Mihomo 真实 Emoji 与全屏二维码弹窗、对称双卡内核与工具版本更新、带现状摘要的分组动作菜单及帮助浮层" width="96%" />
 </div>
 
 <br />

@@ -71,7 +71,7 @@ sudo sbaio
 ## Interface Preview
 
 <div align="center">
-  <img src="docs/assets/demo.gif" alt="sing-box-aio v0.2.0 terminal UI walkthrough: dark default dashboard, 8 protocols with unified port formatting, cert center, routing presets, Mihomo YAML with native emoji and full-screen QR modal, core &amp; self-update, grouped action menu, and help overlay" width="96%" />
+  <img src="docs/assets/demo.gif" alt="sing-box-aio v0.2.0 terminal UI walkthrough: dark default dashboard, 8 protocols with unified port formatting, cert center, routing presets, Mihomo YAML with native emoji and full-screen QR modal, dual-card core and app version updates, context-aware grouped action menu, and help overlay" width="96%" />
 </div>
 
 <br />
