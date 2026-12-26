@@ -107,6 +107,26 @@ func (m *Model) pushSubscriptionFromSubView() tea.Cmd {
 	return m.clearNoticeLater()
 }
 
+func (m Model) subContext() string {
+	listen := "-"
+	tlsMode := "none"
+	glState := "关"
+	tgState := "关"
+	if m.rawState != nil {
+		listen = orDash(m.rawState.Subscription.Server.Listen)
+		if m.rawState.Subscription.Server.TLSMode != "" {
+			tlsMode = m.rawState.Subscription.Server.TLSMode
+		}
+		if m.rawState.Subscription.GitLab.Enabled {
+			glState = "开"
+		}
+		if m.rawState.Subscription.Telegram.Enabled {
+			tgState = "开"
+		}
+	}
+	return fmt.Sprintf("当前监听: %s · TLS: %s · GitLab: %s · TG: %s", listen, tlsMode, glState, tgState)
+}
+
 func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 	subToggleLabel := "启动订阅服务"
 	subToggleDesc := "对外提供自动更新的订阅链接"
@@ -153,8 +173,9 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 		actionItem{Group: "高危操作", Label: "轮换订阅令牌", Desc: "旧订阅链接将立即失效（需安全确认）", Value: "rotate_token", Danger: true},
 	)
 
-	return m.openActionMenu(
+	return m.openActionMenuWithContext(
 		"订阅与推送操作",
+		m.subContext(),
 		"选择要执行的订阅管理或远端推送操作",
 		helpSubscription,
 		items,
@@ -170,8 +191,9 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 					return nil
 				}
 				if subEnabled {
-					return m.openConfirmDialog(
+					return m.openConfirmDialogWithContext(
 						"确认停用内置订阅服务？",
+						m.subContext(),
 						"停用后，客户端将无法通过当前订阅链接自动更新节点。",
 						"确认停用",
 						"取消",
@@ -194,8 +216,9 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 			case "tls":
 				return m.openSubTLSForm()
 			case "rotate_token":
-				return m.openConfirmDialog(
+				return m.openConfirmDialogWithContext(
 					"确认轮换订阅令牌？",
+					m.subContext(),
 					"将生成全新的随机令牌，旧订阅链接会立即失效，所有客户端需重新导入。",
 					"确认轮换",
 					"取消",
@@ -317,11 +340,12 @@ func (m *Model) openSubPortForm() tea.Cmd {
 	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "修改订阅服务监听端口",
-			hint:   "提交后自动同步防火墙并重启订阅服务",
-			helpID: helpFormSubscription,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "修改订阅服务监听端口",
+			context: m.subContext(),
+			hint:    "提交后自动同步防火墙并重启订阅服务",
+			helpID:  helpFormSubscription,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				port, _ := strconv.Atoi(strings.TrimSpace(portStr))
 				return m.runAction("正在更新订阅端口...", fmt.Sprintf("订阅端口已修改为 %d", port), true, func(ctx context.Context) error {
@@ -348,11 +372,12 @@ func (m *Model) openSubTLSForm() tea.Cmd {
 	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "配置订阅加密与公网地址",
-			hint:   "支持自签 HTTPS、绑定已有证书或配合反向代理使用",
-			helpID: helpFormSubscription,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "配置订阅加密与公网地址",
+			context: m.subContext(),
+			hint:    "支持自签 HTTPS、绑定已有证书或配合反向代理使用",
+			helpID:  helpFormSubscription,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				return m.runAction("正在更新订阅加密方式...", "订阅加密模式已更新为 "+mode, true, func(ctx context.Context) error {
 					_, err := m.svc.SubServerSetTLS(ctx, mode, strings.TrimSpace(certRef), strings.TrimSpace(publicURL))
@@ -404,11 +429,12 @@ func (m *Model) openGitLabForm() tea.Cmd {
 	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "配置 GitLab 私有仓库订阅推送",
-			hint:   hint,
-			helpID: helpFormSubscription,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "配置 GitLab 私有仓库订阅推送",
+			context: m.subContext(),
+			hint:    hint,
+			helpID:  helpFormSubscription,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				if !enabled {
 					return m.runAction("正在停用 GitLab 推送...", "已停用 GitLab 推送", true, func(ctx context.Context) error {
@@ -458,11 +484,12 @@ func (m *Model) openTelegramForm() tea.Cmd {
 	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "配置 Telegram 机器人推送",
-			hint:   hint,
-			helpID: helpFormSubscription,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "配置 Telegram 机器人推送",
+			context: m.subContext(),
+			hint:    hint,
+			helpID:  helpFormSubscription,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				if !enabled {
 					return m.runAction("正在停用 Telegram 推送...", "已停用 Telegram 推送", true, func(ctx context.Context) error {

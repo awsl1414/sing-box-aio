@@ -147,14 +147,14 @@ func TestActionMenuCapacityGroupsAlignmentAndConfirmDedup(t *testing.T) {
 		t.Fatalf("80x24 scrolled action menu clipped border or footer:\n%s", smallOut)
 	}
 
-	// 确认弹窗不得重复渲染第二个「取消 Esc」胶囊按钮。
+	// 确认弹窗不得重复渲染第二个「取消 Esc」或「帮助 F1」按钮。
 	m.openConfirmDialog("确认停服？", "连接将中断", "确认停止", "取消", helpFormCore, false, nil)
 	confirmOut := stripDesignANSI(m.View().Content)
-	if strings.Contains(confirmOut, "取消 Esc") {
-		t.Fatalf("confirm dialog must not render duplicate '取消 Esc' button:\n%s", confirmOut)
+	if strings.Contains(confirmOut, "取消 Esc") || strings.Contains(confirmOut, "帮助 F1") {
+		t.Fatalf("confirm dialog must not render duplicate '取消 Esc' or '帮助 F1' button:\n%s", confirmOut)
 	}
-	if !strings.Contains(confirmOut, "帮助 F1") || !strings.Contains(confirmOut, "确认停止") {
-		t.Fatalf("confirm dialog missing expected buttons:\n%s", confirmOut)
+	if !strings.Contains(confirmOut, "确认停止") || !strings.Contains(confirmOut, "←/→ 切换 · y/n 快捷确认") {
+		t.Fatalf("confirm dialog missing expected buttons or hint:\n%s", confirmOut)
 	}
 }
 

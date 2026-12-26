@@ -105,6 +105,30 @@ func (m *Model) randomPortSelectedProtocol(p service.ProtocolSummary) tea.Cmd {
 	})
 }
 
+func (m Model) protocolContext(p service.ProtocolSummary) string {
+	stateLabel := "已禁用"
+	if p.Enabled {
+		stateLabel = "已启用"
+	} else if !p.Ready {
+		stateLabel = "待配置"
+	}
+	parts := []string{
+		fmt.Sprintf("当前: %s", p.DisplayName),
+		stateLabel,
+		fmt.Sprintf("端口 %d", p.Port),
+	}
+	if hop := service.FormatHopPorts(p.HopPorts); hop != "" {
+		parts = append(parts, "跳跃 "+hop)
+	}
+	if extra := service.FormatExtraPorts(p.ExtraPorts); extra != "" {
+		parts = append(parts, "复用 "+extra)
+	}
+	if ref := strings.TrimSpace(p.CertRef); ref != "" {
+		parts = append(parts, "证书 "+displayCertRef(ref))
+	}
+	return strings.Join(parts, " · ")
+}
+
 func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 	toggleLabel := "启用该协议"
 	toggleDesc := "启动监听并自动放行防火墙端口"
@@ -136,8 +160,9 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 			actionItem{Label: "移除跳跃/复用端口", Desc: "取消指定跳跃或复用端口", Value: "hop_del"},
 		)
 	}
-	return m.openActionMenu(
+	return m.openActionMenuWithContext(
 		"更多操作 · "+p.DisplayName,
+		m.protocolContext(p),
 		"包含中低频调优与高危凭据重置（常用操作已直出）",
 		helpProtocols,
 		items,
@@ -157,8 +182,9 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 			case "random_port":
 				return m.randomPortSelectedProtocol(p)
 			case "reset_cred":
-				return m.openConfirmDialog(
+				return m.openConfirmDialogWithContext(
 					"确认重置 "+p.DisplayName+" 连接凭据？",
+					m.protocolContext(p),
 					"将重新生成该协议的密码或密钥，旧客户端需重新拉取订阅才能连接。",
 					"确认重置",
 					"取消",
@@ -542,11 +568,12 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  formTitle,
-			hint:   formHint,
-			helpID: helpFormProtocol,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   formTitle,
+			context: m.protocolContext(p),
+			hint:    formHint,
+			helpID:  helpFormProtocol,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				port, _ := strconv.Atoi(strings.TrimSpace(portStr))
 				opts := service.ProtoSetOptions{
@@ -643,11 +670,12 @@ func (m *Model) openPortHopAddForm(p service.ProtocolSummary) tea.Cmd {
 	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  title,
-			hint:   hint,
-			helpID: helpFormProtocol,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   title,
+			context: m.protocolContext(p),
+			hint:    hint,
+			helpID:  helpFormProtocol,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				return m.runAction("正在添加端口...", "已添加跳跃/复用端口 "+spec, true, func(ctx context.Context) error {
 					_, err := m.svc.PortHopAdd(ctx, p.Name, spec)
@@ -669,11 +697,12 @@ func (m *Model) openPortHopDelForm(p service.ProtocolSummary) tea.Cmd {
 	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "移除跳跃/复用端口 · " + p.DisplayName,
-			hint:   "输入要移除的端口或区间（将同步更新防火墙）",
-			helpID: helpFormProtocol,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "移除跳跃/复用端口 · " + p.DisplayName,
+			context: m.protocolContext(p),
+			hint:    "输入要移除的端口或区间（将同步更新防火墙）",
+			helpID:  helpFormProtocol,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				return m.runAction("正在移除端口...", "已移除跳跃/复用端口 "+spec, true, func(ctx context.Context) error {
 					_, err := m.svc.PortHopDel(ctx, p.Name, spec)

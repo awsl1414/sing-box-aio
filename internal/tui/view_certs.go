@@ -35,9 +35,52 @@ func (m Model) updateCerts(key string) (tea.Model, tea.Cmd) {
 	}
 }
 
+func (m Model) certContext(c cert.CertStatus) string {
+	domain := strings.TrimSpace(c.Domain)
+	if domain == "" && len(c.Domains) > 0 {
+		domain = c.Domains[0]
+	}
+	if domain == "" && len(c.DNSNames) > 0 {
+		domain = c.DNSNames[0]
+	}
+	if domain == "" {
+		domain = "-"
+	}
+	return fmt.Sprintf("当前证书: %s · 域名 %s · 剩余 %d 天 · 已绑定 %d 项",
+		orDash(c.Tag),
+		domain,
+		c.DaysRemaining,
+		len(c.BoundTargets),
+	)
+}
+
+func (m Model) certOverviewContext() string {
+	managed := 0
+	for _, c := range m.certs {
+		if c.Kind == "managed" {
+			managed++
+		}
+	}
+	return fmt.Sprintf("当前证书: %d 张 · 托管 %d 张 · 签发服务商 %d 个",
+		len(m.certs),
+		managed,
+		len(m.providers),
+	)
+}
+
+func (m Model) findCertByTag(tag string) (cert.CertStatus, bool) {
+	for _, c := range m.certs {
+		if c.Tag == tag {
+			return c, true
+		}
+	}
+	return cert.CertStatus{}, false
+}
+
 func (m *Model) openCertAddMenu() tea.Cmd {
-	return m.openActionMenu(
+	return m.openActionMenuWithContext(
 		"导入 / 签发证书",
+		m.certOverviewContext(),
 		"选择新增证书的方式（ECDSA P-256 / RSA）",
 		helpCerts,
 		[]actionItem{
@@ -125,8 +168,13 @@ func (m *Model) openCertActionMenu() tea.Cmd {
 		})
 	}
 
-	return m.openActionMenu(
+	menuCtx := m.certOverviewContext()
+	if hasSelected {
+		menuCtx = m.certContext(selCert)
+	}
+	return m.openActionMenuWithContext(
 		"证书中心操作",
+		menuCtx,
 		"选择要执行的证书管理操作",
 		helpCerts,
 		items,
@@ -170,8 +218,9 @@ func (m *Model) confirmCertRemove(c cert.CertStatus) tea.Cmd {
 		return m.clearNoticeLater()
 	}
 	if len(c.BoundTargets) > 0 {
-		return m.openConfirmDialog(
+		return m.openConfirmDialogWithContext(
 			"强制解除绑定并删除证书 "+c.Tag+"？",
+			m.certContext(c),
 			"该证书当前正被以下服务使用："+formatBindTargets(c.BoundTargets, "、")+"。确认后将强制移除。",
 			"强制解除并删除",
 			"取消",
@@ -185,8 +234,9 @@ func (m *Model) confirmCertRemove(c cert.CertStatus) tea.Cmd {
 			},
 		)
 	}
-	return m.openConfirmDialog(
+	return m.openConfirmDialogWithContext(
 		"确认删除证书 "+c.Tag+"？",
+		m.certContext(c),
 		"该证书未被任何服务绑定，删除后不会影响当前在线连接。",
 		"确认删除",
 		"取消",
@@ -209,11 +259,12 @@ func (m *Model) openSelfSignForm() tea.Cmd {
 	daysStr := strconv.Itoa(cert.DefaultSelfSignedValidDays)
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "重新生成内置安全证书（ECDSA P-256）",
-			hint:   "免域名即开即用，会自动同步指纹并热重载生效",
-			helpID: helpFormCert,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "重新生成内置安全证书（ECDSA P-256）",
+			context: m.certOverviewContext(),
+			hint:    "免域名即开即用，会自动同步指纹并热重载生效",
+			helpID:  helpFormCert,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				days, _ := strconv.Atoi(strings.TrimSpace(daysStr))
 				return m.runAction("正在生成内置安全证书...", "已重新生成内置安全证书并生效", true, func(ctx context.Context) error {
@@ -247,11 +298,12 @@ func (m *Model) openCertProviderAddForm() tea.Cmd {
 
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "添加自动签发服务商 (Provider)",
-			hint:   "根据所选类型与验证方式动态显示所需字段；公钥算法仅支持 ECDSA / RSA",
-			helpID: helpFormCert,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "添加自动签发服务商 (Provider)",
+			context: m.certOverviewContext(),
+			hint:    "根据所选类型与验证方式动态显示所需字段；公钥算法仅支持 ECDSA / RSA",
+			helpID:  helpFormCert,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				p := state.CertProvider{
 					Tag:           strings.TrimSpace(tag),
@@ -322,11 +374,12 @@ func (m *Model) openCertProviderDelForm() tea.Cmd {
 	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "删除自动签发服务商",
-			hint:   "若仍被启用协议引用且未选择强制移除，系统会安全拦截",
-			helpID: helpFormCert,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "删除自动签发服务商",
+			context: m.certOverviewContext(),
+			hint:    "若仍被启用协议引用且未选择强制移除，系统会安全拦截",
+			helpID:  helpFormCert,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				return m.runAction("正在删除签发服务商...", "已删除 Provider "+tag, true, func(ctx context.Context) error {
 					_, err := m.svc.CertProviderDel(ctx, tag, force)
@@ -352,11 +405,12 @@ func (m *Model) openCertImportLocalForm() tea.Cmd {
 
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "导入本地证书文件",
-			hint:   "支持托管复制（独立管理）或原地引用（跟随外部续期）",
-			helpID: helpFormCert,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "导入本地证书文件",
+			context: m.certOverviewContext(),
+			hint:    "支持托管复制（独立管理）或原地引用（跟随外部续期）",
+			helpID:  helpFormCert,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				return m.runAction("正在导入本地证书...", "已导入证书 "+tag, true, func(ctx context.Context) error {
 					_, err := m.svc.CertImportLocal(ctx, cert.ImportLocalOptions{
@@ -403,11 +457,12 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "导入远端托管证书",
-			hint:   "默认要求 HTTPS 传输；凭据仅安全保存在本机",
-			helpID: helpFormCert,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "导入远端托管证书",
+			context: m.certOverviewContext(),
+			hint:    "默认要求 HTTPS 传输；凭据仅安全保存在本机",
+			helpID:  helpFormCert,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				return m.runAction("正在拉取远端证书...", "已导入远端证书 "+tag, true, func(ctx context.Context) error {
 					_, err := m.svc.CertImportRemote(ctx, cert.ImportRemoteOptions{
@@ -463,13 +518,18 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 func (m *Model) openCertSyncForm(defaultTag string) tea.Cmd {
 	tag := defaultTag
 	force := false
+	syncCtx := m.certOverviewContext()
+	if c, ok := m.findCertByTag(defaultTag); ok {
+		syncCtx = m.certContext(c)
+	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "同步托管证书",
-			hint:   "标签留空将同步全部托管证书，有更新时自动预检并重载生效",
-			helpID: helpFormCert,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "同步托管证书",
+			context: syncCtx,
+			hint:    "标签留空将同步全部托管证书，有更新时自动预检并重载生效",
+			helpID:  helpFormCert,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				return m.runLongAction(
 					"正在同步托管证书…",
@@ -515,13 +575,23 @@ func (m *Model) openCertScheduleForm() tea.Cmd {
 			warnDays = strconv.Itoa(sc.WarnBeforeDays)
 		}
 	}
+	schedCtx := "当前定时同步: 未加载"
+	if m.rawState != nil {
+		sc := m.rawState.Certificates.SyncSchedule
+		st := "已禁用"
+		if sc.Enabled {
+			st = "已启用"
+		}
+		schedCtx = fmt.Sprintf("当前定时同步: %s · 周期 %s · 预警 %d 天", st, orDash(sc.Interval), sc.WarnBeforeDays)
+	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "证书定时同步与预警设置",
-			hint:   "自动写入系统定时器，到期前将在仪表盘醒目提醒",
-			helpID: helpFormCert,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "证书定时同步与预警设置",
+			context: schedCtx,
+			hint:    "自动写入系统定时器，到期前将在仪表盘醒目提醒",
+			helpID:  helpFormCert,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				if !enabled {
 					return m.runAction("正在关闭定时同步...", "已禁用证书定时同步", true, func(ctx context.Context) error {
@@ -551,13 +621,18 @@ func (m *Model) openCertScheduleForm() tea.Cmd {
 
 func (m *Model) openCertSetDomainForm(tag, currentDomain string) tea.Cmd {
 	domain := strings.TrimSpace(currentDomain)
+	domainCtx := fmt.Sprintf("当前证书: %s · 域名 %s", orDash(tag), orDash(strings.TrimSpace(currentDomain)))
+	if c, ok := m.findCertByTag(tag); ok {
+		domainCtx = m.certContext(c)
+	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "设置托管证书绑定域名 (SNI)",
-			hint:   "校验通过后自动刷新客户端订阅（通配符证书如 *.example.com 请填本机子域名）",
-			helpID: helpFormCert,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "设置托管证书绑定域名 (SNI)",
+			context: domainCtx,
+			hint:    "校验通过后自动刷新客户端订阅（通配符证书如 *.example.com 请填本机子域名）",
+			helpID:  helpFormCert,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				trimmed := strings.TrimSpace(domain)
 				return m.runAction("正在校验并绑定域名...", fmt.Sprintf("已为证书 %s 绑定域名 %s", tag, trimmed), true, func(ctx context.Context) error {
@@ -576,13 +651,18 @@ func (m *Model) openCertSetDomainForm(tag, currentDomain string) tea.Cmd {
 func (m *Model) openCertBindForm(defaultTag string) tea.Cmd {
 	target := "hysteria2"
 	tag := defaultTag
+	bindCtx := m.certOverviewContext()
+	if c, ok := m.findCertByTag(defaultTag); ok {
+		bindCtx = m.certContext(c)
+	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "绑定证书至协议或订阅服务",
-			hint:   "为确保客户端兼容，系统会自动拦截不兼容的 Ed25519 证书",
-			helpID: helpFormCert,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "绑定证书至协议或订阅服务",
+			context: bindCtx,
+			hint:    "为确保客户端兼容，系统会自动拦截不兼容的 Ed25519 证书",
+			helpID:  helpFormCert,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				return m.runAction("正在绑定证书...", fmt.Sprintf("已将 %s 绑定到 %s", target, tag), true, func(ctx context.Context) error {
 					_, err := m.svc.CertBind(ctx, target, strings.TrimSpace(tag))

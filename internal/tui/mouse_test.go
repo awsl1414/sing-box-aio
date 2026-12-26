@@ -430,9 +430,9 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 	if m.form.menuCursor != 1 {
 		t.Fatalf("menu wheel down cursor = %d, want 1", m.form.menuCursor)
 	}
-	m, _ = clickZoneCenter(t, m, "modal:help")
+	m, _ = clickZoneCenter(t, m, "footer:help")
 	if !m.showHelp || m.form == nil {
-		t.Fatal("modal:help should open help without losing active menu")
+		t.Fatal("footer:help should open help without losing active menu")
 	}
 	m, _ = clickZoneCenter(t, m, "help:close")
 	m, _ = clickZoneCenter(t, m, "modal:menu:1")

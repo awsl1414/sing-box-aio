@@ -295,15 +295,39 @@ func (m *Model) openRoutingActionMenu() tea.Cmd {
 	)
 }
 
+func (m Model) routingContext() string {
+	preset := routing.PresetBalanced
+	ipStrat := "prefer_ipv4"
+	warpState := "关闭"
+	cfState := "关闭"
+	if m.rawState != nil {
+		if m.rawState.Routing.ClientProfile.Preset != "" {
+			preset = m.rawState.Routing.ClientProfile.Preset
+		}
+		if m.rawState.Routing.IPStrategy != "" {
+			ipStrat = m.rawState.Routing.IPStrategy
+		}
+		if m.rawState.Routing.WARP.Enabled {
+			warpState = "开启"
+		}
+		if m.rawState.Tunnel.Cloudflared.Enabled {
+			cfState = "开启"
+		}
+	}
+	return fmt.Sprintf("当前档位: %s · IP 策略: %s · WARP: %s · 隧道: %s", preset, ipStrat, warpState, cfState)
+}
+
 func (m *Model) confirmDeleteSelectedRouteItem() tea.Cmd {
 	switch m.routeSub {
 	case routeSubServerRules:
 		if len(m.serverRules) == 0 {
 			return nil
 		}
-		id := m.serverRules[safeIndex(m.routeCursor, len(m.serverRules))].ID
-		return m.openConfirmDialog(
+		r := m.serverRules[safeIndex(m.routeCursor, len(m.serverRules))]
+		id := r.ID
+		return m.openConfirmDialogWithContext(
 			"确认删除服务端规则 "+id+"？",
+			fmt.Sprintf("待删规则: %s · 目标出口: %s · 当前共 %d 条", id, orDash(r.Outbound), len(m.serverRules)),
 			"删除后会立即重新校验并应用服务端分流配置。",
 			"确认删除",
 			"取消",
@@ -320,9 +344,11 @@ func (m *Model) confirmDeleteSelectedRouteItem() tea.Cmd {
 		if len(m.customRules) == 0 {
 			return nil
 		}
-		id := m.customRules[safeIndex(m.routeCursor, len(m.customRules))].ID
-		return m.openConfirmDialog(
+		r := m.customRules[safeIndex(m.routeCursor, len(m.customRules))]
+		id := r.ID
+		return m.openConfirmDialogWithContext(
 			"确认删除自定义规则 "+id+"？",
+			fmt.Sprintf("待删规则: %s · 范围: %s · 出口: %s", id, orDash(r.Scope), orDash(r.Outbound)),
 			"删除后会立即重新校验并生效。",
 			"确认删除",
 			"取消",
@@ -339,9 +365,11 @@ func (m *Model) confirmDeleteSelectedRouteItem() tea.Cmd {
 		if len(m.outbounds) == 0 {
 			return nil
 		}
-		tag := m.outbounds[safeIndex(m.routeCursor, len(m.outbounds))].Tag
-		return m.openConfirmDialog(
+		ob := m.outbounds[safeIndex(m.routeCursor, len(m.outbounds))]
+		tag := ob.Tag
+		return m.openConfirmDialogWithContext(
 			"确认删除外部出口 "+tag+"？",
+			fmt.Sprintf("待删出口: %s · 类型: %s · 地址: %s:%d", tag, orDash(ob.Type), orDash(ob.Server), ob.ServerPort),
 			"删除后，引用该出口的规则可能无法正常工作。",
 			"确认删除",
 			"取消",
@@ -366,11 +394,12 @@ func (m *Model) openRoutePresetForm() tea.Cmd {
 	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "切换客户端分流预设",
-			hint:   "保存后自动刷新订阅分流规则",
-			helpID: helpFormRouting,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "切换客户端分流预设",
+			context: m.routingContext(),
+			hint:    "保存后自动刷新订阅分流规则",
+			helpID:  helpFormRouting,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				return m.runAction("正在切换预设...", "已切换分流预设为 "+preset, true, func(ctx context.Context) error {
 					_, err := m.svc.RoutePresetSet(ctx, service.RoutePresetSetOptions{Preset: preset})
@@ -409,11 +438,12 @@ func (m *Model) openRulesetProviderForm() tea.Cmd {
 	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "规则集源与镜像配置",
-			hint:   "Sing-box 与 Mihomo 保持同源规则集，避免分流行为不一致",
-			helpID: helpFormRouting,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "规则集源与镜像配置",
+			context: fmt.Sprintf("当前规则集源: %s · 镜像: %s", provider, mirror),
+			hint:    "Sing-box 与 Mihomo 保持同源规则集，避免分流行为不一致",
+			helpID:  helpFormRouting,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				return m.runAction("正在更新规则集源...", fmt.Sprintf("已切换规则集为 %s / %s", provider, mirror), true, func(ctx context.Context) error {
 					_, err := m.svc.RouteRulesetSetProvider(ctx, service.RulesetProviderOptions{
@@ -465,13 +495,18 @@ func (m *Model) openRulesetScheduleForm() tea.Cmd {
 			interval = sc.Interval
 		}
 	}
+	schedState := "已禁用"
+	if m.rawState != nil && m.rawState.Routing.Ruleset.Schedule.Enabled {
+		schedState = "已启用"
+	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "规则集自动刷新周期",
-			hint:   "自动写入系统定时器定期更新本地缓存",
-			helpID: helpFormRouting,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "规则集自动刷新周期",
+			context: fmt.Sprintf("当前定时刷新: %s · 周期: %s", schedState, interval),
+			hint:    "自动写入系统定时器定期更新本地缓存",
+			helpID:  helpFormRouting,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				if !enabled {
 					return m.runAction("正在关闭自动刷新...", "已禁用规则集定时刷新", true, func(ctx context.Context) error {
@@ -504,11 +539,12 @@ func (m *Model) openIPStrategyForm() tea.Cmd {
 	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "服务端出站 IP 优先策略",
-			hint:   "控制服务器访问外部网站时的地址偏好",
-			helpID: helpFormRouting,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "服务端出站 IP 优先策略",
+			context: m.routingContext(),
+			hint:    "控制服务器访问外部网站时的地址偏好",
+			helpID:  helpFormRouting,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				return m.runAction("正在更新 IP 策略...", "IP 策略已更新为 "+strategy, true, func(ctx context.Context) error {
 					_, err := m.svc.RouteIPStrategySet(ctx, strategy)
@@ -535,13 +571,18 @@ func (m *Model) openNAT64Form() tea.Cmd {
 		enabled = m.rawState.Server.NAT64Enabled
 		dns = m.rawState.Server.NAT64DNS
 	}
+	natState := "已关闭"
+	if enabled {
+		natState = "已开启"
+	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "纯 IPv6 兼容模式 (NAT64 / DNS64)",
-			hint:   "帮助纯 IPv6 服务器正常访问仅支持 IPv4 的目标网站",
-			helpID: helpFormRouting,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "纯 IPv6 兼容模式 (NAT64 / DNS64)",
+			context: fmt.Sprintf("当前 NAT64: %s · DNS64: %s", natState, orDash(dns)),
+			hint:    "帮助纯 IPv6 服务器正常访问仅支持 IPv4 的目标网站",
+			helpID:  helpFormRouting,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				label := "已关闭纯 IPv6 兼容模式"
 				if enabled {
@@ -577,11 +618,12 @@ func (m *Model) openServerRuleAddForm() tea.Cmd {
 	cidrs := ""
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "添加服务端出站规则",
-			hint:   "至少填写规则集、域名或 IP 网段中的一项",
-			helpID: helpFormRouting,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "添加服务端出站规则",
+			context: fmt.Sprintf("当前已有服务端规则 %d 条 · %s", len(m.serverRules), m.routingContext()),
+			hint:    "至少填写规则集、域名或 IP 网段中的一项",
+			helpID:  helpFormRouting,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				rule := state.ServerRule{
 					ID:       strings.TrimSpace(id),
@@ -620,11 +662,12 @@ func (m *Model) openCustomRuleAddForm() tea.Cmd {
 	cidrs := ""
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "添加高优先级自定义规则",
-			hint:   "将优先于默认分流预设生效",
-			helpID: helpFormRouting,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "添加高优先级自定义规则",
+			context: fmt.Sprintf("当前已有自定义规则 %d 条 · %s", len(m.customRules), m.routingContext()),
+			hint:    "将优先于默认分流预设生效",
+			helpID:  helpFormRouting,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				rule := state.CustomRule{
 					ID:       strings.TrimSpace(id),
@@ -671,13 +714,18 @@ func (m *Model) openServerNetworkForm() tea.Cmd {
 			clientIPv6 = *m.rawState.Server.ClientIPv6
 		}
 	}
+	ipv6Label := "启用"
+	if !clientIPv6 {
+		ipv6Label = "禁用"
+	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "节点 IP 输出方式与客户端 IPv6",
-			hint:   "双栈分离会在支持 IPv4 与 IPv6 的服务器上分别生成两份节点",
-			helpID: helpFormRouting,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "节点 IP 输出方式与客户端 IPv6",
+			context: fmt.Sprintf("当前输出模式: %s · 客户端 IPv6: %s", outputMode, ipv6Label),
+			hint:    "双栈分离会在支持 IPv4 与 IPv6 的服务器上分别生成两份节点",
+			helpID:  helpFormRouting,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				return m.runAction("正在更新网络输出配置...", "已更新节点 IP 输出方式与客户端 IPv6 设置", true, func(ctx context.Context) error {
 					_, err := m.svc.ServerNetworkSet(ctx, service.ServerNetworkOptions{
@@ -729,11 +777,12 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "添加外部自定义出口",
-			hint:   "选择出口类型后，仅会展示该协议必需的参数",
-			helpID: helpFormRouting,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "添加外部自定义出口",
+			context: fmt.Sprintf("当前外部出口 %d 个 · %s", len(m.outbounds), m.routingContext()),
+			hint:    "选择出口类型后，仅会展示该协议必需的参数",
+			helpID:  helpFormRouting,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				port, _ := strconv.Atoi(strings.TrimSpace(portStr))
 				ob := state.ExternalOutbound{
@@ -921,13 +970,18 @@ func (m *Model) openWARPForm() tea.Cmd {
 	endpoint := "162.159.192.1:2408"
 	reserved := "0,0,0"
 
+	warpState := "已禁用"
+	if m.rawState != nil && m.rawState.Routing.WARP.Enabled {
+		warpState = "已启用"
+	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "WARP 出口配置",
-			hint:   "自动注册免输入；仅手动导入时才会显示凭据输入框",
-			helpID: helpFormRouting,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "WARP 出口配置",
+			context: fmt.Sprintf("当前 WARP: %s · %s", warpState, m.routingContext()),
+			hint:    "自动注册免输入；仅手动导入时才会显示凭据输入框",
+			helpID:  helpFormRouting,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				if mode == "register" {
 					return m.runAction("正在注册 WARP 设备...", "WARP 设备注册并生效完成", true, func(ctx context.Context) error {
@@ -1009,13 +1063,18 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 			cdnAddrs = ""
 		}
 	}
+	cfState := "已禁用"
+	if enabled {
+		cfState = "已启用"
+	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "Cloudflare 固定隧道配置",
-			hint:   "内置原生支持，无需安装额外二进制程序",
-			helpID: helpFormRouting,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "Cloudflare 固定隧道配置",
+			context: fmt.Sprintf("当前隧道: %s · 域名: %s · 协议: %s", cfState, orDash(domain), proto),
+			hint:    "内置原生支持，无需安装额外二进制程序",
+			helpID:  helpFormRouting,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				addrList := splitCSV(cdnAddrs)
 				return m.runAction("正在保存固定隧道配置...", "固定隧道配置已更新", true, func(ctx context.Context) error {

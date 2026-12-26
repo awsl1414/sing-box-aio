@@ -204,7 +204,7 @@ func TestLongFormScrollFocusFollowAndPinnedFooterAt80x24(t *testing.T) {
 		if !strings.Contains(clean, "编辑协议参数 · VMess-WS(TLS)") {
 			t.Errorf("%s: missing form title:\n%s", step, clean)
 		}
-		for _, btn := range []string{"确认提交 Enter", "帮助 F1", "取消 Esc"} {
+		for _, btn := range []string{"确认提交 Enter", "取消 Esc"} {
 			if !strings.Contains(clean, btn) {
 				t.Errorf("%s: missing pinned button %q:\n%s", step, btn, clean)
 			}
@@ -294,7 +294,7 @@ func TestTwelveItemActionMenuAndHelpOverlayFullBordersAt80x24(t *testing.T) {
 			if !strings.Contains(clean, "╭") || !strings.Contains(clean, "╰") {
 				t.Errorf("%s notice=%v: missing rounded modal borders:\n%s", pos, withNotice, clean)
 			}
-			if !strings.Contains(clean, "帮助 F1") || !strings.Contains(clean, "取消 Esc") {
+			if !strings.Contains(clean, "确认 Enter") || !strings.Contains(clean, "取消 Esc") {
 				t.Errorf("%s notice=%v: missing modal bottom buttons:\n%s", pos, withNotice, clean)
 			}
 			return clean

@@ -236,8 +236,8 @@ func TestInitFormFullMouseInteraction(t *testing.T) {
 		t.Fatalf("expected hostname draft 'hk-node' preserved after PrevGroup, got %q", got)
 	}
 
-	// 点击 [ 帮助 F1 ]（modal:help），应打开表单专属帮助且草稿零丢失。
-	m, _ = clickZoneCenter(t, m, "modal:help")
+	// 点击底栏右侧唯一全局帮助胶囊 [ 帮助 F1 ]（footer:help），应打开表单专属帮助且草稿零丢失。
+	m, _ = clickZoneCenter(t, m, "footer:help")
 	if !m.showHelp || m.helpID != helpFormInit {
 		t.Fatalf("expected form init help overlay open, got showHelp=%v helpID=%q", m.showHelp, m.helpID)
 	}
