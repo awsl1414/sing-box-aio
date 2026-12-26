@@ -63,7 +63,7 @@ sudo sbaio
 ```
 
 <div align="center">
-  <img src="docs/assets/install-init.gif" alt="sing-box-aio 一键安装到初始化实录：自动校验安装、443 端口冲突提示、实时部署与终端扫码" width="96%" />
+  <img src="docs/assets/install-init.gif" alt="sing-box-aio v0.2.0 一键安装到初始化实录：SHA-256 校验安装、443 端口冲突选择、6 阶段实时部署日志与终端扫码" width="96%" />
 </div>
 
 > 如需非特权目录安装，可追加 `-- --install-dir ~/.local/bin`；纯命令行部署可直接运行 `sudo sbaio init`。
@@ -71,7 +71,7 @@ sudo sbaio
 ## 界面预览
 
 <div align="center">
-  <img src="docs/assets/demo.gif" alt="sing-box-aio 终端面板预览：仪表盘、8 大协议、证书中心、分流预设、同屏二维码与帮助" width="96%" />
+  <img src="docs/assets/demo.gif" alt="sing-box-aio v0.2.0 终端面板全景演示：深色默认主题仪表盘、8 大协议与统一端口格式、证书中心、分流预设、Mihomo 真实 Emoji 与全屏二维码弹窗、对称双卡内核与工具版本更新、带现状摘要的分组动作菜单及帮助浮层" width="96%" />
 </div>
 
 <br />
@@ -81,9 +81,9 @@ sudo sbaio
 
 <br />
 
-| 订阅预览与居中二维码（深色） | 浅色终端主题（`Ctrl+T` 切换） |
+| 订阅预览与居中二维码（深色默认） | 浅色终端主题（支持 `Ctrl+T` 切换） |
 | :---: | :---: |
-| <img src="docs/assets/tui-subscription-qr.png" alt="sing-box-aio 订阅配置预览与居中二维码" width="100%" /> | <img src="docs/assets/tui-dashboard-light.png" alt="sing-box-aio 浅色终端主题仪表盘" width="100%" /> |
+| <img src="docs/assets/tui-subscription-qr.png" alt="sing-box-aio v0.2.0 Mihomo YAML 订阅预览（含零 MMDB DNS 与真实 Emoji）与居中二维码" width="100%" /> | <img src="docs/assets/tui-dashboard-light.png" alt="sing-box-aio v0.2.0 浅色终端主题仪表盘（紧凑上区、6/8 对齐协议与跳跃/复用端口）" width="100%" /> |
 
 </details>
 
@@ -134,7 +134,7 @@ make verify
 本项目基于以下开源项目与规则集构建：
 
 - 核心与规则集：[SagerNet/sing-box](https://github.com/SagerNet/sing-box)、[MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)、[DustinWin/ruleset_geodata](https://github.com/DustinWin/ruleset_geodata)、[MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)
-- Go 依赖：[spf13/cobra](https://github.com/spf13/cobra)、[Charmbracelet](https://github.com/charmbracelet)（[Bubble Tea](https://github.com/charmbracelet/bubbletea)、[Bubbles](https://github.com/charmbracelet/bubbles)、[Lip Gloss](https://github.com/charmbracelet/lipgloss)、[Huh](https://github.com/charmbracelet/huh)）、[skip2/go-qrcode](https://github.com/skip2/go-qrcode)、[go-yaml/yaml](https://github.com/go-yaml/yaml)
+- Go 依赖：[spf13/cobra](https://github.com/spf13/cobra)、[Charmbracelet](https://github.com/charmbracelet)（[Bubble Tea](https://github.com/charmbracelet/bubbletea)、[Bubbles](https://github.com/charmbracelet/bubbles)、[Lip Gloss](https://github.com/charmbracelet/lipgloss)、[Huh](https://github.com/charmbracelet/huh)）、[skip2/go-qrcode](https://github.com/skip2/go-qrcode)、[yaml/go-yaml](https://github.com/yaml/go-yaml)
 - 演示与工程工具：[charmbracelet/vhs](https://github.com/charmbracelet/vhs)、[dyoshikawa/rulesync](https://github.com/dyoshikawa/rulesync)、[Fission-AI/OpenSpec](https://github.com/Fission-AI/OpenSpec)
 
 ## 开源协议与免责声明
