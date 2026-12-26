@@ -43,6 +43,8 @@
 | **自建 S3 证书与公信 CA 零钉扎** | 已完成 | 自建 S3（RustFS/MinIO/R2）默认 Path-Style、内网 `--allow-insecure` 显式持久化、`--domain` / `cert set-domain` 域名校验与公信 CA 零指纹钉扎，支持 90 天自动续期零断线 | `cert-s3-compat`、`managed-cert-sni-and-sub-polish` |
 | **双核 DNS 分流架构与去兼容收敛** | 已完成 | 彻底拔除全仓历史兼容层与双轨字段；修复 `sing-box 1.14` 空 `direct` detour 崩溃、海外域名 DNS 零泄漏、`cnip` 精准直连与 Mihomo 零 MMDB DNS 架构，并完成 `sing-box 1.14` 与 `mihomo 1.19` 双核实测验收 | `remove-compat-layers`、`dual-core-dns-routing-architecture` |
 | **Mihomo 原生 NaiveProxy 支持** | 已完成 | 为 Clash/Mihomo (`>= 1.19.36`) 订阅原生输出 `type: naive`（`quic` / `https` + `udp-over-tcp v2`），补齐可选真机 `mihomo -t` 校验并完成双栈端到端连通实测 | `mihomo-naive-support` |
+| **原生程序自更新与去弃用收敛** | 已完成 | 实现 `sbaio self-update` + Tab 6 TUI 程序自身原子更新（SHA-256 校验、切换前自检、订阅服务联动回滚）；迁移 `go.yaml.in/yaml/v3`、清除历史兼容双轨 API 与外部出口静默剥离，规范 Share URI | `self-update`、`purge-deprecated-and-compat` |
+| **双分辨率 TUI 全面响应式与一致性精修** | 已完成 | 落地长表单/帮助/窄屏页面滚动原语、精确模态框高度预算、单行非挤压通知条、日志精简与智能词边界折行、全屏 QR 弹窗与去重、深色默认主题、运行态动态菜单过滤及 CLI/TUI 跳跃与复用端口唯一真相源格式统一 | `tui-responsive-scroll-and-modals`、`tui-logs-sub-qr-and-wrap`、`tui-polish-theme-and-consistency` |
 
 ---
 
