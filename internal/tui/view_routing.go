@@ -24,6 +24,15 @@ var routeSubLabels = [routeSubCount]string{
 	"WARP/隧道",
 }
 
+var routeSubShortLabels = [routeSubCount]string{
+	"档位",
+	"规则集",
+	"服务端",
+	"自定义",
+	"出口",
+	"隧道",
+}
+
 func (m Model) routeListLen() int {
 	switch m.routeSub {
 	case routeSubRulesets:
@@ -58,6 +67,11 @@ func (m Model) updateRouting(key string) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter", "a":
 		return m, m.openRoutingActionMenu()
+	case "n":
+		if m.routeSub == routeSubServerRules || m.routeSub == routeSubCustomRules || m.routeSub == routeSubOutbounds {
+			return m, m.openAddRouteItemForm()
+		}
+		return m, nil
 	case "backspace", "delete":
 		return m, m.confirmDeleteSelectedRouteItem()
 	default:
@@ -1125,13 +1139,17 @@ func (m Model) renderRouting(w int) string {
 		summary = append(summary, fmt.Sprintf("WARP:%s 隧道:%s", warpText, cfText))
 	}
 
+	labels := routeSubLabels[:]
+	if !ctx.useSidebar {
+		labels = routeSubShortLabels[:]
+	}
 	return renderSidebarWorkspace(
 		m.theme,
 		m.zones,
 		ctx,
 		sidebarSpec{
 			title:       "分流导航",
-			labels:      routeSubLabels[:],
+			labels:      labels,
 			activeIdx:   int(m.routeSub),
 			zonePrefix:  "route:sub:",
 			sidebarZone: "route:sidebar",
@@ -1202,7 +1220,11 @@ func (m Model) renderRouteProfile(w, h int) string {
 		m.zones.mark("route:final", m.theme.btnSecondary("切兜底策略")),
 		m.zones.mark("route:ipmode", m.theme.btnSecondary("切 IP 策略")),
 	)
-	hintLine := m.theme.muted.Render("提示：可直接点击右侧档位卡切换，或按 a 查看更多操作")
+	dirWord := "下方"
+	if w >= wideBreakpoint {
+		dirWord = "右侧"
+	}
+	hintLine := m.theme.muted.Render(fmt.Sprintf("提示：可直接点击%s档位卡切换，或按 a 查看更多操作", dirWord))
 	footerBlock := profBtns + "\n" + hintLine
 	leftBody := strings.Join(leftLines, "\n")
 	if w >= wideBreakpoint {
@@ -1369,11 +1391,12 @@ func (m Model) renderRouteServerRules(w, h int) string {
 		m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
 	)
 	if len(m.serverRules) == 0 {
-		emptyMsg := centerBlock(m.theme.muted.Render("暂无服务端规则 — 点击下方「+ 新增」添加。"), viewportContentWidth(w), max(h-cardChromeLines-2, 2))
-		emptyBody := pinBottomInCard(emptyMsg, renderToolbarWrap(viewportContentWidth(w),
-			m.zones.mark("route:add", m.theme.btnPrimary("+ 新增")),
+		emptyBtns := renderToolbarWrap(viewportContentWidth(w),
+			m.zones.mark("route:add", m.theme.btnPrimary("+ 新增 n")),
 			m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
-		), h, true)
+		)
+		block := m.theme.muted.Render("暂无服务端规则 — 按 n 或点击「+ 新增 n」添加。") + "\n\n" + centerBlock(emptyBtns, viewportContentWidth(w), 0)
+		emptyBody := centerBlock(block, viewportContentWidth(w), max(h-cardChromeLines, 3))
 		return m.theme.renderCardSized("服务端出站分流规则", emptyBody, w, h, true)
 	}
 	lines := []string{m.theme.tableHead.Render("  " +
@@ -1435,11 +1458,12 @@ func (m Model) renderRouteCustomRules(w, h int) string {
 		m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
 	)
 	if len(m.customRules) == 0 {
-		emptyMsg := centerBlock(m.theme.muted.Render("暂无自定义规则 — 点击下方「+ 新增」添加。"), viewportContentWidth(w), max(h-cardChromeLines-2, 2))
-		emptyBody := pinBottomInCard(emptyMsg, renderToolbarWrap(viewportContentWidth(w),
-			m.zones.mark("route:add", m.theme.btnPrimary("+ 新增")),
+		emptyBtns := renderToolbarWrap(viewportContentWidth(w),
+			m.zones.mark("route:add", m.theme.btnPrimary("+ 新增 n")),
 			m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
-		), h, true)
+		)
+		block := m.theme.muted.Render("暂无自定义规则 — 按 n 或点击「+ 新增 n」添加。") + "\n\n" + centerBlock(emptyBtns, viewportContentWidth(w), 0)
+		emptyBody := centerBlock(block, viewportContentWidth(w), max(h-cardChromeLines, 3))
 		return m.theme.renderCardSized("高优先级自定义规则", emptyBody, w, h, true)
 	}
 	lines := []string{m.theme.tableHead.Render("  " +
@@ -1502,11 +1526,12 @@ func (m Model) renderRouteOutbounds(w, h int) string {
 		m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
 	)
 	if len(m.outbounds) == 0 {
-		emptyMsg := centerBlock(m.theme.muted.Render("暂无外部出口 — 点击下方「+ 新增」添加 SOCKS / WireGuard / VLESS 等出口。"), viewportContentWidth(w), max(h-cardChromeLines-2, 2))
-		emptyBody := pinBottomInCard(emptyMsg, renderToolbarWrap(viewportContentWidth(w),
-			m.zones.mark("route:add", m.theme.btnPrimary("+ 新增")),
+		emptyBtns := renderToolbarWrap(viewportContentWidth(w),
+			m.zones.mark("route:add", m.theme.btnPrimary("+ 新增 n")),
 			m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
-		), h, true)
+		)
+		block := m.theme.muted.Render("暂无外部出口 — 按 n 或点击「+ 新增 n」添加 SOCKS / WireGuard / VLESS 等出口。") + "\n\n" + centerBlock(emptyBtns, viewportContentWidth(w), 0)
+		emptyBody := centerBlock(block, viewportContentWidth(w), max(h-cardChromeLines, 3))
 		return m.theme.renderCardSized("外部自定义出口", emptyBody, w, h, true)
 	}
 	lines := []string{m.theme.tableHead.Render("  " +
@@ -1570,7 +1595,7 @@ func (m Model) renderRouteTunnelWARP(w, h int) string {
 			m.theme.kv("状态", boolBadge(m.theme, wp.Enabled, "已启用", "已禁用")),
 			m.theme.kv("接入地址", orDash(wp.Endpoint)),
 			m.theme.kv("本地 IPv4 / IPv6", fmt.Sprintf("%s / %s", orDash(wp.LocalV4), orDash(wp.LocalV6))),
-			m.theme.kv("Reserved", fmt.Sprintf("%v", wp.Reserved)),
+			m.theme.kv("Reserved", formatReservedTriple(wp.Reserved)),
 			m.theme.muted.Render("启停可在「更多操作 a」切换"),
 		}, "\n")
 		cf := m.rawState.Tunnel.Cloudflared

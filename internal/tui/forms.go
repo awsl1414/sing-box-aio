@@ -25,9 +25,11 @@ const (
 
 // actionItem 描述动作菜单中的一项中文操作。
 type actionItem struct {
-	Label string
-	Desc  string
-	Value string
+	Label  string
+	Desc   string
+	Value  string
+	Group  string
+	Danger bool
 }
 
 type activeFormOptions struct {

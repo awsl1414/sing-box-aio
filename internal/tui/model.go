@@ -1014,12 +1014,12 @@ func (m Model) renderFooterCapsules(w int) string {
 	themeLabel := "主题 ^T"
 	helpLabel := "帮助 F1"
 	if w < 96 {
-		mouseLabel = "鼠标:开"
+		mouseLabel = "鼠标 F2"
 		if !m.mouseEnabled {
-			mouseLabel = "划词"
+			mouseLabel = "划词 F2"
 		}
-		themeLabel = "主题"
-		helpLabel = "帮助"
+		themeLabel = "^T"
+		helpLabel = "F1"
 	}
 	mouseBtn := m.zones.mark("footer:mouse", m.theme.toolCapsule(mouseLabel, !m.mouseEnabled))
 	themeBtn := m.zones.mark("footer:theme", m.theme.toolCapsule(themeLabel, false))
@@ -1038,15 +1038,13 @@ func (m Model) contextHints() string {
 	case viewRouting:
 		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("a", "更多操作")
 	case viewSubscription:
-		hints := m.theme.hint("←/→", "切格式") + " " + m.theme.hint("c", "复制")
-		if m.subFmt == subFmtURI || m.subFmt == subFmtBase64 {
-			hints += " " + m.theme.hint("w", "折行/单行")
-		} else if m.subFmt == subFmtQR {
-			hints += " " + m.theme.hint("z/Enter", "放大")
+		hints := m.theme.hint("←/→", "切格式") + " " + m.theme.hint("↑/↓", "滚动") + " " + m.theme.hint("w", "折行")
+		if m.subFmt == subFmtQR {
+			hints += " " + m.theme.hint("z/Enter", "放大二维码")
 		} else {
-			hints += " " + m.theme.hint("z", "二维码")
+			hints += " " + m.theme.hint("z", "放大二维码")
 		}
-		return hints + " " + m.theme.hint("a", "更多操作")
+		return hints + " " + m.theme.hint("c", "复制") + " " + m.theme.hint("a", "更多操作")
 	case viewCore:
 		hints := m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "滚动")
 		if m.coreSub == coreSubLogs {

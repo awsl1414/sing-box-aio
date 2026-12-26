@@ -53,8 +53,8 @@ func TestDetectDarkBgFromEnv(t *testing.T) {
 		env  string
 		want bool
 	}{
-		{"", false},
-		{"invalid", false},
+		{"", true},
+		{"invalid", true},
 		{"15;0", true},
 		{"0;15", false},
 		{"0;default;7", false},

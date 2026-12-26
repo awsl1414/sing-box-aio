@@ -265,12 +265,7 @@ func newStatusCommand(opts *Options) *cobra.Command {
 					tw := newTabWriter(w)
 					_, _ = fmt.Fprintln(tw, "  PROTOCOL\tSTATUS\tPORT\tCERT\tEXTRA")
 					for _, p := range report.Protocols {
-						extra := ""
-						if len(p.HopPorts) > 0 {
-							extra = "hop=" + strings.Join(p.HopPorts, ",")
-						} else if len(p.ExtraPorts) > 0 {
-							extra = fmt.Sprintf("extra=%v", p.ExtraPorts)
-						}
+						extra := p.PortExtrasLabel(true)
 						_, _ = fmt.Fprintf(tw, "  %s\t%s\t%d\t%s\t%s\n", p.Name, boolEnabledLabel(p.Enabled), p.Port, p.CertRef, extra)
 					}
 					_ = tw.Flush()

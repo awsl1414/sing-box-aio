@@ -148,8 +148,14 @@ func (cf *clickableField) Update(msg tea.Msg) (huh.Model, tea.Cmd) {
 
 func (cf *clickableField) View() string {
 	rendered := cf.inner.View()
+	if rendered == "" {
+		return rendered
+	}
+	if inner, ok := cf.inner.(*huh.Confirm); ok {
+		rendered = decorateBlurredConfirmButtons(rendered, inner)
+	}
 	zones := cf.mouse.getZones()
-	if zones == nil || rendered == "" {
+	if zones == nil {
 		return rendered
 	}
 	switch inner := cf.inner.(type) {
@@ -289,6 +295,97 @@ func (cf *clickableField) markConfirmButtons(zones *hitRegistry, rendered string
 		return strings.Join(lines, "\n")
 	}
 	return rendered
+}
+
+// decorateBlurredConfirmButtons 在失焦态确认框（HiddenBorder 无左侧 ┃ 竖线）按钮内部前导空白中
+// 写入非纯色选中标识 ● / ○，确保低色深与色觉障碍环境下仍可辨识且标签列宽零偏移。
+func decorateBlurredConfirmButtons(rendered string, inner *huh.Confirm) string {
+	var aff, neg string
+	for _, b := range inner.KeyBinds() {
+		h := b.Help()
+		if h.Key == "y" {
+			aff = h.Desc
+		} else if h.Key == "n" && b.Enabled() {
+			neg = h.Desc
+		}
+	}
+	if aff == "" {
+		return rendered
+	}
+	yesVal, _ := inner.GetValue().(bool)
+	lines := strings.Split(rendered, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		plain := stripANSICodes(lines[i])
+		if !strings.HasPrefix(plain, "  ") || strings.HasPrefix(plain, "┃ ") || strings.HasPrefix(plain, "│ ") {
+			continue
+		}
+		affByteIdx := strings.Index(plain, aff)
+		if affByteIdx < 0 {
+			continue
+		}
+		negByteIdx := -1
+		if neg != "" {
+			afterAff := affByteIdx + len(aff)
+			rel := strings.Index(plain[afterAff:], neg)
+			if rel < 0 {
+				continue
+			}
+			negByteIdx = afterAff + rel
+		}
+		line := lines[i]
+		if negByteIdx >= 2 && plain[negByteIdx-2:negByteIdx] == "  " {
+			negStartCol := lipgloss.Width(plain[:negByteIdx])
+			negGlyph := "○ "
+			if !yesVal {
+				negGlyph = "● "
+			}
+			line = replaceVisualSpacesAt(line, negStartCol-2, negGlyph)
+		}
+		if affByteIdx >= 2 && plain[affByteIdx-2:affByteIdx] == "  " {
+			affStartCol := lipgloss.Width(plain[:affByteIdx])
+			yesGlyph := "○ "
+			if yesVal {
+				yesGlyph = "● "
+			}
+			line = replaceVisualSpacesAt(line, affStartCol-2, yesGlyph)
+		}
+		lines[i] = line
+		return strings.Join(lines, "\n")
+	}
+	return rendered
+}
+
+// replaceVisualSpacesAt 在保留全部 ANSI 转义序列的前提下，将指定起始视觉列起的连续 ASCII 空格替换为等宽符号串。
+func replaceVisualSpacesAt(line string, startCol int, replacement string) string {
+	repW := lipgloss.Width(replacement)
+	if repW <= 0 || startCol < 0 {
+		return line
+	}
+	var out strings.Builder
+	col := 0
+	replaced := false
+	for i := 0; i < len(line); {
+		if line[i] == '\x1b' {
+			end := scanANSISequence(line, i)
+			if end > i {
+				out.WriteString(line[i:end])
+				i = end
+				continue
+			}
+		}
+		if !replaced && col == startCol && i+repW <= len(line) && strings.Trim(line[i:i+repW], " ") == "" {
+			out.WriteString(replacement)
+			col += repW
+			i += repW
+			replaced = true
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(line[i:])
+		out.WriteString(line[i : i+size])
+		col += lipgloss.Width(line[i : i+size])
+		i += size
+	}
+	return out.String()
 }
 
 func confirmLeftFrameCols(plain string, labelStartCol int) int {

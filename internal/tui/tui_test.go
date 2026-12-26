@@ -761,8 +761,8 @@ func TestModelRoutingSubscriptionCertsAndCoreMenus(t *testing.T) {
 	}
 	m.form = nil
 	m.confirmCertRemove(cert.CertStatus{Tag: "custom-used", Kind: "managed", BoundTargets: []string{"hysteria2"}})
-	if !strings.Contains(stripDesignANSI(m.form.view(m.theme, m.zones, formWidthForWindow(m.width), m.availBodyHeight())), "hysteria2") {
-		t.Fatal("bound cert delete should display bound targets")
+	if !strings.Contains(stripDesignANSI(m.form.view(m.theme, m.zones, formWidthForWindow(m.width), m.availBodyHeight())), "Hysteria-2") {
+		t.Fatal("bound cert delete should display friendly bound targets")
 	}
 	m.form = nil
 

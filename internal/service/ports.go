@@ -866,3 +866,70 @@ func (s *Service) SetNAT64(ctx context.Context, enabled bool, dns string) (*Appl
 	}
 	return s.Apply(ctx, st)
 }
+
+// FormatPortRange 将内部冒号区间（如 "48996:57192"）转换为人类可读短横线格式（"48996-57192"）。
+// 仅用于展示层，底层 state.json 与 sing-box 客户端配置仍保持冒号格式。
+func FormatPortRange(spec string) string {
+	trimmed := strings.TrimSpace(spec)
+	if trimmed == "" {
+		return ""
+	}
+	return strings.ReplaceAll(trimmed, ":", "-")
+}
+
+// FormatHopPorts 将跳跃端口区间切片统一格式化为逗号空格分隔的可读区间串。
+func FormatHopPorts(hopPorts []string) string {
+	if len(hopPorts) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(hopPorts))
+	for _, spec := range hopPorts {
+		if formatted := FormatPortRange(spec); formatted != "" {
+			parts = append(parts, formatted)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// FormatExtraPorts 将复用端口整数切片统一格式化为逗号空格分隔字符串（不含 Go 切片方括号）。
+func FormatExtraPorts(extraPorts []int) string {
+	if len(extraPorts) == 0 {
+		return ""
+	}
+	parts := make([]string, len(extraPorts))
+	for i, p := range extraPorts {
+		parts[i] = strconv.Itoa(p)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// FormatPortValues 返回无标签前缀的跳跃/复用端口值串（如 "48996-57192" 或 "41941, 17535"）。
+func FormatPortValues(hopPorts []string, extraPorts []int) string {
+	if h := FormatHopPorts(hopPorts); h != "" {
+		return h
+	}
+	return FormatExtraPorts(extraPorts)
+}
+
+// FormatProtocolPortExtras 是 CLI 与 TUI 共享的跳跃/复用端口唯一权威格式化入口。
+// compact=true 返回紧凑行内格式（"跳跃: ..." / "复用: ..."），否则返回详情格式（"跳跃端口: ..." / "复用端口: ..."）。
+func FormatProtocolPortExtras(hopPorts []string, extraPorts []int, compact bool) string {
+	if h := FormatHopPorts(hopPorts); h != "" {
+		if compact {
+			return "跳跃: " + h
+		}
+		return "跳跃端口: " + h
+	}
+	if e := FormatExtraPorts(extraPorts); e != "" {
+		if compact {
+			return "复用: " + e
+		}
+		return "复用端口: " + e
+	}
+	return ""
+}
+
+// PortExtrasLabel 返回当前协议摘要的统一跳跃/复用端口展示文案。
+func (p ProtocolSummary) PortExtrasLabel(compact bool) string {
+	return FormatProtocolPortExtras(p.HopPorts, p.ExtraPorts, compact)
+}
