@@ -443,6 +443,34 @@ func collectClientRuleSetTags(st *state.State) []string {
 	return tags
 }
 
+// collectClientDirectDomainRuleSets 从当前生效客户端规则派生需统一路由至国内 DNS 的直连域名规则集，
+// 与 collectClientProxyDomainRuleSets 严格对称：排除内置保留集与 IP 规则集，排序去重并确保包含 "cn"。
+func collectClientDirectDomainRuleSets(st *state.State) []string {
+	seen := map[string]struct{}{"cn": {}}
+	out := []string{"cn"}
+	for _, r := range routing.EffectiveClientRules(st) {
+		if r.Final {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(r.Outbound)) != routing.OutboundDirect {
+			continue
+		}
+		for _, tag := range r.RuleSets {
+			t := strings.TrimSpace(tag)
+			if t == "" || t == "private" || t == "ads" || t == ClientFakeIPRulesetTag || isIPRuleset(t) {
+				continue
+			}
+			if _, ok := seen[t]; ok {
+				continue
+			}
+			seen[t] = struct{}{}
+			out = append(out, t)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 func resolveClientRulesets(st *state.State, opts ClientRenderOptions, tags []string) ([]routing.ResolvedRuleset, error) {
 	baseURL := strings.TrimSpace(opts.PublicBaseURL)
 	if baseURL == "" {

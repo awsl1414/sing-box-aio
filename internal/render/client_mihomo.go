@@ -100,6 +100,7 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 	}
 
 	ipv6Enabled := isClientIPv6Enabled(st)
+	directDomainSets := collectClientDirectDomainRuleSets(st)
 	cfg := mihomoConfig{
 		MixedPort:     DefaultClientMixedPort,
 		AllowLAN:      false,
@@ -123,7 +124,7 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 				"https://dns.google/dns-query#" + ClientGroupProxy,
 			},
 			NameserverPolicy: map[string][]string{
-				"rule-set:private,cn": {"https://223.5.5.5/dns-query", "https://doh.pub/dns-query"},
+				"rule-set:private," + strings.Join(directDomainSets, ","): {"https://223.5.5.5/dns-query", "https://doh.pub/dns-query"},
 			},
 		},
 		Proxies:       proxies,
@@ -351,15 +352,17 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
 			name := nodeLabel(st, opts, "shadowtls-ss2022"+target.suffix)
 			appendProxy(name, target.stack, false, map[string]any{
-				"name":               name,
-				"type":               "ss",
-				"server":             target.addr,
-				"port":               cfg.Port,
-				"cipher":             cfg.SSMethod,
-				"password":           cfg.SSPassword,
-				"udp":                true,
-				"plugin":             "shadow-tls",
-				"client-fingerprint": "chrome",
+				"name":                 name,
+				"type":                 "ss",
+				"server":               target.addr,
+				"port":                 cfg.Port,
+				"cipher":               cfg.SSMethod,
+				"password":             cfg.SSPassword,
+				"udp":                  true,
+				"udp-over-tcp":         true,
+				"udp-over-tcp-version": 2,
+				"plugin":               "shadow-tls",
+				"client-fingerprint":   "chrome",
 				"plugin-opts": map[string]any{
 					"host":     cfg.SNI,
 					"password": cfg.STLSPassword,

@@ -22,21 +22,24 @@ globs: ["internal/protocol/**", "internal/render/**", "internal/cert/**", "inter
   - `VLESS-Reality` SNI 必须支持 **TLS 1.3 + h2**（如默认 `learn.microsoft.com`，禁用仅 `http/1.1` 的裸域 `apple.com`）。
   - `Hysteria2` 默认无混淆以保证通用；显式启用 `gecko` 时仅输出给 `sing-box` 客户端；客户端端口跳跃使用冒号格式（`"20000:30000"`）。
   - `TUIC-v5` 服务端 `auth_timeout` 不低于 `"10s"` 以适配跨境 UDP 抖动。
-  - `ECH` 密钥对调用 `sing-box generate ech-keypair <plain_server_name>` 生成。
+  - `ECH` 密钥对调用 `sing-box generate ech-keypair <plain_server_name>` 生成；客户端已提供内联 `ech.config` 时省略冗余的 `query_server_name`。
+  - `NaiveProxy` 与 `ShadowTLS v3 + SS2022` 客户端均显式启用 UDP over TCP v2（`sing-box`：`udp_over_tcp: {"enabled": true, "version": 2}`；`Mihomo`：`udp-over-tcp: true`、`udp-over-tcp-version: 2`）。
 - **DNS、规则集与路由**：
   - 使用对象格式 DNS Server、`route.default_domain_resolver`、`evaluate` + `match_response`、`optimistic: true` 与 `cache_file.store_dns`。
+  - 客户端 DNS 国内直连域名规则集（`collectClientDirectDomainRuleSets`，至少含 `cn`，`full` 预设含 `apple`/`cn`/`google`/`microsoft`）统一走 `dns-local`；海外域名规则集 `A`/`AAAA` 走 `dns-fakeip` 并紧接无 `query_type` 规则直走 `dns-remote`；`eval-local` 限定 `query_type` 为 FakeIP 查询类型，避免非 `A`/`AAAA` 查询泄漏至国内本地 DNS。
   - 规则集采用 `.srs`（配合 `initial_path` 防启动阻塞与多 tag `{tag}`），经顶层 `http_clients` + `route.default_http_client` 下载；直连 `http_clients` 严禁配置指向空 `direct` 出站的 `detour`（`sing-box 1.14.11 run` 致命报错 `detour to an empty direct outbound makes no sense`）；国内非自托管镜像默认走代理 HTTP client。
   - 协议嗅探与 IP 策略通过 `route.rules` 的 `action: sniff` / `action: resolve`（`strategy`）配置，`fallback_delay` 使用时间字符串（如 `"300ms"`）。
 - **隧道、WireGuard 与客户端 TUN**：
   - Cloudflare 固定隧道使用原生 `cloudflared` inbound，不依赖外部二进制。
   - WARP / WireGuard 使用顶层 `endpoints`（`type: wireguard`），`peers[]` 必须包含 `allowed_ips`（如 `["0.0.0.0/0", "::/0"]`），禁止硬编码默认回退账户。
-  - 客户端 TUN 省略 `stack` 字段，启用新版内置高性能 TCP/IP 栈。
+  - 客户端 TUN 省略 `stack` 字段，启用新版内置高性能 TCP/IP 栈，并通过 `route_exclude_address` 排除 Tailscale 网段（`100.64.0.0/10`，启用 `client_ipv6` 时追加 `fd7a:115c:a1e0::/48`）。
 
 ## Mihomo (>= 1.19.36) 客户端现代规范
 
 - **零 MMDB DNS 架构**：采用 `respect-rules: true` + `direct-nameserver` / `proxy-server-nameserver` 双国内 DoH + `nameserver` 显式 `#🚀 节点选择` + 仅对 `cnip` 省略 `no-resolve`；严禁生成 `fallback-filter.geoip: true`（国内直连下载 `geoip.metadb` 会卡死）。
 - **协议渲染约束**：
   - `NaiveProxy` 原生输出 `type: naive`，包含 `protocol: quic | https`、`udp: true`、`udp-over-tcp: true`、`udp-over-tcp-version: 2` 与可选 `sni`；禁止输出布尔 `quic` 与公信 CA 叶证书 `fingerprint`。
+  - `ShadowTLS v3 + SS2022`（`type: ss`、`plugin: shadow-tls`）输出 `udp: true`、`udp-over-tcp: true`、`udp-over-tcp-version: 2`。
   - `Hysteria2` 仅在非 `gecko` 混淆时输出（显式 `gecko` 节点必须跳过）。
 
 ## 严禁生成的已移除 / 弃用 / 不合规写法
