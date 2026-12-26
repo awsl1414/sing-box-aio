@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/awsl1414/sing-box-aio/internal/selfupdate"
 	"github.com/awsl1414/sing-box-aio/internal/service"
 	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
@@ -879,8 +880,10 @@ func (m Model) handleCoreClick(zone string) (tea.Model, tea.Cmd) {
 		})
 	case "core:upgrade":
 		return m, m.openCoreInstallForm()
-	case "core:self-update":
-		return m, m.openCoreSelfUpdateForm()
+	case "core:check-update":
+		return m, m.runSelfUpdateCheckCmd(selfupdate.CheckOptions{})
+	case "core:version-switch":
+		return m, m.openCoreVersionSwitchForm()
 	case "core:logs":
 		m.coreSub = coreSubLogs
 		return m, m.fetchLogsCmd()

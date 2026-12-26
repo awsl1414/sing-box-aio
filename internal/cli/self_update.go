@@ -24,8 +24,8 @@ func newSelfUpdateCommand(opts *Options) *cobra.Command {
 	// 标注 privilegeNone 确保 --check 免 sudo 可用；实际写入由 Updater 在零下载前预检目录写权限并返回退出码 5。
 	cmd := markPrivilegeNone(&cobra.Command{
 		Use:   "self-update",
-		Short: "检查或原子更新 sing-box-aio 管理工具自身（与 sing-box 内核更新独立）",
-		Long: "从 GitHub Release 检查或原子更新 sing-box-aio（sbaio）二进制自身。\n" +
+		Short: "检查或原子更新 sing-box-aio 管理工具（与 sing-box 内核升级独立）",
+		Long: "从 GitHub Release 检查或原子更新 sing-box-aio（sbaio）管理工具二进制。\n" +
 			"支持 SHA-256 严格校验、切换前自检、保留 sbaio 软链、自动重启 sing-box-aio-sub 与失败自动回滚。\n" +
 			"如需升级底层 sing-box 代理内核，请使用 sbaio core upgrade。",
 		Args: exactArgs(0),
@@ -93,7 +93,7 @@ func writeSelfUpdateCheckHuman(w io.Writer, res *selfupdate.CheckResult) error {
 	if res.UpdateAvailable {
 		status = "发现可用更新"
 	}
-	if _, err := fmt.Fprintf(w, "sing-box-aio 自更新检查：%s\n", status); err != nil {
+	if _, err := fmt.Fprintf(w, "sing-box-aio 版本检查：%s\n", status); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(w, "  当前版本: %s\n", res.CurrentVersion); err != nil {
@@ -111,7 +111,7 @@ func writeSelfUpdateCheckHuman(w io.Writer, res *selfupdate.CheckResult) error {
 		}
 	}
 	if res.UpdateAvailable {
-		_, err := fmt.Fprintln(w, "提示：执行 sudo sbaio self-update 即可原子校验并更新程序自身")
+		_, err := fmt.Fprintln(w, "提示：执行 sudo sbaio self-update 即可原子校验并更新管理工具")
 		return err
 	}
 	return nil
@@ -143,7 +143,7 @@ func writeSelfUpdateApplyHuman(w io.Writer, res *selfupdate.UpdateResult, noRest
 		subLabel = "运行中（未重启）"
 	}
 
-	if _, err := fmt.Fprintf(w, "sing-box-aio 自更新完成：%s → %s\n", res.PreviousVersion, res.TargetVersion); err != nil {
+	if _, err := fmt.Fprintf(w, "sing-box-aio 更新完成：%s → %s\n", res.PreviousVersion, res.TargetVersion); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(w, "  程序路径: %s\n", res.BinaryPath); err != nil {

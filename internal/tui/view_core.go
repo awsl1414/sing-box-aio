@@ -84,11 +84,12 @@ func (m *Model) openCoreActionMenu() tea.Cmd {
 	}
 	items = append(items,
 		actionItem{Group: "常规运维", Label: "执行配置静态校验", Desc: "检查当前配置是否存在错误或弃用项", Value: "check"},
-		actionItem{Group: "配置与升级", Label: "安装 / 升级 sing-box 内核", Desc: "自动拉取并切换 sing-box 代理内核版本", Value: "install"},
-		actionItem{Group: "配置与升级", Label: "检查 / 更新 sing-box-aio 自身", Desc: "从 GitHub Release 检查或原子更新管理工具", Value: "self_update"},
-		actionItem{Group: "配置与升级", Label: "配置管理接口与 Web 面板", Desc: "管理实时连接数与流量查看接口", Value: "api"},
-		actionItem{Group: "配置与升级", Label: "导出配置快照", Desc: "默认启用敏感字段脱敏", Value: "export"},
-		actionItem{Group: "配置与升级", Label: "编辑高级自定义 JSON 覆写", Desc: "保存前自动校验，失败回滚", Value: "override"},
+		actionItem{Group: "版本与更新", Label: "升级 sing-box 内核", Desc: fmt.Sprintf("当前 %s · 校验配置并重启代理服务", m.coreVersionLabel()), Value: "install"},
+		actionItem{Group: "版本与更新", Label: "检查 sing-box-aio 更新", Desc: fmt.Sprintf("当前 %s · 原子替换，不中断代理连接", m.currentAppVersion()), Value: "check_update"},
+		actionItem{Group: "版本与更新", Label: "切换 sing-box-aio 版本", Desc: "指定版本号或预发布渠道安装", Value: "version_switch"},
+		actionItem{Group: "配置与维护", Label: "配置管理接口与 Web 面板", Desc: "管理实时连接数与流量查看接口", Value: "api"},
+		actionItem{Group: "配置与维护", Label: "导出配置快照", Desc: "默认启用敏感字段脱敏", Value: "export"},
+		actionItem{Group: "配置与维护", Label: "编辑高级自定义 JSON 覆写", Desc: "保存前自动校验，失败回滚", Value: "override"},
 	)
 	if svcActive {
 		items = append(items,
@@ -100,8 +101,9 @@ func (m *Model) openCoreActionMenu() tea.Cmd {
 		actionItem{Group: "高危操作", Label: "安全卸载 sing-box-aio", Desc: "可选保留配置或彻底清空数据", Value: "uninstall", Danger: true},
 	)
 
-	return m.openActionMenu(
+	return m.openActionMenuWithContext(
 		"内核与维护操作",
+		m.coreServiceContext(),
 		"选择要执行的维护操作",
 		helpCore,
 		items,
@@ -126,8 +128,9 @@ func (m *Model) openCoreActionMenu() tea.Cmd {
 					return err
 				})
 			case "stop":
-				return m.openConfirmDialog(
+				return m.openConfirmDialogWithContext(
 					"确认停止 sing-box 代理服务？",
+					m.coreStopContext(),
 					"停止后所有客户端连接将立即断开，直至重新启动。",
 					"确认停止",
 					"取消",
@@ -146,8 +149,10 @@ func (m *Model) openCoreActionMenu() tea.Cmd {
 				})
 			case "install":
 				return m.openCoreInstallForm()
-			case "self_update":
-				return m.openCoreSelfUpdateForm()
+			case "check_update":
+				return m.runSelfUpdateCheckCmd(selfupdate.CheckOptions{})
+			case "version_switch":
+				return m.openCoreVersionSwitchForm()
 			case "api":
 				return m.openCoreAPIForm()
 			case "export":
@@ -183,23 +188,106 @@ func (m *Model) fetchLogsCmd() tea.Cmd {
 	return tea.Batch(m.spinner.Tick, work)
 }
 
+func (m Model) coreVersionLabel() string {
+	if m.status != nil && strings.TrimSpace(m.status.CoreVersion) != "" {
+		return strings.TrimSpace(m.status.CoreVersion)
+	}
+	return "-"
+}
+
+func (m Model) coreServiceStatusLabel() string {
+	if m.status != nil {
+		if m.status.SingBoxService.Active {
+			return "运行中"
+		}
+		return "已停止"
+	}
+	return "未知"
+}
+
+func (m Model) coreServiceContext() string {
+	return fmt.Sprintf("当前内核: %s · 服务状态: %s · 最低要求: 1.14+",
+		m.coreVersionLabel(),
+		m.coreServiceStatusLabel(),
+	)
+}
+
+func (m Model) coreStopContext() string {
+	base := fmt.Sprintf("当前内核: %s · 服务状态: %s", m.coreVersionLabel(), m.coreServiceStatusLabel())
+	if m.status != nil && m.status.API.Available {
+		base += fmt.Sprintf(" · 活跃连接: %d", m.status.API.ConnectionCount)
+	}
+	return base
+}
+
+func (m Model) subServiceStatusLabel() string {
+	if m.status != nil {
+		switch {
+		case m.status.Subscription.Service.Active:
+			return "运行中"
+		case !m.status.Subscription.Enabled:
+			return "未启用"
+		default:
+			return "已停止"
+		}
+	}
+	if m.rawState != nil && m.rawState.Subscription.Server.Enabled {
+		return "已配置"
+	}
+	return "未启用"
+}
+
+func (m Model) coreBinaryPath() string {
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		return exe
+	}
+	return "-"
+}
+
+func (m Model) coreToolContext() string {
+	return fmt.Sprintf("当前版本: %s · 订阅服务: %s",
+		m.currentAppVersion(),
+		m.subServiceStatusLabel(),
+	)
+}
+
+func (m Model) coreAPIContext() string {
+	if m.dashboard == nil {
+		return "当前管理接口: 未加载配置"
+	}
+	st := "已禁用"
+	if m.dashboard.Enabled {
+		st = "已启用"
+	}
+	ctx := fmt.Sprintf("当前: %s · 监听: %s", st, orDash(m.dashboard.Listen))
+	if m.status != nil && m.status.API.Available {
+		ctx += fmt.Sprintf(" · 活跃连接: %d", m.status.API.ConnectionCount)
+	}
+	return ctx
+}
+
 func (m *Model) openCoreInstallForm() tea.Cmd {
-	action := "upgrade"
+	mode := "upgrade"
 	version := ""
-	beta := false
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "安装 / 升级 sing-box 内核",
-			hint:   "版本号留空将自动拉取最新兼容版本（要求 >= 1.14）",
-			helpID: helpFormCore,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "升级 / 切换 sing-box 内核",
+			context: m.coreServiceContext(),
+			hint:    "升级前会预检配置兼容性，完成后自动重启代理服务并探活",
+			helpID:  helpFormCore,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				opts := core.InstallOptions{
-					Version: strings.TrimSpace(version),
-					Beta:    beta,
+					Beta: mode == "beta",
 				}
-				if action == "install" {
+				if mode == "pin" {
+					ver := strings.TrimSpace(version)
+					if ver == "" {
+						m.setNotice(noticeWarn, "切换指定版本时请填写内核版本号（如 1.14.11）")
+						return m.clearNoticeLater()
+					}
+					opts.Version = ver
 					return m.runLongAction(
 						"正在安装 sing-box 内核…",
 						"sing-box 内核安装完成",
@@ -224,13 +312,17 @@ func (m *Model) openCoreInstallForm() tea.Cmd {
 			},
 		},
 		newFormGroup(
-			huh.NewSelect[string]().Title("操作类型").Options(
-				huh.NewOption("升级内核（运行中自动重启探活）", "upgrade"),
-				huh.NewOption("安装 / 切换指定版本", "install"),
-			).Value(&action),
-			huh.NewInput().Title("指定版本号（如 1.14.11，可留空）").Value(&version),
-			newConfirmField("是否使用测试版（Beta）？", "使用测试版", "使用稳定版", &beta),
+			huh.NewSelect[string]().Title("升级目标").Options(
+				huh.NewOption("升级到最新稳定版（推荐）", "upgrade"),
+				huh.NewOption("升级到最新预发布版（Beta）", "beta"),
+				huh.NewOption("安装 / 切换到指定版本", "pin"),
+			).Value(&mode),
 		),
+		newFormGroup(
+			huh.NewInput().Title("目标内核版本号（如 1.14.11）").Value(&version).Validate(validateNonEmpty("内核版本号")),
+		).WithHideFunc(func() bool {
+			return mode != "pin"
+		}),
 	)
 	return m.openForm(af)
 }
@@ -242,63 +334,54 @@ func (m Model) currentAppVersion() string {
 	return "dev"
 }
 
-func (m *Model) openCoreSelfUpdateForm() tea.Cmd {
-	mode := "check"
+func (m *Model) openCoreVersionSwitchForm() tea.Cmd {
+	mode := "latest"
 	version := ""
-	includePre := false
 	restartSub := true
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "检查 / 更新 sing-box-aio 自身",
-			hint:   "与 sing-box 内核更新独立；更新前会校验 SHA-256 并自动自检，失败自动回滚",
-			helpID: helpFormCore,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "切换 sing-box-aio 版本",
+			context: m.coreToolContext(),
+			hint:    "校验 SHA-256 并切换前自检，原子替换不中断代理连接",
+			helpID:  helpFormCore,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				switch mode {
-				case "check":
-					return m.runSelfUpdateCheckCmd(selfupdate.CheckOptions{
-						IncludePrerelease: includePre,
-					})
 				case "pin":
 					ver := strings.TrimSpace(version)
 					if ver == "" {
-						m.setNotice(noticeWarn, "切换到指定版本时请填写版本号（如 v0.1.1）")
+						m.setNotice(noticeWarn, "切换到指定版本时请填写版本号（如 v0.2.1）")
 						return m.clearNoticeLater()
 					}
 					return m.runSelfUpdateApplyCmd(selfupdate.UpdateOptions{
 						Version:      ver,
 						NoRestartSub: !restartSub,
 					})
+				case "prerelease":
+					return m.runSelfUpdateApplyCmd(selfupdate.UpdateOptions{
+						IncludePrerelease: true,
+						NoRestartSub:      !restartSub,
+					})
 				default:
 					return m.runSelfUpdateApplyCmd(selfupdate.UpdateOptions{
-						IncludePrerelease: includePre,
-						NoRestartSub:      !restartSub,
+						NoRestartSub: !restartSub,
 					})
 				}
 			},
 		},
 		newFormGroup(
-			huh.NewSelect[string]().Title("操作模式").Options(
-				huh.NewOption("仅检查最新版本", "check"),
-				huh.NewOption("更新到最新稳定版", "update"),
-				huh.NewOption("切换到指定版本", "pin"),
+			huh.NewSelect[string]().Title("目标版本渠道").Options(
+				huh.NewOption("最新稳定版（推荐）", "latest"),
+				huh.NewOption("最新预发布版（含 rc）", "prerelease"),
+				huh.NewOption("指定版本号", "pin"),
 			).Value(&mode),
+			newConfirmField("更新后自动重启订阅服务（sing-box-aio-sub）？", "自动重启", "暂不重启", &restartSub),
 		),
 		newFormGroup(
-			huh.NewInput().Title("目标版本号（如 v0.1.1）").Value(&version),
+			huh.NewInput().Title("目标版本号（如 v0.2.1）").Value(&version).Validate(validateNonEmpty("目标版本号")),
 		).WithHideFunc(func() bool {
 			return mode != "pin"
-		}),
-		newFormGroup(
-			newConfirmField("是否包含预发布版本（如 rc）？", "包含", "仅稳定版", &includePre),
-		).WithHideFunc(func() bool {
-			return mode == "pin"
-		}),
-		newFormGroup(
-			newConfirmField("更新后自动重启 sing-box-aio-sub 订阅服务？", "自动重启", "暂不重启", &restartSub),
-		).WithHideFunc(func() bool {
-			return mode == "check"
 		}),
 	)
 	return m.openForm(af)
@@ -308,7 +391,7 @@ func (m *Model) runSelfUpdateCheckCmd(opts selfupdate.CheckOptions) tea.Cmd {
 	alreadyBusy := m.busy
 	m.busy = true
 	m.busyWrite = false
-	m.busyLabel = "正在检查 sing-box-aio 最新版本..."
+	m.busyLabel = "正在检查 sing-box-aio 最新版本…"
 	m.busySteps = nil
 	m.busyStartedAt = time.Now()
 	svc := m.svc
@@ -325,7 +408,7 @@ func (m *Model) runSelfUpdateCheckCmd(opts selfupdate.CheckOptions) tea.Cmd {
 
 func (m *Model) runSelfUpdateApplyCmd(opts selfupdate.UpdateOptions) tea.Cmd {
 	tick := m.beginBusy(
-		"正在更新 sing-box-aio 自身…",
+		"正在更新 sing-box-aio 管理工具…",
 		[]string{"预检目录权限与目标版本", "下载并校验 SHA-256", "自检并原子替换（必要时重启订阅服务）"},
 	)
 	svc := m.svc
@@ -337,6 +420,14 @@ func (m *Model) runSelfUpdateApplyCmd(opts selfupdate.UpdateOptions) tea.Cmd {
 	return tea.Batch(tick, work)
 }
 
+func formatReleaseDate(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= 10 {
+		return trimmed[:10]
+	}
+	return trimmed
+}
+
 func (m *Model) openSelfUpdateCheckResult(res *selfupdate.CheckResult) tea.Cmd {
 	if res == nil {
 		return nil
@@ -345,43 +436,67 @@ func (m *Model) openSelfUpdateCheckResult(res *selfupdate.CheckResult) tea.Cmd {
 	if res.IsPrerelease {
 		channel = "预发布版"
 	}
+	ctxSummary := fmt.Sprintf("当前版本: %s · 资产: %s · 订阅服务: %s",
+		res.CurrentVersion,
+		orDash(res.AssetName),
+		m.subServiceStatusLabel(),
+	)
 	if !res.UpdateAvailable {
-		desc := fmt.Sprintf("当前版本 %s 已是最新（目标 %s · %s · %s）", res.CurrentVersion, res.LatestVersion, channel, res.AssetName)
-		return m.openActionMenu(
+		desc := fmt.Sprintf("当前 %s 已是最新%s", res.CurrentVersion, channel)
+		if d := formatReleaseDate(res.PublishedAt); d != "" {
+			desc += fmt.Sprintf("（%s）", d)
+		}
+		return m.openActionMenuWithContext(
 			"sing-box-aio 已是最新版本",
+			ctxSummary,
 			desc,
 			helpFormCore,
 			[]actionItem{
 				{Label: "知道了", Desc: "关闭当前提示", Value: "close"},
-				{Label: "强制重新校验覆盖", Desc: "重新下载并校验 SHA-256 后覆盖安装", Value: "force"},
+				{Label: "切换指定版本或预发布", Desc: "打开版本与渠道切换表单", Value: "switch"},
+				{Label: "强制重新校验安装", Desc: "重新下载并校验 SHA-256 后覆盖安装", Value: "force"},
 			},
 			func(action string) tea.Cmd {
-				if action == "force" {
+				switch action {
+				case "switch":
+					return m.openCoreVersionSwitchForm()
+				case "force":
 					return m.runSelfUpdateApplyCmd(selfupdate.UpdateOptions{
 						Version: res.LatestVersion,
 						Force:   true,
 					})
+				default:
+					return nil
 				}
-				return nil
 			},
 		)
 	}
-	desc := fmt.Sprintf("当前 %s → 最新 %s（%s · %s）", res.CurrentVersion, res.LatestVersion, channel, res.AssetName)
-	return m.openActionMenu(
+	pubMeta := channel
+	if d := formatReleaseDate(res.PublishedAt); d != "" {
+		pubMeta += " · " + d
+	}
+	desc := fmt.Sprintf("发现新版本 %s（%s）", res.LatestVersion, pubMeta)
+	return m.openActionMenuWithContext(
 		"发现 sing-box-aio 新版本",
+		ctxSummary,
 		desc,
 		helpFormCore,
 		[]actionItem{
-			{Label: "立即更新到 " + res.LatestVersion, Desc: "校验 SHA-256、切换前自检并在运行中重启订阅服务", Value: "apply"},
-			{Label: "稍后再说", Desc: "暂不更新，保留当前版本", Value: "close"},
+			{Label: "立即更新至 " + res.LatestVersion, Desc: "校验 SHA-256 并原子替换，不中断代理连接", Value: "apply"},
+			{Label: "切换指定版本或预发布", Desc: "打开版本与渠道切换表单", Value: "switch"},
+			{Label: "暂不更新", Desc: "保留当前版本", Value: "close"},
 		},
 		func(action string) tea.Cmd {
-			if action == "apply" {
+			switch action {
+			case "apply":
 				return m.runSelfUpdateApplyCmd(selfupdate.UpdateOptions{
 					Version: res.LatestVersion,
 				})
+			case "switch":
+				return m.openCoreVersionSwitchForm()
+			default:
+				return nil
 			}
-			return nil
 		},
 	)
 }
@@ -403,9 +518,11 @@ func (m *Model) openSelfUpdateResultDialog(res *selfupdate.UpdateResult, noResta
 	case res.SubServiceWasActive:
 		subStatus = "sing-box-aio-sub 运行中（未重启）"
 	}
-	desc := fmt.Sprintf("%s → %s · %s · 按 q 退出后重新运行 sbaio 即可进入新版界面", res.PreviousVersion, res.TargetVersion, subStatus)
-	return m.openActionMenu(
+	ctxSummary := fmt.Sprintf("%s → %s · 订阅服务: %s", res.PreviousVersion, res.TargetVersion, subStatus)
+	desc := "更新已原子生效；按 q 退出后重新运行 sbaio 即可进入新版界面"
+	return m.openActionMenuWithContext(
 		"sing-box-aio 更新完成",
+		ctxSummary,
 		desc,
 		helpFormCore,
 		[]actionItem{
@@ -435,11 +552,12 @@ func (m *Model) openCoreAPIForm() tea.Cmd {
 	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "管理接口 (Control API) 与 Web 面板配置",
-			hint:   "保存后自动校验并热重载生效",
-			helpID: helpFormCore,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "管理接口 (Control API) 与 Web 面板配置",
+			context: m.coreAPIContext(),
+			hint:    "保存后自动校验并热重载生效",
+			helpID:  helpFormCore,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				if !enabled {
 					return m.runAction("正在关闭管理接口...", "已关闭管理接口", true, func(ctx context.Context) error {
@@ -477,11 +595,12 @@ func (m *Model) openStateExportForm() tea.Cmd {
 	statePath := m.statePath
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "导出配置快照",
-			hint:   "默认开启脱敏导出，避免意外泄露密码与令牌",
-			helpID: helpFormCore,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "导出配置快照",
+			context: fmt.Sprintf("主状态文件: %s · 已启用协议: %d 项", m.statePath, m.enabledProtocolCount()),
+			hint:    "默认开启脱敏导出，避免意外泄露密码与令牌",
+			helpID:  helpFormCore,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				m.busy = true
 				m.busyWrite = false
@@ -515,15 +634,17 @@ func (m *Model) openStateImportForm() tea.Cmd {
 	srcPath := ""
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "导入配置并应用",
-			hint:   "输入待导入的 JSON 快照路径，下一步将弹出安全确认框",
-			helpID: helpFormCore,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "导入配置并应用",
+			context: fmt.Sprintf("当前目标: %s · 服务状态: %s", m.statePath, m.coreServiceStatusLabel()),
+			hint:    "输入待导入的 JSON 快照路径，下一步将弹出安全确认框",
+			helpID:  helpFormCore,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				path := strings.TrimSpace(srcPath)
-				return m.openConfirmDialog(
+				return m.openConfirmDialogWithContext(
 					"确认导入并覆盖当前运行配置？",
+					m.coreStopContext(),
 					"将读取 "+path+" 并通过校验后覆盖现有服务配置。",
 					"确认覆盖导入",
 					"取消",
@@ -555,18 +676,21 @@ func (m *Model) openStateImportForm() tea.Cmd {
 
 func (m *Model) openOverrideEditForm() tea.Cmd {
 	rawJSON := "{}"
+	overrideState := "未设置"
 	if m.rawState != nil && len(m.rawState.CustomOverride) > 0 {
+		overrideState = fmt.Sprintf("已配置 %d 个顶层键", len(m.rawState.CustomOverride))
 		if b, err := json.MarshalIndent(m.rawState.CustomOverride, "", "  "); err == nil {
 			rawJSON = string(b)
 		}
 	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "编辑高级自定义 JSON 覆写",
-			hint:   "保存后会自动校验合法性，出错时自动回滚",
-			helpID: helpFormCore,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "编辑高级自定义 JSON 覆写",
+			context: fmt.Sprintf("当前覆写: %s · 服务状态: %s", overrideState, m.coreServiceStatusLabel()),
+			hint:    "保存后会自动校验合法性，出错时自动回滚",
+			helpID:  helpFormCore,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				if m.rawState == nil {
 					m.setNotice(noticeWarn, "请先完成初始化")
@@ -606,15 +730,31 @@ func (m *Model) openOverrideEditForm() tea.Cmd {
 	return m.openForm(af)
 }
 
+func (m Model) enabledProtocolCount() int {
+	n := 0
+	for _, p := range m.protocols {
+		if p.Enabled {
+			n++
+		}
+	}
+	return n
+}
+
 func (m *Model) openUninstallForm() tea.Cmd {
 	choice := "cancel"
+	uninstallCtx := fmt.Sprintf("当前服务: %s · 订阅服务: %s · 证书: %d 张",
+		m.coreServiceStatusLabel(),
+		m.subServiceStatusLabel(),
+		len(m.certs),
+	)
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:  "安全卸载 sing-box-aio",
-			hint:   "默认选中「取消卸载」，避免误操作；选定卸载范围后仍会进行二次确认",
-			helpID: helpFormCore,
-			width:  m.width,
-			isDark: m.hasDarkBg,
+			title:   "安全卸载 sing-box-aio",
+			context: uninstallCtx,
+			hint:    "默认选中「取消卸载」，避免误操作；选定卸载范围后仍会进行二次确认",
+			helpID:  helpFormCore,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				if choice == "cancel" {
 					return nil
@@ -632,8 +772,9 @@ func (m *Model) openUninstallForm() tea.Cmd {
 					label = "正在彻底卸载..."
 					done = "彻底卸载完成（已清空全部数据）"
 				}
-				return m.openConfirmDialog(
+				return m.openConfirmDialogWithContext(
 					title,
+					uninstallCtx,
 					desc,
 					btn,
 					"取消",
@@ -782,42 +923,66 @@ func (m Model) renderCore(w int) string {
 					binPath = orDash(m.rawState.Core.BinaryPath)
 				}
 				leftLines := []string{
-					m.theme.kv("内核版本", ver),
+					m.theme.kv("内核版本", ver+"（最低要求 1.14+）"),
 					m.theme.kv("运行状态", boolBadge(m.theme, active, "运行中", "已停止")),
 					m.theme.kv("系统状态", svcState),
 					m.theme.kv("程序路径", binPath),
 					m.theme.kv("配置路径", cfgPath),
 				}
-				leftW := mainW
+				leftW, rightW := mainW, mainW
 				if mainW >= wideBreakpoint {
-					leftW, _ = splitWidths(mainW, coreDetailRatio, 0, 0)
+					leftW, rightW = splitWidths(mainW, 0.50, 0, 0)
 				}
 				svcBtns := renderToolbarWrap(viewportContentWidth(leftW),
 					m.zones.mark("core:reload", m.theme.btnPrimary("重载配置")),
 					m.zones.mark("core:restart", m.theme.btnSecondary("重启服务")),
 					m.zones.mark("core:check", m.theme.btnSecondary("配置校验")),
 					m.zones.mark("core:upgrade", m.theme.btnSecondary("升级内核")),
-					m.zones.mark("core:self-update", m.theme.btnSecondary("更新自身")),
 				)
-				footerBlock := svcBtns + "\n" + m.theme.muted.Render("提示：停服与卸载等高危操作位于「更多操作 a」（需二次确认）")
+				leftHint := m.theme.muted.Render("影响面：升级前预检配置兼容性，完成后重启代理服务")
+				leftFooter := svcBtns + "\n" + leftHint
 				leftBody := strings.Join(leftLines, "\n")
-				if mainW >= wideBreakpoint {
-					leftBody = pinBottomInCard(leftBody, footerBlock, mainH, true)
-				} else {
-					leftBody = leftBody + "\n\n" + footerBlock
+
+				subActive := m.status != nil && m.status.Subscription.Service.Active
+				subBadge := m.theme.statusBadge("stop", m.subServiceStatusLabel())
+				if subActive {
+					subBadge = m.theme.statusBadge("run", "运行中")
 				}
 				rightLines := []string{
-					m.theme.tableHead.Render("常用运维指引"),
-					"  • 修改配置后优先选择「重载配置」，不中断已有连接",
-					"  • 变更失败时系统会自动执行静态校验并回滚至上一版本",
-					"  • 升级 sing-box 内核前会先校验配置兼容性，最低要求 1.14+",
-					"  • 更新 sing-box-aio 自身会自动校验 SHA-256，失败自动回滚",
+					m.theme.kv("当前版本", m.currentAppVersion()),
+					m.theme.kv("程序路径", m.coreBinaryPath()),
+					m.theme.kv("订阅服务", subBadge),
 					"",
-					m.theme.muted.Render("切换「运行日志」可滚动查看最近 120 行服务输出"),
+					m.theme.tableHead.Render("更新影响边界"),
+					"  • 升级 sing-box：预检配置并重启代理服务",
+					"  • 更新管理工具：校验 SHA-256 原子替换，不中断代理连接",
 				}
-				return renderSplitPanes(m.theme, mainW, mainH, coreDetailRatio,
-					paneSpec{title: "sing-box 内核与服务状态", body: leftBody, active: true},
-					paneSpec{title: "运行摘要与运维指引", body: strings.Join(rightLines, "\n")},
+				toolBtns := renderToolbarWrap(viewportContentWidth(rightW),
+					m.zones.mark("core:check-update", m.theme.btnPrimary("检查更新")),
+					m.zones.mark("core:version-switch", m.theme.btnSecondary("版本切换")),
+				)
+				rightHint := m.theme.muted.Render("提示：停服与卸载等高危操作位于「更多操作 a」（需二次确认）")
+				rightFooter := toolBtns + "\n" + rightHint
+				rightBody := strings.Join(rightLines, "\n")
+
+				if mainW >= wideBreakpoint {
+					leftBody = pinBottomInCard(leftBody, leftFooter, mainH, true)
+					rightBody = pinBottomInCard(rightBody, rightFooter, mainH, true)
+				} else {
+					leftLines = append(leftLines, svcBtns)
+					rightLines = []string{
+						m.theme.kv("当前版本", m.currentAppVersion()),
+						m.theme.kv("程序路径", m.coreBinaryPath()),
+						m.theme.kv("订阅服务", subBadge),
+						m.theme.muted.Render("边界：内核升级重启代理；工具更新校验 SHA-256 不中断连接"),
+						toolBtns,
+					}
+					leftBody = strings.Join(leftLines, "\n")
+					rightBody = strings.Join(rightLines, "\n")
+				}
+				return renderSplitPanes(m.theme, mainW, mainH, 0.50,
+					paneSpec{title: "sing-box 代理内核与服务", body: leftBody, active: true},
+					paneSpec{title: "sing-box-aio 管理工具与版本", body: rightBody},
 				)
 
 			case coreSubLogs:

@@ -855,7 +855,7 @@ func (m Model) renderWelcomeOnboarding(w int) string {
 	welcomeBtns := renderToolbar(
 		m.zones.mark("welcome:doctor", m.theme.btnSecondary("只读网络体检 d")),
 		m.zones.mark("welcome:menu", m.theme.btnSecondary("快捷菜单 a")),
-		m.zones.mark("welcome:help", m.theme.btnSecondary("查看帮助 F1/?")),
+		m.zones.mark("welcome:help", m.theme.btnSecondary("查看帮助")),
 	)
 	lines = append(lines,
 		"",

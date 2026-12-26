@@ -34,6 +34,7 @@ type actionItem struct {
 
 type activeFormOptions struct {
 	title    string
+	context  string
 	hint     string
 	helpID   string
 	kind     formKind
@@ -44,6 +45,7 @@ type activeFormOptions struct {
 
 type activeForm struct {
 	title    string
+	context  string
 	hint     string
 	helpID   string
 	kind     formKind
@@ -137,6 +139,7 @@ func newActiveFormWithOptions(opts activeFormOptions, groups ...*huh.Group) *act
 
 	return &activeForm{
 		title:       opts.title,
+		context:     strings.TrimSpace(opts.context),
 		hint:        opts.hint,
 		helpID:      helpID,
 		kind:        opts.kind,
@@ -205,6 +208,11 @@ func (m *Model) openFormFromKey(af *activeForm, triggerKey string) tea.Cmd {
 
 // openActionMenu 打开统一中文动作菜单（自研可点击列表，支持鼠标单击/滚轮、1-9 快选与 Esc 取消）。
 func (m *Model) openActionMenu(title, desc, helpID string, items []actionItem, onSelect func(string) tea.Cmd) tea.Cmd {
+	return m.openActionMenuWithContext(title, "", desc, helpID, items, onSelect)
+}
+
+// openActionMenuWithContext 打开顶部带现状摘要条的动作菜单。
+func (m *Model) openActionMenuWithContext(title, contextText, desc, helpID string, items []actionItem, onSelect func(string) tea.Cmd) tea.Cmd {
 	if len(items) == 0 {
 		m.setNotice(noticeWarn, "当前没有可执行的操作")
 		return nil
@@ -215,13 +223,9 @@ func (m *Model) openActionMenu(title, desc, helpID string, items []actionItem, o
 	themeDark := new(bool)
 	*themeDark = m.hasDarkBg
 	copied := append([]actionItem(nil), items...)
-	hint := ""
-	if strings.TrimSpace(desc) == "" {
-		hint = "↑/↓ 或滚轮选择，1-9/单击执行，Esc 取消"
-	}
 	af := &activeForm{
 		title:          title,
-		hint:           hint,
+		context:        strings.TrimSpace(contextText),
 		helpID:         helpID,
 		kind:           formKindActionMenu,
 		menuItems:      copied,
@@ -251,6 +255,11 @@ func newConfirmField(title, affirmative, negative string, value *bool) *huh.Conf
 
 // openConfirmDialog 打开统一中文安全确认框（自研可点击左对齐双按钮），危险操作请传 defaultYes=false。
 func (m *Model) openConfirmDialog(title, desc, affirmativeLabel, negativeLabel, helpID string, defaultYes bool, onConfirm func() tea.Cmd) tea.Cmd {
+	return m.openConfirmDialogWithContext(title, "", desc, affirmativeLabel, negativeLabel, helpID, defaultYes, onConfirm)
+}
+
+// openConfirmDialogWithContext 打开顶部带现状摘要条的安全确认框，危险操作请传 defaultYes=false。
+func (m *Model) openConfirmDialogWithContext(title, contextText, desc, affirmativeLabel, negativeLabel, helpID string, defaultYes bool, onConfirm func() tea.Cmd) tea.Cmd {
 	if helpID == "" {
 		helpID = helpConfirmDialog
 	}
@@ -264,6 +273,7 @@ func (m *Model) openConfirmDialog(title, desc, affirmativeLabel, negativeLabel, 
 	*themeDark = m.hasDarkBg
 	af := &activeForm{
 		title:         title,
+		context:       strings.TrimSpace(contextText),
 		helpID:        helpID,
 		kind:          formKindConfirm,
 		confirmDesc:   desc,
@@ -350,39 +360,29 @@ func (m Model) formFooterHint() string {
 	}
 	switch m.form.kind {
 	case formKindActionMenu:
-		return m.theme.hint("↑/↓", "选择") + " · " +
-			m.theme.hint("1-9/点击", "执行") + " · " +
-			m.theme.hint("F1", "帮助") + " · " +
-			m.theme.hint("Esc", "取消")
+		return m.theme.hint("↑/↓/滚轮", "移动") + " · " +
+			m.theme.hint("1-9/点击", "直达")
 	case formKindConfirm:
-		return m.theme.hint("←/→", "切换") + " · " +
-			m.theme.hint("Enter/点击", "确认") + " · " +
-			m.theme.hint("y/n", "快选") + " · " +
-			m.theme.hint("F1", "帮助") + " · " +
-			m.theme.hint("Esc", "取消")
+		return m.theme.hint("←/→/点击", "切换") + " · " +
+			m.theme.hint("y/n", "快捷确认") + " · " +
+			m.theme.hint("Enter", "提交")
 	}
 
 	if m.form.form != nil {
 		switch unwrapField(m.form.form.GetFocusedField()).(type) {
 		case *huh.Confirm:
 			return m.theme.hint("←/→/点击", "切换选项") + " · " +
-				m.theme.hint("Enter", "下一项/提交") + " · " +
-				m.theme.hint("Shift+Tab", "上一项") + " · " +
-				m.theme.hint("F1", "帮助") + " · " +
-				m.theme.hint("Esc", "取消")
+				m.theme.hint("Tab/Shift+Tab", "切字段") + " · " +
+				m.theme.hint("Enter", "确认")
 		case *huh.Input, *huh.Text:
-			return m.theme.hint("Tab/Enter", "下一项/提交") + " · " +
-				m.theme.hint("Shift+Tab", "上一项") + " · " +
+			return m.theme.hint("Tab/Shift+Tab", "切字段") + " · " +
 				m.theme.hint("点击", "聚焦") + " · " +
-				m.theme.hint("F1", "帮助") + " · " +
-				m.theme.hint("Esc", "取消")
+				m.theme.hint("Enter", "确认")
 		}
 	}
 	return m.theme.hint("↑/↓/点击", "选择") + " · " +
-		m.theme.hint("Enter", "下一项/提交") + " · " +
-		m.theme.hint("Shift+Tab", "上一项") + " · " +
-		m.theme.hint("F1", "帮助") + " · " +
-		m.theme.hint("Esc", "取消")
+		m.theme.hint("Tab/Shift+Tab", "切字段") + " · " +
+		m.theme.hint("Enter", "确认")
 }
 
 func validateNonEmpty(label string) func(string) error {
