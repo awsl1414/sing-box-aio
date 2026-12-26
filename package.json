@@ -1,6 +1,6 @@
 {
   "name": "sing-box-aio",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "All-in-one Go CLI/TUI for sing-box (>=1.14) multi-protocol management, local subscriptions, and routing, governed by rulesync + OpenSpec",
   "private": true,
   "packageManager": "pnpm@12.29.0",

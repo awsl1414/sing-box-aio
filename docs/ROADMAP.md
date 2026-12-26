@@ -46,6 +46,7 @@
 | **原生程序自更新与去弃用收敛** | 已完成 | 实现 `sbaio self-update` + Tab 6 TUI 程序自身原子更新（SHA-256 校验、切换前自检、订阅服务联动回滚）；迁移 `go.yaml.in/yaml/v3`、清除历史兼容双轨 API 与外部出口静默剥离，规范 Share URI | `self-update`、`purge-deprecated-and-compat` |
 | **双分辨率 TUI 全面响应式与一致性精修** | 已完成 | 落地长表单/帮助/窄屏页面滚动原语、精确模态框高度预算、单行非挤压通知条、日志精简与智能词边界折行、全屏 QR 弹窗与去重、深色默认主题、运行态动态菜单过滤及 CLI/TUI 跳跃与复用端口唯一真相源格式统一 | `tui-responsive-scroll-and-modals`、`tui-logs-sub-qr-and-wrap`、`tui-polish-theme-and-consistency` |
 | **二级页面上下文自包含与分组演进** | 已完成 | 补齐全仓二级表单/菜单/确认框现状摘要条、Tab 6 对称双卡先检后升更新流与同屏单点提示去重；双核策略分组正名为 `🎯 国内直连`、新增独立 `🐟 漏网之鱼` 兜底组并按需生成 `🛑 广告拦截` | `tui-context-and-upgrade-ux`、`client-proxy-groups-v2` |
+| **双端协议 UoT v2、DNS 零泄漏与 TUN 私网排除** | 已完成 | `sing-box` `NaiveProxy` 与双端 `ShadowTLS v3 + SS2022` 补齐 UDP over TCP v2；`sing-box` DNS 消除海外域名 `HTTPS`/`SOA` 等非 `A`/`AAAA` 泄漏与投毒并对称纳入 `full` 预设国内子集；`tun-in` 排除安全私网与组网网段避开 TUN/FakeIP 冲突；精简 ECH 冗余 `query_server_name` | `b44-client-protocol-dns-tun-fixes` |
 
 ---
 
@@ -53,7 +54,7 @@
 
 保持务实克制，优先围绕真实部署稳定性与用户反馈推进：
 
-1. **正式版持续演进（`v0.1.0` → `v0.1.1` → `v0.2.0` → `v0.2.1`）**：通过 GitHub Actions Release 流水线持续交付 `linux/amd64` 与 `linux/arm64` 静态二进制、SHA-256 校验和与一键安装脚本，并支持 `sbaio self-update` 原生自更新。
+1. **正式版持续演进（`v0.1.0` → `v0.1.1` → `v0.2.0` → `v0.2.1` → `v0.2.2`）**：通过 GitHub Actions Release 流水线持续交付 `linux/amd64` 与 `linux/arm64` 静态二进制、SHA-256 校验和与一键安装脚本，并支持 `sbaio self-update` 原生自更新。
 2. **多发行版实机回归矩阵**：在 Debian / Ubuntu / RHEL 系 / Alpine（`amd64` 与 `arm64`）实机上持续回归安装、防火墙隔离、服务热重载与证书同步闭环。
 3. **真实链路反馈驱动调优**：基于跨境实测与 `doctor` 反馈持续优化客户端分流预设、弱网参数引导与故障排障文案。
 4. **按需扩展进阶能力**：如确有需求，再以独立 OpenSpec 提案评估 `Snell`、`Tailscale Exit Node`、`Hysteria2 Realm`、`MASQUE` 等进阶协议或特性。
