@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -549,15 +550,30 @@ func TestRenderClientSingBoxAllProtocolsAndCloudflared(t *testing.T) {
 	if vmess["server"] != "cdn.example.com" {
 		t.Errorf("vmess server = %v, want cdn.example.com", vmess["server"])
 	}
-	// 验证 VLESS HTTPUpgrade + ECH 透传 config。
+	// 验证 VLESS HTTPUpgrade + ECH 透传 config 且省略冗余 query_server_name。
 	hu := tags["sg01-vless-hu-ech"]
 	huTLS := hu["tls"].(map[string]any)
 	ech, ok := huTLS["ech"].(map[string]any)
 	if !ok || ech["enabled"] != true {
 		t.Errorf("vless httpupgrade ech block missing: %+v", huTLS)
-	} else if cfgs, ok := ech["config"].([]any); !ok || len(cfgs) != 1 || cfgs[0] != "ech-config-base64-sample" {
-		t.Errorf("vless httpupgrade ech config mismatch: %+v", ech)
+	} else {
+		if cfgs, ok := ech["config"].([]any); !ok || len(cfgs) != 1 || cfgs[0] != "ech-config-base64-sample" {
+			t.Errorf("vless httpupgrade ech config mismatch: %+v", ech)
+		}
+		if _, hasQSN := ech["query_server_name"]; hasQSN {
+			t.Errorf("vless httpupgrade ech must omit query_server_name when inline config is set: %+v", ech)
+		}
 	}
+	assertUoTv2 := func(label string, ob map[string]any) {
+		t.Helper()
+		uot, ok := ob["udp_over_tcp"].(map[string]any)
+		if !ok || uot["enabled"] != true || int(uot["version"].(float64)) != 2 {
+			t.Errorf("%s udp_over_tcp = %+v, want {enabled:true version:2}", label, ob["udp_over_tcp"])
+		}
+	}
+	// 验证 NaiveProxy 与 ShadowTLS v3 + SS2022 均启用 UoT v2。
+	assertUoTv2("sg01-naive", tags["sg01-naive"])
+	assertUoTv2("sg01-shadowtls-ss2022", tags["sg01-shadowtls-ss2022"])
 	// 验证 ShadowTLS v3 detour 链接。
 	if tags["sg01-shadowtls-ss2022"]["detour"] != "sg01-shadowtls-ss2022-stls" {
 		t.Errorf("shadowsocks detour = %v", tags["sg01-shadowtls-ss2022"]["detour"])
@@ -830,30 +846,57 @@ func TestRenderClientPresetsCustomRulesAndSelfHosted(t *testing.T) {
 }
 
 func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
+	wantTUNExcludeV4 := []string{
+		"10.0.0.0/8",
+		"100.64.0.0/10",
+		"169.254.0.0/16",
+		"172.16.0.0/15",
+		"172.18.0.0/16",
+		"172.20.0.0/14",
+		"172.24.0.0/13",
+		"192.168.0.0/16",
+	}
+	wantTUNExcludeV4V6 := append(slices.Clone(wantTUNExcludeV4), "fe80::/10", "fd7a:115c:a1e0::/48")
+	protectedPrefixes := []netip.Prefix{
+		netip.MustParsePrefix("172.19.0.1/30"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("fdfe:dcba:9876::1/126"),
+		netip.MustParsePrefix("fc00::/18"),
+	}
+
 	presetCases := []struct {
 		preset          string
+		wantDirectSets  []string
 		wantFakeIPSets  []string
+		wantMHPolicyKey string
 		clientIPv6      bool
 		wantQueryTypes  []string
+		wantTUNExclude  []string
 		mirror          string
 		wantSBClient    string
 		wantMHProxy     string
 		hasTelegramRule bool
 	}{
 		{
-			preset:         "minimal",
-			wantFakeIPSets: []string{"proxy"},
-			clientIPv6:     true,
-			wantQueryTypes: []string{"A", "AAAA"},
-			mirror:         "github",
-			wantSBClient:   DefaultProxyHTTPClientTag,
-			wantMHProxy:    ClientGroupProxy,
+			preset:          "minimal",
+			wantDirectSets:  []string{"cn"},
+			wantFakeIPSets:  []string{"proxy"},
+			wantMHPolicyKey: "rule-set:private,cn",
+			clientIPv6:      true,
+			wantQueryTypes:  []string{"A", "AAAA"},
+			wantTUNExclude:  wantTUNExcludeV4V6,
+			mirror:          "github",
+			wantSBClient:    DefaultProxyHTTPClientTag,
+			wantMHProxy:     ClientGroupProxy,
 		},
 		{
 			preset:          "balanced",
+			wantDirectSets:  []string{"cn"},
 			wantFakeIPSets:  []string{"ai", "media", "proxy"},
+			wantMHPolicyKey: "rule-set:private,cn",
 			clientIPv6:      false,
 			wantQueryTypes:  []string{"A"},
+			wantTUNExclude:  wantTUNExcludeV4,
 			mirror:          "jsdelivr",
 			wantSBClient:    DefaultProxyHTTPClientTag,
 			wantMHProxy:     ClientGroupProxy,
@@ -861,9 +904,12 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 		},
 		{
 			preset:          "full",
+			wantDirectSets:  []string{"apple", "cn", "google", "microsoft"},
 			wantFakeIPSets:  []string{"ai", "disney", "games", "media", "netflix", "proxy", "youtube"},
+			wantMHPolicyKey: "rule-set:private,apple,cn,google,microsoft",
 			clientIPv6:      true,
 			wantQueryTypes:  []string{"A", "AAAA"},
+			wantTUNExclude:  wantTUNExcludeV4V6,
 			mirror:          "custom_url",
 			wantSBClient:    DefaultProxyHTTPClientTag,
 			wantMHProxy:     ClientGroupProxy,
@@ -871,9 +917,12 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 		},
 		{
 			preset:          "balanced",
+			wantDirectSets:  []string{"cn"},
 			wantFakeIPSets:  []string{"ai", "media", "proxy"},
+			wantMHPolicyKey: "rule-set:private,cn",
 			clientIPv6:      true,
 			wantQueryTypes:  []string{"A", "AAAA"},
+			wantTUNExclude:  wantTUNExcludeV4V6,
 			mirror:          "self-hosted",
 			wantSBClient:    DefaultHTTPClientTag,
 			wantMHProxy:     "",
@@ -913,34 +962,101 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 				t.Errorf("route.default_http_client = %v, want %q", route["default_http_client"], tc.wantSBClient)
 			}
 
-			dnsRules := sbDoc["dns"].(map[string]any)["rules"].([]any)
-			idxProxyFakeIP, idxEvalLocal := -1, -1
-			var gotFakeIPSets, gotQueryTypes []string
-			for i, item := range dnsRules {
-				m := item.(map[string]any)
-				if m["tag"] == "eval-local" && m["action"] == "evaluate" {
-					idxEvalLocal = i
+			toStringSlice := func(raw any) []string {
+				items, ok := raw.([]any)
+				if !ok {
+					return nil
 				}
-				if m["server"] == "dns-fakeip" {
-					if rawRS, ok := m["rule_set"].([]any); ok && idxProxyFakeIP == -1 {
-						idxProxyFakeIP = i
-						for _, x := range rawRS {
-							gotFakeIPSets = append(gotFakeIPSets, x.(string))
+				out := make([]string, len(items))
+				for i, x := range items {
+					out[i] = x.(string)
+				}
+				return out
+			}
+
+			// 验证 TUN 排除安全私网与组网网段，且不与 TUN 自身或 FakeIP 网段重叠。
+			var foundTUN bool
+			for _, rawIn := range sbDoc["inbounds"].([]any) {
+				in := rawIn.(map[string]any)
+				if in["tag"] == "tun-in" {
+					foundTUN = true
+					gotExclude := toStringSlice(in["route_exclude_address"])
+					if !slices.Equal(gotExclude, tc.wantTUNExclude) {
+						t.Errorf("tun-in.route_exclude_address = %v, want %v", gotExclude, tc.wantTUNExclude)
+					}
+					for _, rawCIDR := range gotExclude {
+						excl, err := netip.ParsePrefix(rawCIDR)
+						if err != nil {
+							t.Errorf("invalid route_exclude_address %q: %v", rawCIDR, err)
+							continue
 						}
-						for _, qt := range m["query_type"].([]any) {
-							gotQueryTypes = append(gotQueryTypes, qt.(string))
+						for _, prot := range protectedPrefixes {
+							if excl.Overlaps(prot) {
+								t.Errorf("route_exclude_address %s overlaps protected prefix %s", excl, prot)
+							}
 						}
 					}
 				}
 			}
-			if idxEvalLocal == -1 || idxProxyFakeIP == -1 || idxProxyFakeIP >= idxEvalLocal {
+			if !foundTUN {
+				t.Fatalf("tun-in inbound not found")
+			}
+
+			dnsRules := sbDoc["dns"].(map[string]any)["rules"].([]any)
+			idxDirectLocal, idxProxyFakeIP, idxProxyRemote, idxEvalLocal := -1, -1, -1, -1
+			var gotDirectSets, gotFakeIPSets, gotProxyRemoteSets, gotQueryTypes, gotEvalQueryTypes []string
+			for i, item := range dnsRules {
+				m := item.(map[string]any)
+				if m["tag"] == "eval-local" && m["action"] == "evaluate" {
+					idxEvalLocal = i
+					gotEvalQueryTypes = toStringSlice(m["query_type"])
+				}
+				if m["server"] == "dns-local" {
+					if rs := toStringSlice(m["rule_set"]); slices.Contains(rs, "cn") {
+						idxDirectLocal = i
+						gotDirectSets = rs
+					}
+				}
+				if m["server"] == "dns-fakeip" {
+					if rs := toStringSlice(m["rule_set"]); len(rs) > 0 && idxProxyFakeIP == -1 {
+						idxProxyFakeIP = i
+						gotFakeIPSets = rs
+						gotQueryTypes = toStringSlice(m["query_type"])
+					}
+				}
+				if m["server"] == "dns-remote" {
+					if rs := toStringSlice(m["rule_set"]); len(rs) > 0 && idxProxyRemote == -1 {
+						idxProxyRemote = i
+						gotProxyRemoteSets = rs
+						if _, hasQT := m["query_type"]; hasQT {
+							t.Errorf("proxy domain dns-remote rule must not restrict query_type: %+v", m)
+						}
+					}
+				}
+			}
+			if idxEvalLocal == -1 || idxDirectLocal == -1 || idxDirectLocal >= idxEvalLocal {
+				t.Fatalf("direct domain dns-local rule (%d) must appear before eval-local (%d)", idxDirectLocal, idxEvalLocal)
+			}
+			if !slices.Equal(gotDirectSets, tc.wantDirectSets) {
+				t.Errorf("dns direct rule_set = %v, want %v", gotDirectSets, tc.wantDirectSets)
+			}
+			if idxProxyFakeIP == -1 || idxProxyFakeIP >= idxEvalLocal {
 				t.Fatalf("proxy domain fakeip dns rule (%d) must appear before eval-local (%d)", idxProxyFakeIP, idxEvalLocal)
+			}
+			if idxProxyRemote != idxProxyFakeIP+1 {
+				t.Fatalf("proxy domain dns-remote rule (%d) must immediately follow fakeip rule (%d)", idxProxyRemote, idxProxyFakeIP)
 			}
 			if !slices.Equal(gotFakeIPSets, tc.wantFakeIPSets) {
 				t.Errorf("dns fakeip rule_set = %v, want %v", gotFakeIPSets, tc.wantFakeIPSets)
 			}
+			if !slices.Equal(gotProxyRemoteSets, tc.wantFakeIPSets) {
+				t.Errorf("dns proxy remote rule_set = %v, want %v", gotProxyRemoteSets, tc.wantFakeIPSets)
+			}
 			if !slices.Equal(gotQueryTypes, tc.wantQueryTypes) {
 				t.Errorf("dns fakeip query_type = %v, want %v", gotQueryTypes, tc.wantQueryTypes)
+			}
+			if !slices.Equal(gotEvalQueryTypes, tc.wantQueryTypes) {
+				t.Errorf("dns eval-local query_type = %v, want %v", gotEvalQueryTypes, tc.wantQueryTypes)
 			}
 
 			// 验证 route.rules 仅在预设 cnip 前插入 action: resolve, server: dns-local，不在自定义规则前提前插入。
@@ -1011,7 +1127,10 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 			assertYAMLStringSlice("dns.direct-nameserver", dns["direct-nameserver"], wantDomesticDoH)
 			assertYAMLStringSlice("dns.nameserver", dns["nameserver"], wantOverseasDoH)
 			policy := dns["nameserver-policy"].(map[string]any)
-			assertYAMLStringSlice("dns.nameserver-policy[rule-set:private,cn]", policy["rule-set:private,cn"], wantDomesticDoH)
+			if len(policy) != 1 {
+				t.Errorf("mihomo dns.nameserver-policy expected 1 entry, got %+v", policy)
+			}
+			assertYAMLStringSlice("dns.nameserver-policy["+tc.wantMHPolicyKey+"]", policy[tc.wantMHPolicyKey], wantDomesticDoH)
 
 			providers := mh["rule-providers"].(map[string]any)
 			for name, rawProv := range providers {
@@ -1883,8 +2002,15 @@ func TestManagedCertPublicCAZeroPinningAndSNIDerivation(t *testing.T) {
 				if _, hasPin := tlsObj["certificate_public_key_sha256"]; hasPin {
 					t.Errorf("sing-box vless-hu must omit certificate_public_key_sha256 for CA cert")
 				}
-				if ech, ok := tlsObj["ech"].(map[string]any); ok && ech["query_server_name"] != wantSNI {
-					t.Errorf("sing-box vless-hu ech.query_server_name = %v, want %q", ech["query_server_name"], wantSNI)
+				if ech, ok := tlsObj["ech"].(map[string]any); !ok {
+					t.Errorf("sing-box vless-hu tls.ech missing: %+v", tlsObj)
+				} else {
+					if ech["query_server_name"] != wantSNI {
+						t.Errorf("sing-box vless-hu ech.query_server_name = %v, want %q", ech["query_server_name"], wantSNI)
+					}
+					if _, hasCfg := ech["config"]; hasCfg {
+						t.Errorf("sing-box vless-hu must omit ech.config when ECHConfig is empty: %+v", ech)
+					}
 				}
 				checkedSB["vless_hu"] = true
 			}
@@ -2240,5 +2366,38 @@ func TestRenderClientMihomoNaiveProxy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRenderClientMihomoShadowTLSSS2022UoT(t *testing.T) {
+	st := makeFullClientTestState(t)
+	st.Protocols.ShadowTLSSS2022.Enabled = true
+
+	raw, err := RenderClientMihomo(st, ClientRenderOptions{Protocols: []string{"shadowtls_ss2022"}})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo: %v", err)
+	}
+	var mh map[string]any
+	if err := yaml.Unmarshal(raw, &mh); err != nil {
+		t.Fatalf("yaml.Unmarshal: %v", err)
+	}
+	assertMihomoNoDanglingRefs(t, mh)
+
+	proxies, _ := mh["proxies"].([]any)
+	if len(proxies) != 1 {
+		t.Fatalf("expected 1 shadowtls_ss2022 proxy, got %d (%+v)", len(proxies), proxies)
+	}
+	p := proxies[0].(map[string]any)
+	if p["type"] != "ss" || p["plugin"] != "shadow-tls" {
+		t.Fatalf("unexpected proxy type/plugin: %+v", p)
+	}
+	if p["udp"] != true {
+		t.Errorf("shadowtls_ss2022 udp = %v, want true", p["udp"])
+	}
+	if p["udp-over-tcp"] != true {
+		t.Errorf("shadowtls_ss2022 udp-over-tcp = %v, want true", p["udp-over-tcp"])
+	}
+	if p["udp-over-tcp-version"] != 2 {
+		t.Errorf("shadowtls_ss2022 udp-over-tcp-version = %v, want 2", p["udp-over-tcp-version"])
 	}
 }

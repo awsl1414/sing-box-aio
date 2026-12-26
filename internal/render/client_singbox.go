@@ -60,18 +60,32 @@ func RenderClientSingBox(st *state.State, opts ClientRenderOptions) ([]byte, err
 
 func buildClientSingBoxInbounds(st *state.State) []map[string]any {
 	tunAddrs := []string{"172.19.0.1/30"}
+	// 排除私网与非物理组网网段，防止 auto_detect_interface 将内网/VPN 流量强绑至物理默认网卡；
+	// 刻意跳过 172.19.0.0/16 与 fc00::/7 整体，避开 TUN 自身地址及 FakeIP 网段。
+	excludeAddrs := []string{
+		"10.0.0.0/8",
+		"100.64.0.0/10",
+		"169.254.0.0/16",
+		"172.16.0.0/15",
+		"172.18.0.0/16",
+		"172.20.0.0/14",
+		"172.24.0.0/13",
+		"192.168.0.0/16",
+	}
 	if isClientIPv6Enabled(st) {
 		tunAddrs = append(tunAddrs, "fdfe:dcba:9876::1/126")
+		excludeAddrs = append(excludeAddrs, "fe80::/10", "fd7a:115c:a1e0::/48")
 	}
 	return []map[string]any{
 		{
 			// sing-box 1.14+ TUN 省略 stack 字段以启用内置高性能 TCP/IP 栈。
-			"type":         "tun",
-			"tag":          "tun-in",
-			"address":      tunAddrs,
-			"auto_route":   true,
-			"strict_route": true,
-			"mtu":          1400,
+			"type":                  "tun",
+			"tag":                   "tun-in",
+			"address":               tunAddrs,
+			"auto_route":            true,
+			"strict_route":          true,
+			"route_exclude_address": excludeAddrs,
+			"mtu":                   1400,
 		},
 		{
 			"type":        "mixed",
@@ -107,24 +121,33 @@ func buildClientSingBoxDNS(st *state.State) map[string]any {
 		fakeIPQueryTypes = []string{"A", "AAAA"}
 	}
 	rules = append(rules, map[string]any{
-		"rule_set": []string{"cn"},
+		"rule_set": collectClientDirectDomainRuleSets(st),
 		"action":   "route",
 		"server":   "dns-local",
 	})
-	// 已知海外域名规则集直接返回 FakeIP，避免先发往国内本地 DNS 造成泄漏与额外延迟。
+	// 已知海外域名 A/AAAA 直接返回 FakeIP，其余查询类型（HTTPS/SVCB/SOA/TXT 等）直走远端 DNS，避免泄漏至国内本地 DNS。
 	if proxyDomainSets := collectClientProxyDomainRuleSets(st); len(proxyDomainSets) > 0 {
-		rules = append(rules, map[string]any{
-			"rule_set":   proxyDomainSets,
-			"query_type": fakeIPQueryTypes,
-			"action":     "route",
-			"server":     "dns-fakeip",
-		})
+		rules = append(rules,
+			map[string]any{
+				"rule_set":   proxyDomainSets,
+				"query_type": fakeIPQueryTypes,
+				"action":     "route",
+				"server":     "dns-fakeip",
+			},
+			map[string]any{
+				"rule_set": proxyDomainSets,
+				"action":   "route",
+				"server":   "dns-remote",
+			},
+		)
 	}
+	// 仅对 A/AAAA 查询执行本地 DNS 试探；未知域名的非 A/AAAA 查询直接落入 final: dns-remote。
 	rules = append(rules,
 		map[string]any{
-			"action": "evaluate",
-			"server": "dns-local",
-			"tag":    "eval-local",
+			"query_type": fakeIPQueryTypes,
+			"action":     "evaluate",
+			"server":     "dns-local",
+			"tag":        "eval-local",
 		},
 		map[string]any{
 			"match_response": "eval-local",
@@ -352,7 +375,11 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 				"username":    cfg.Username,
 				"password":    cfg.Password,
 				"quic":        cfg.QUIC,
-				"tls":         buildClientTLS(sni, pin, nil),
+				"udp_over_tcp": map[string]any{
+					"enabled": true,
+					"version": 2,
+				},
+				"tls": buildClientTLS(sni, pin, nil),
 			})
 		}
 	}
@@ -384,6 +411,10 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 				"method":   cfg.SSMethod,
 				"password": cfg.SSPassword,
 				"detour":   stlsTag,
+				"udp_over_tcp": map[string]any{
+					"enabled": true,
+					"version": 2,
+				},
 			})
 		}
 	}
@@ -412,8 +443,8 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 				}
 				if cfgs := parseECHKeyLines(cfg.ECHConfig); len(cfgs) > 0 {
 					ech["config"] = cfgs
-				}
-				if sni != "" {
+				} else if sni != "" {
+					// 已提供内联 ech.config 时不再输出冗余的 query_server_name。
 					ech["query_server_name"] = sni
 				}
 				tls["ech"] = ech
