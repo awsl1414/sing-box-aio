@@ -31,12 +31,12 @@ func TestPortConflictDetectionAndForce(t *testing.T) {
 	}
 
 	// TCP 宿主机占用拦截
-	if _, err := env.svc.PortSet(ctx, "anytls", 19001); err == nil || app.AsAppError(err).Code != "port_in_use" {
+	if _, err := env.svc.PortSet(ctx, "anytls", 19001, PortSetOptions{}); err == nil || app.AsAppError(err).Code != "port_in_use" {
 		t.Fatalf("expected port_in_use for occupied TCP port 19001, got %v", err)
 	}
 
 	// UDP 宿主机占用拦截（hysteria2 使用 UDP）
-	if _, err := env.svc.PortSet(ctx, "hysteria2", 19002); err == nil || app.AsAppError(err).Code != "port_in_use" {
+	if _, err := env.svc.PortSet(ctx, "hysteria2", 19002, PortSetOptions{}); err == nil || app.AsAppError(err).Code != "port_in_use" {
 		t.Fatalf("expected port_in_use for occupied UDP port 19002, got %v", err)
 	}
 
@@ -47,16 +47,16 @@ func TestPortConflictDetectionAndForce(t *testing.T) {
 	}
 	ownPort := st.Protocols.AnyTLS.Port
 	occupied["tcp"][ownPort] = true
-	if _, err := env.svc.PortSet(ctx, "anytls", ownPort); err != nil {
+	if _, err := env.svc.PortSet(ctx, "anytls", ownPort, PortSetOptions{}); err != nil {
 		t.Fatalf("expected self port %d to be exempted, got %v", ownPort, err)
 	}
 
 	// Force 跳过宿主机占用检测，但仍拦截 state.json 内同传输层冲突
-	if _, err := env.svc.PortSetWithOptions(ctx, "anytls", 19001, PortSetOptions{Force: true}); err != nil {
+	if _, err := env.svc.PortSet(ctx, "anytls", 19001, PortSetOptions{Force: true}); err != nil {
 		t.Fatalf("expected --force to bypass host occupancy check, got %v", err)
 	}
 	vlessPort := st.Protocols.VLESSReality.Port
-	if _, err := env.svc.PortSetWithOptions(ctx, "anytls", vlessPort, PortSetOptions{Force: true}); err == nil || app.AsAppError(err).Code != "port_in_use" {
+	if _, err := env.svc.PortSet(ctx, "anytls", vlessPort, PortSetOptions{Force: true}); err == nil || app.AsAppError(err).Code != "port_in_use" {
 		t.Fatalf("expected state conflict with vless_reality port %d even with force, got %v", vlessPort, err)
 	}
 
@@ -64,12 +64,12 @@ func TestPortConflictDetectionAndForce(t *testing.T) {
 	st, _ = env.store.Load()
 	tuicPort := st.Protocols.TUICv5.Port
 	occupied["udp"][tuicPort] = true
-	if _, err := env.svc.ProtoEnable(ctx, "tuic_v5"); err == nil || app.AsAppError(err).Code != "port_in_use" {
+	if _, err := env.svc.ProtoEnable(ctx, "tuic_v5", ProtoEnableOptions{}); err == nil || app.AsAppError(err).Code != "port_in_use" {
 		t.Fatalf("expected port_in_use enabling tuic_v5 on occupied UDP port %d, got %v", tuicPort, err)
 	}
-	res, err := env.svc.ProtoEnableWithOptions(ctx, "tuic_v5", ProtoEnableOptions{RandomPort: true})
+	res, err := env.svc.ProtoEnable(ctx, "tuic_v5", ProtoEnableOptions{RandomPort: true})
 	if err != nil {
-		t.Fatalf("expected ProtoEnableWithOptions RandomPort to succeed, got %v", err)
+		t.Fatalf("expected ProtoEnable RandomPort to succeed, got %v", err)
 	}
 	if len(res.Warnings) == 0 {
 		t.Fatalf("expected fallback warning when random port assigned on enable")
@@ -94,7 +94,7 @@ func TestPortConflictDetectionAndForce(t *testing.T) {
 	if err := env.store.Save(st); err != nil {
 		t.Fatalf("save state: %v", err)
 	}
-	if _, err := env.svc.ProtoEnable(ctx, "naive"); err == nil || app.AsAppError(err).Code != "port_in_use" {
+	if _, err := env.svc.ProtoEnable(ctx, "naive", ProtoEnableOptions{}); err == nil || app.AsAppError(err).Code != "port_in_use" {
 		t.Fatalf("expected naive+QUIC enable to reject occupied UDP port 19002, got %v", err)
 	}
 }
@@ -133,7 +133,7 @@ func TestRandomPortAllocationAndCDNWarnings(t *testing.T) {
 	}
 
 	// vless_httpupgrade_ech 非标准端口返回非阻断 warning
-	applyRes, err := env.svc.PortSet(ctx, "vless_httpupgrade_ech", 15555)
+	applyRes, err := env.svc.PortSet(ctx, "vless_httpupgrade_ech", 15555, PortSetOptions{})
 	if err != nil {
 		t.Fatalf("PortSet non-standard CDN port should succeed: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestRandomPortAllocationAndCDNWarnings(t *testing.T) {
 	}
 
 	// vmess_ws 仅在配置了 CDNHost/CDNAddresses 时返回 warning
-	applyRes, err = env.svc.PortSet(ctx, "vmess_ws", 15556)
+	applyRes, err = env.svc.PortSet(ctx, "vmess_ws", 15556, PortSetOptions{})
 	if err != nil {
 		t.Fatalf("PortSet vmess_ws: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestRandomPortAllocationAndCDNWarnings(t *testing.T) {
 	if err := env.store.Save(st); err != nil {
 		t.Fatalf("save state: %v", err)
 	}
-	applyRes, err = env.svc.PortSet(ctx, "vmess_ws", 15557)
+	applyRes, err = env.svc.PortSet(ctx, "vmess_ws", 15557, PortSetOptions{})
 	if err != nil {
 		t.Fatalf("PortSet vmess_ws with CDN: %v", err)
 	}

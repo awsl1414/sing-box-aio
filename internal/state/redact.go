@@ -9,7 +9,6 @@ import (
 var sensitiveOptionKeys = map[string]struct{}{
 	"uuid":           {},
 	"private_key":    {},
-	"preshared_key":  {},
 	"pre_shared_key": {},
 	"obfs_password":  {},
 	"secret":         {},

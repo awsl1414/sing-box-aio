@@ -341,10 +341,6 @@ func TestCLIBackwardCompatibleAliases(t *testing.T) {
 		mustOK(t, code, out, errOut, "outbound "+alias)
 	}
 
-	// proto enable --random 兼容别名
-	code, out, errOut := env.exec("proto", "enable", "tuic_v5", "--random", "--cdn-port", "--json")
-	mustOK(t, code, out, errOut, "proto enable --random")
-
 	// sub show --format 的 sing-box / singbox / clash 别名仍归一化为标准 JSON format 值
 	for _, tc := range []struct {
 		input string

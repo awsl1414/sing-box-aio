@@ -149,16 +149,8 @@ func (r subServerReloadRefresher) Refresh(ctx context.Context, st *state.State) 
 	return nil
 }
 
-// NewWiredService 返回装配了默认订阅渲染器与订阅服务重载触发器的生产 Service 实例。
-func NewWiredService(statePath string) *Service {
-	s := NewDefaultService(statePath)
-	s.deps.SubRenderer = DefaultSubscriptionRenderer{}
-	s.deps.SubRefresher = subServerReloadRefresher{svcMgr: s.deps.ServiceManager}
-	return s
-}
-
-// SubServerSetTLSWithCertRef 配置订阅服务 TLS 模式、cert_ref 与可选对外公网 URL。
-func (s *Service) SubServerSetTLSWithCertRef(ctx context.Context, mode, certRef, publicURL string) (*SubServerActionResult, error) {
+// SubServerSetTLS 配置订阅服务 TLS 模式、cert_ref 与可选对外公网 URL。
+func (s *Service) SubServerSetTLS(ctx context.Context, mode, certRef, publicURL string) (*SubServerActionResult, error) {
 	st, err := s.loadState()
 	if err != nil {
 		return nil, err
@@ -196,25 +188,14 @@ func (s *Service) SubServerSetTLSWithCertRef(ctx context.Context, mode, certRef,
 	return s.applySubServerChange(ctx, st, action)
 }
 
-// ProtoSetExtendedOptions 覆盖全部 8 协议可调参数（含 uuid/password/username/stls-password/ss-password 与同步启用）。
-type ProtoSetExtendedOptions struct {
-	ProtoSetOptions
-	UUID         *string
-	Password     *string
-	Username     *string
-	STLSPassword *string
-	SSPassword   *string
-	Enable       bool
-}
-
-// ProtoSetExtended 修改指定协议任意可调参数（含凭据字段）并原子生效。
-func (s *Service) ProtoSetExtended(ctx context.Context, name string, opts ProtoSetExtendedOptions) (*ApplyResult, error) {
+// ProtoSet 修改指定协议任意可调参数（含凭据字段与可选同步启用）并原子生效。
+func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOptions) (*ApplyResult, error) {
 	st, err := s.loadState()
 	if err != nil {
 		return nil, err
 	}
 	proto := strings.TrimSpace(strings.ToLower(name))
-	if err := rejectNonApplicablePoorNetOpts(proto, opts.ProtoSetOptions); err != nil {
+	if err := rejectNonApplicablePoorNetOpts(proto, opts); err != nil {
 		return nil, err
 	}
 	oldPort, wasEnabled, ok := protocolPortAndEnabled(st, proto)

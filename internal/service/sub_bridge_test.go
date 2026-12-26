@@ -79,16 +79,16 @@ func TestSubServerReloadRefresher(t *testing.T) {
 	}
 }
 
-func TestSubServerSetTLSWithCertRef(t *testing.T) {
+func TestSubServerSetTLS(t *testing.T) {
 	env := newTestEnv(t, true)
 	ctx := context.Background()
 
 	// cert_ref 缺少标签
-	if _, err := env.svc.SubServerSetTLSWithCertRef(ctx, "cert_ref", "", ""); app.ExitCodeOf(err) != app.ExitValidation {
+	if _, err := env.svc.SubServerSetTLS(ctx, "cert_ref", "", ""); app.ExitCodeOf(err) != app.ExitValidation {
 		t.Fatalf("expected ExitValidation for empty cert_ref, got %d", app.ExitCodeOf(err))
 	}
 	// 无效模式
-	if _, err := env.svc.SubServerSetTLSWithCertRef(ctx, "bogus", "", ""); app.ExitCodeOf(err) != app.ExitValidation {
+	if _, err := env.svc.SubServerSetTLS(ctx, "bogus", "", ""); app.ExitCodeOf(err) != app.ExitValidation {
 		t.Fatalf("expected ExitValidation for invalid tls_mode, got %d", app.ExitCodeOf(err))
 	}
 
@@ -103,25 +103,25 @@ func TestSubServerSetTLSWithCertRef(t *testing.T) {
 	})
 	_ = env.store.Save(st)
 
-	res, err := env.svc.SubServerSetTLSWithCertRef(ctx, "cert_ref", "edge-cert", "https://sub.test")
+	res, err := env.svc.SubServerSetTLS(ctx, "cert_ref", "edge-cert", "https://sub.test")
 	if err != nil {
-		t.Fatalf("SubServerSetTLSWithCertRef cert_ref failed: %v", err)
+		t.Fatalf("SubServerSetTLS cert_ref failed: %v", err)
 	}
 	if res.Config.TLSMode != "cert_ref" || res.Config.CertRef != "edge-cert" || res.Config.PublicURL != "https://sub.test" {
 		t.Fatalf("unexpected subserver config: %+v", res.Config)
 	}
 
 	// 切回 behind_proxy 清空 cert_ref
-	res, err = env.svc.SubServerSetTLSWithCertRef(ctx, "behind_proxy", "", "https://proxy.test")
+	res, err = env.svc.SubServerSetTLS(ctx, "behind_proxy", "", "https://proxy.test")
 	if err != nil {
-		t.Fatalf("SubServerSetTLSWithCertRef behind_proxy failed: %v", err)
+		t.Fatalf("SubServerSetTLS behind_proxy failed: %v", err)
 	}
 	if res.Config.TLSMode != "behind_proxy" || res.Config.CertRef != "" {
 		t.Fatalf("expected cert_ref cleared, got %+v", res.Config)
 	}
 }
 
-func TestProtoSetExtendedAndResetAll(t *testing.T) {
+func TestProtoSetAndResetAll(t *testing.T) {
 	env := newTestEnv(t, true)
 	ctx := context.Background()
 
@@ -132,20 +132,20 @@ func TestProtoSetExtendedAndResetAll(t *testing.T) {
 	// 覆盖 8 协议扩展字段
 	cases := []struct {
 		name string
-		opts ProtoSetExtendedOptions
+		opts ProtoSetOptions
 	}{
-		{"vless_reality", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(1443), SNI: str("www.apple.com")}, UUID: str("11111111-1111-4111-8111-111111111111")}},
-		{"hysteria2", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(18444), ObfsType: str("gecko"), ObfsPassword: str("obfs-pw"), BBRProfile: str("standard"), HopIntervalMax: str("45s")}, Password: str("hy2-pw")}},
-		{"anytls", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(28444)}, Password: str("anytls-pw")}},
-		{"tuic_v5", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(38444)}, UUID: str("22222222-2222-4222-8222-222222222222"), Password: str("tuic-pw")}},
-		{"vmess_ws", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(8081), Path: str("/vws"), TLS: flag(true), CDNHost: str("cdn.example.com"), CDNAddresses: &[]string{"1.1.1.1"}}, UUID: str("33333333-3333-4333-8333-333333333333")}},
-		{"naive", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(48444), QUIC: flag(true)}, Username: str("alice"), Password: str("naive-pw")}},
-		{"shadowtls_ss2022", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(58444), SNI: str("www.microsoft.com"), SSMethod: str("2022-blake3-aes-128-gcm")}, STLSPassword: str("stls-pw"), SSPassword: str("ss-pw")}},
-		{"vless_httpupgrade_ech", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(2083), Path: str("/ehu"), ECHEnabled: flag(true), CDNHost: str("ech.example.com"), CDNAddresses: &[]string{"cloudflare-ech.com"}}, UUID: str("44444444-4444-4444-8444-444444444444")}},
+		{"vless_reality", ProtoSetOptions{Port: num(1443), SNI: str("www.apple.com"), UUID: str("11111111-1111-4111-8111-111111111111")}},
+		{"hysteria2", ProtoSetOptions{Port: num(18444), ObfsType: str("gecko"), ObfsPassword: str("obfs-pw"), BBRProfile: str("standard"), HopIntervalMax: str("45s"), Password: str("hy2-pw")}},
+		{"anytls", ProtoSetOptions{Port: num(28444), Password: str("anytls-pw")}},
+		{"tuic_v5", ProtoSetOptions{Port: num(38444), UUID: str("22222222-2222-4222-8222-222222222222"), Password: str("tuic-pw")}},
+		{"vmess_ws", ProtoSetOptions{Port: num(8081), Path: str("/vws"), TLS: flag(true), CDNHost: str("cdn.example.com"), CDNAddresses: &[]string{"1.1.1.1"}, UUID: str("33333333-3333-4333-8333-333333333333")}},
+		{"naive", ProtoSetOptions{Port: num(48444), QUIC: flag(true), Username: str("alice"), Password: str("naive-pw")}},
+		{"shadowtls_ss2022", ProtoSetOptions{Port: num(58444), SNI: str("www.microsoft.com"), SSMethod: str("2022-blake3-aes-128-gcm"), STLSPassword: str("stls-pw"), SSPassword: str("ss-pw")}},
+		{"vless_httpupgrade_ech", ProtoSetOptions{Port: num(2083), Path: str("/ehu"), ECHEnabled: flag(true), CDNHost: str("ech.example.com"), CDNAddresses: &[]string{"cloudflare-ech.com"}, UUID: str("44444444-4444-4444-8444-444444444444")}},
 	}
 	for _, tc := range cases {
-		if _, err := env.svc.ProtoSetExtended(ctx, tc.name, tc.opts); err != nil {
-			t.Fatalf("ProtoSetExtended(%s) failed: %v", tc.name, err)
+		if _, err := env.svc.ProtoSet(ctx, tc.name, tc.opts); err != nil {
+			t.Fatalf("ProtoSet(%s) failed: %v", tc.name, err)
 		}
 	}
 
@@ -159,10 +159,10 @@ func TestProtoSetExtendedAndResetAll(t *testing.T) {
 	}
 
 	// 未知协议与非法端口
-	if _, err := env.svc.ProtoSetExtended(ctx, "unknown", ProtoSetExtendedOptions{}); app.ExitCodeOf(err) != app.ExitNotFound {
+	if _, err := env.svc.ProtoSet(ctx, "unknown", ProtoSetOptions{}); app.ExitCodeOf(err) != app.ExitNotFound {
 		t.Fatalf("expected ExitNotFound for unknown proto, got %d", app.ExitCodeOf(err))
 	}
-	if _, err := env.svc.ProtoSetExtended(ctx, "anytls", ProtoSetExtendedOptions{ProtoSetOptions: ProtoSetOptions{Port: num(99999)}}); app.ExitCodeOf(err) != app.ExitValidation {
+	if _, err := env.svc.ProtoSet(ctx, "anytls", ProtoSetOptions{Port: num(99999)}); app.ExitCodeOf(err) != app.ExitValidation {
 		t.Fatalf("expected ExitValidation for invalid port, got %d", app.ExitCodeOf(err))
 	}
 

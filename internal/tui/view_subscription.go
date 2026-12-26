@@ -322,7 +322,7 @@ func (m *Model) openSubTLSForm() tea.Cmd {
 			isDark: m.hasDarkBg,
 			onSubmit: func() tea.Cmd {
 				return m.runAction("正在更新订阅加密方式...", "订阅加密模式已更新为 "+mode, true, func(ctx context.Context) error {
-					_, err := m.svc.SubServerSetTLSWithCertRef(ctx, mode, strings.TrimSpace(certRef), strings.TrimSpace(publicURL))
+					_, err := m.svc.SubServerSetTLS(ctx, mode, strings.TrimSpace(certRef), strings.TrimSpace(publicURL))
 					return err
 				})
 			},

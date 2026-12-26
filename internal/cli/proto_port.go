@@ -80,10 +80,9 @@ func newProtoToggleCommand(opts *Options, enable bool) *cobra.Command {
 		action = "启用协议"
 	}
 	var (
-		randomPort  bool
-		randomAlias bool
-		preferCDN   bool
-		force       bool
+		randomPort bool
+		preferCDN  bool
+		force      bool
 	)
 	cmd := &cobra.Command{
 		Use:   use,
@@ -96,9 +95,9 @@ func newProtoToggleCommand(opts *Options, enable bool) *cobra.Command {
 				err error
 			)
 			if enable {
-				res, err = svc.ProtoEnableWithOptions(cmd.Context(), args[0], service.ProtoEnableOptions{
+				res, err = svc.ProtoEnable(cmd.Context(), args[0], service.ProtoEnableOptions{
 					Force:      force,
-					RandomPort: randomPort || randomAlias,
+					RandomPort: randomPort,
 					PreferCDN:  preferCDN,
 				})
 			} else {
@@ -112,8 +111,7 @@ func newProtoToggleCommand(opts *Options, enable bool) *cobra.Command {
 	}
 	if enable {
 		cmd.Flags().BoolVar(&randomPort, "random-port", false, "原端口被占用时自动分配随机空闲端口")
-		cmd.Flags().BoolVar(&randomAlias, "random", false, "自动分配随机空闲端口（--random-port 的等价别名）")
-		cmd.Flags().BoolVar(&preferCDN, "cdn-port", false, "配合 --random-port / --random 优先挑选 Cloudflare CDN 标准端口")
+		cmd.Flags().BoolVar(&preferCDN, "cdn-port", false, "配合 --random-port 优先挑选 Cloudflare CDN 标准端口")
 		cmd.Flags().BoolVar(&force, "force", false, "跳过宿主机实时端口占用检测")
 	}
 	return cmd
@@ -154,7 +152,7 @@ func newProtoSetCommand(opts *Options) *cobra.Command {
 		Args:  exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			f := cmd.Flags()
-			var req service.ProtoSetExtendedOptions
+			var req service.ProtoSetOptions
 			if f.Changed("port") {
 				req.Port = &port
 			}
@@ -230,7 +228,7 @@ func newProtoSetCommand(opts *Options) *cobra.Command {
 			}
 			req.Enable = enableNow
 
-			res, err := opts.service().ProtoSetExtended(cmd.Context(), args[0], req)
+			res, err := opts.service().ProtoSet(cmd.Context(), args[0], req)
 			if err != nil {
 				return err
 			}
@@ -398,7 +396,7 @@ func newPortSetCommand(opts *Options) *cobra.Command {
 			if err != nil {
 				return app.UsageError("invalid_port", fmt.Sprintf("端口号必须是整数: %q", args[1]), err)
 			}
-			res, err := opts.service().PortSetWithOptions(cmd.Context(), proto, port, service.PortSetOptions{Force: force})
+			res, err := opts.service().PortSet(cmd.Context(), proto, port, service.PortSetOptions{Force: force})
 			if err != nil {
 				return err
 			}

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/awsl1414/sing-box-aio/internal/routing"
 	"github.com/awsl1414/sing-box-aio/internal/state"
@@ -59,7 +59,7 @@ type mihomoRuleProvider struct {
 	Interval int    `yaml:"interval"`
 }
 
-// RenderClientMihomo 基于 gopkg.in/yaml.v3 从单一事实状态渲染结构化 Mihomo Meta YAML 配置。
+// RenderClientMihomo 基于 go.yaml.in/yaml/v3 从单一事实状态渲染结构化 Mihomo Meta YAML 配置。
 // 所有 rule-providers 均为二进制 .mrs 格式，镜像与 routing.ResolveRuleset 保持同源。
 func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, error) {
 	if err := validateClientState(st); err != nil {
@@ -201,14 +201,6 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 			if cfg.Obfs.Type != "" && cfg.Obfs.Password != "" {
 				p["obfs"] = cfg.Obfs.Type
 				p["obfs-password"] = cfg.Obfs.Password
-				if cfg.Obfs.Type == "gecko" {
-					if cfg.Obfs.MinPacketSize > 0 {
-						p["obfs-min-packet-size"] = cfg.Obfs.MinPacketSize
-					}
-					if cfg.Obfs.MaxPacketSize > 0 {
-						p["obfs-max-packet-size"] = cfg.Obfs.MaxPacketSize
-					}
-				}
 			}
 			if cfg.UpMbps > 0 && cfg.DownMbps > 0 {
 				p["up"] = fmt.Sprintf("%d Mbps", cfg.UpMbps)

@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/awsl1414/sing-box-aio/internal/cert"
 	"github.com/awsl1414/sing-box-aio/internal/state"

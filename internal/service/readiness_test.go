@@ -51,7 +51,7 @@ func TestProtocolReadinessGateAndSetEnable(t *testing.T) {
 
 	// 未配置的 3 个协议直接启用必须返回 protocol_not_ready 且不落盘 enabled=true。
 	for _, name := range []string{"naive", "vmess_ws", "vless_httpupgrade_ech"} {
-		_, err := env.svc.ProtoEnable(ctx, name)
+		_, err := env.svc.ProtoEnable(ctx, name, ProtoEnableOptions{})
 		if err == nil {
 			t.Fatalf("expected ProtoEnable(%s) to fail when not ready", name)
 		}
@@ -89,24 +89,27 @@ func TestProtocolReadinessGateAndSetEnable(t *testing.T) {
 		t.Fatalf("naive should be needs_config and needs_domain_cert: %+v", byName["naive"])
 	}
 
-	// ProtoSetExtended 带 Enable=true 但条件仍不满足时拒绝且不保存。
+	// ProtoSet 带 Enable=true 但条件仍不满足时拒绝且不保存。
 	badTLS := true
 	emptyCert := ""
-	if _, err := env.svc.ProtoSetExtended(ctx, "vmess_ws", ProtoSetExtendedOptions{
-		ProtoSetOptions: ProtoSetOptions{TLS: &badTLS, CertRef: &emptyCert},
-		Enable:          true,
+	if _, err := env.svc.ProtoSet(ctx, "vmess_ws", ProtoSetOptions{
+		TLS:     &badTLS,
+		CertRef: &emptyCert,
+		Enable:  true,
 	}); err == nil || app.AsAppError(err).Code != "protocol_not_ready" {
-		t.Fatalf("expected ProtoSetExtended(vmess_ws, Enable=true) without cert to return protocol_not_ready, got %v", err)
+		t.Fatalf("expected ProtoSet(vmess_ws, Enable=true) without cert to return protocol_not_ready, got %v", err)
 	}
 
-	// ProtoSetExtended 一步配置并启用 vmess_ws 成功。
+	// ProtoSet 一步配置并启用 vmess_ws 成功。
 	cdnHost := "example.com"
 	certRef := "self_signed"
-	if _, err := env.svc.ProtoSetExtended(ctx, "vmess_ws", ProtoSetExtendedOptions{
-		ProtoSetOptions: ProtoSetOptions{TLS: &badTLS, CertRef: &certRef, CDNHost: &cdnHost},
-		Enable:          true,
+	if _, err := env.svc.ProtoSet(ctx, "vmess_ws", ProtoSetOptions{
+		TLS:     &badTLS,
+		CertRef: &certRef,
+		CDNHost: &cdnHost,
+		Enable:  true,
 	}); err != nil {
-		t.Fatalf("ProtoSetExtended(vmess_ws, Enable=true) failed: %v", err)
+		t.Fatalf("ProtoSet(vmess_ws, Enable=true) failed: %v", err)
 	}
 	st, _ = env.store.Load()
 	if !st.Protocols.VMessWS.Enabled || !st.Protocols.VMessWS.TLS || st.Protocols.VMessWS.CDNHost != "example.com" {

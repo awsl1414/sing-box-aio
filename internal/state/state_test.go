@@ -287,14 +287,14 @@ func TestMigrate(t *testing.T) {
 		wantErr error
 	}{
 		{
-			name:    "missing schema_version migrates to 1",
+			name:    "missing schema_version rejected",
 			input:   `{"server":{"output_ip_mode":"v4"}}`,
-			wantVer: 1,
+			wantErr: ErrUnsupportedSchemaVersion,
 		},
 		{
-			name:    "zero schema_version migrates to 1",
+			name:    "zero schema_version rejected",
 			input:   `{"schema_version":0,"server":{"output_ip_mode":"v6"}}`,
-			wantVer: 1,
+			wantErr: ErrUnsupportedSchemaVersion,
 		},
 		{
 			name:    "current schema_version passes through",
@@ -682,7 +682,6 @@ func TestRedactedCopyAndExportImport(t *testing.T) {
 			ServerPort: 51820,
 			Options: map[string]any{
 				"private_key":     "wg-priv-secret",
-				"preshared_key":   "wg-psk-secret",
 				"pre_shared_key":  "wg-psk2-secret",
 				"secret":          "opt-secret",
 				"password":        "opt-password",
@@ -725,7 +724,6 @@ func TestRedactedCopyAndExportImport(t *testing.T) {
 		"routing.warp.private_key":             redacted.Routing.WARP.PrivateKey,
 		"routing.external_outbounds.password":  redacted.Routing.ExternalOutbounds[0].Password,
 		"wg.options.private_key":               redacted.Routing.ExternalOutbounds[1].Options["private_key"].(string),
-		"wg.options.preshared_key":             redacted.Routing.ExternalOutbounds[1].Options["preshared_key"].(string),
 		"wg.options.pre_shared_key":            redacted.Routing.ExternalOutbounds[1].Options["pre_shared_key"].(string),
 		"wg.options.secret":                    redacted.Routing.ExternalOutbounds[1].Options["secret"].(string),
 		"wg.options.password":                  redacted.Routing.ExternalOutbounds[1].Options["password"].(string),
@@ -744,7 +742,7 @@ func TestRedactedCopyAndExportImport(t *testing.T) {
 	if st.Core.API.Secret != origAPISecret || st.Subscription.Server.Token != origSubToken ||
 		st.Certificates.Managed[0].Remote.SecretKey != "sk-secret" ||
 		st.Routing.ExternalOutbounds[1].Options["private_key"] != "wg-priv-secret" ||
-		st.Routing.ExternalOutbounds[1].Options["preshared_key"] != "wg-psk-secret" {
+		st.Routing.ExternalOutbounds[1].Options["pre_shared_key"] != "wg-psk2-secret" {
 		t.Fatalf("RedactedCopy() mutated original state")
 	}
 	if redacted.Routing.ExternalOutbounds[1].Options["peer_public_key"] != "wg-peer-pub" {
@@ -1058,6 +1056,60 @@ func TestRedactedCopyMasksUUIDAndObfsPassword(t *testing.T) {
 	}
 	if st.Routing.ExternalOutbounds[0].Options["uuid"] != "secret-uuid" {
 		t.Fatalf("original state mutated")
+	}
+}
+
+func TestValidateExternalOutboundRejectsDeprecatedKeysAndLegacyPassword(t *testing.T) {
+	cases := []struct {
+		name   string
+		ob     ExternalOutbound
+		errSub string
+	}{
+		{
+			name: "top-level domain_strategy rejected",
+			ob: ExternalOutbound{
+				Tag: "bad-ds", Type: "socks", Server: "198.51.100.1", ServerPort: 1080,
+				Options: map[string]any{"domain_strategy": "ipv4_only"},
+			},
+			errSub: "domain_strategy",
+		},
+		{
+			name: "nested domain_strategy rejected",
+			ob: ExternalOutbound{
+				Tag: "bad-nested-ds", Type: "vless", Server: "198.51.100.1", ServerPort: 443,
+				Options: map[string]any{
+					"uuid":      "11111111-1111-1111-1111-111111111111",
+					"transport": map[string]any{"domain_strategy": "prefer_ipv4"},
+				},
+			},
+			errSub: "domain_strategy",
+		},
+		{
+			name: "nested certificate_sha256 rejected",
+			ob: ExternalOutbound{
+				Tag: "bad-cert-sha", Type: "anytls", Server: "198.51.100.1", ServerPort: 443, Password: "pw",
+				Options: map[string]any{
+					"tls": map[string]any{"enabled": true, "certificate_sha256": "deadbeef"},
+				},
+			},
+			errSub: "certificate_sha256",
+		},
+		{
+			name: "hysteria2 password only in options rejected",
+			ob: ExternalOutbound{
+				Tag: "bad-hy2-pw", Type: "hysteria2", Server: "198.51.100.1", ServerPort: 443,
+				Options: map[string]any{"password": "legacy-option-password"},
+			},
+			errSub: "requires non-empty password",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateExternalOutbound(tc.ob)
+			if err == nil || !strings.Contains(err.Error(), tc.errSub) {
+				t.Fatalf("ValidateExternalOutbound() err = %v, want substring %q", err, tc.errSub)
+			}
+		})
 	}
 }
 

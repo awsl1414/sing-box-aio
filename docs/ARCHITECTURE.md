@@ -64,7 +64,7 @@ flowchart TB
 - **最小依赖原则**：优先使用 Go 标准库（`net/http`、`crypto/ecdsa`、`crypto/ecdh`、`crypto/x509`、`crypto/hmac`、`encoding/json`、`os/exec`）；仅引入以下精简成熟依赖：
   - CLI：`github.com/spf13/cobra`
   - TUI：`charm.land/bubbletea/v2`、`charm.land/bubbles/v2`、`charm.land/lipgloss/v2`、`charm.land/huh/v2`（严禁引入旧版 v1 `github.com/charmbracelet/*`）
-  - YAML（Mihomo 渲染）：`gopkg.in/yaml.v3`
+  - YAML（Mihomo 渲染）：`go.yaml.in/yaml/v3`
   - 终端二维码：`github.com/skip2/go-qrcode`
 - **非 Go 代码边界**：仅保留极简 POSIX 安装引导脚本 `scripts/install.sh`（及测试 `scripts/install_test.sh`）与工程验证编排脚本 `scripts/verify.mjs`；所有业务与宿主机管理逻辑 100% 由 Go 实现。
 

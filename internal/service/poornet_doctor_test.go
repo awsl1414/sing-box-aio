@@ -135,7 +135,7 @@ func TestProtoEnablePortInUseHintUsesRandomPort(t *testing.T) {
 	}
 
 	// ProtoEnable 遇宿主机端口占用时应提示 --random-port（而非 --random）。
-	_, err = env.svc.ProtoEnableWithOptions(ctx, "tuic_v5", ProtoEnableOptions{})
+	_, err = env.svc.ProtoEnable(ctx, "tuic_v5", ProtoEnableOptions{})
 	if err == nil || app.AsAppError(err).Code != "port_in_use" {
 		t.Fatalf("expected port_in_use, got %v", err)
 	}
@@ -148,7 +148,7 @@ func TestProtoEnablePortInUseHintUsesRandomPort(t *testing.T) {
 	if err := env.store.Save(st); err != nil {
 		t.Fatalf("save state: %v", err)
 	}
-	_, err = env.svc.ProtoEnableWithOptions(ctx, "anytls", ProtoEnableOptions{})
+	_, err = env.svc.ProtoEnable(ctx, "anytls", ProtoEnableOptions{})
 	if err == nil || app.AsAppError(err).Code != "port_in_use" {
 		t.Fatalf("expected port_in_use for state conflict, got %v", err)
 	}
@@ -157,11 +157,11 @@ func TestProtoEnablePortInUseHintUsesRandomPort(t *testing.T) {
 	}
 
 	// PortSet 遇宿主机端口占用时应提示 --random（而非 --random-port）。
-	_, err = env.svc.PortSetWithOptions(ctx, "tuic_v5", 19099, PortSetOptions{})
+	_, err = env.svc.PortSet(ctx, "tuic_v5", 19099, PortSetOptions{})
 	if err != nil && !strings.Contains(err.Error(), "--random") {
 		t.Fatalf("expected PortSet conflict error to mention --random, got %q", err.Error())
 	}
-	_, err = env.svc.PortSetWithOptions(ctx, "anytls", 19099, PortSetOptions{})
+	_, err = env.svc.PortSet(ctx, "anytls", 19099, PortSetOptions{})
 	if err == nil || app.AsAppError(err).Code != "port_in_use" {
 		t.Fatalf("expected port_in_use for PortSet, got %v", err)
 	}
@@ -228,20 +228,20 @@ func TestPoorNetProtoAndCloudflaredOptions(t *testing.T) {
 
 	// CDN 多地址设置与清空
 	edges := []string{"edge1.example.com", "edge2.example.com"}
-	if _, err := env.svc.ProtoSetExtended(ctx, "vmess_ws", ProtoSetExtendedOptions{
-		ProtoSetOptions: ProtoSetOptions{CDNAddresses: &edges},
+	if _, err := env.svc.ProtoSet(ctx, "vmess_ws", ProtoSetOptions{
+		CDNAddresses: &edges,
 	}); err != nil {
-		t.Fatalf("ProtoSetExtended vmess_ws cdn_addresses: %v", err)
+		t.Fatalf("ProtoSet vmess_ws cdn_addresses: %v", err)
 	}
 	st, _ := env.store.Load()
 	if len(st.Protocols.VMessWS.CDNAddresses) != 2 {
 		t.Fatalf("expected 2 vmess_ws cdn_addresses, got %v", st.Protocols.VMessWS.CDNAddresses)
 	}
 	empty := []string{}
-	if _, err := env.svc.ProtoSetExtended(ctx, "vmess_ws", ProtoSetExtendedOptions{
-		ProtoSetOptions: ProtoSetOptions{CDNAddresses: &empty},
+	if _, err := env.svc.ProtoSet(ctx, "vmess_ws", ProtoSetOptions{
+		CDNAddresses: &empty,
 	}); err != nil {
-		t.Fatalf("ProtoSetExtended clear vmess_ws cdn_addresses: %v", err)
+		t.Fatalf("ProtoSet clear vmess_ws cdn_addresses: %v", err)
 	}
 	st, _ = env.store.Load()
 	if len(st.Protocols.VMessWS.CDNAddresses) != 0 {
@@ -260,39 +260,39 @@ func TestPoorNetProtoAndCloudflaredOptions(t *testing.T) {
 
 	// 协议级 ip_mode 覆写与非法协议拦截
 	ipBoth := "both"
-	if _, err := env.svc.ProtoSetExtended(ctx, "hysteria2", ProtoSetExtendedOptions{
-		ProtoSetOptions: ProtoSetOptions{IPMode: &ipBoth},
+	if _, err := env.svc.ProtoSet(ctx, "hysteria2", ProtoSetOptions{
+		IPMode: &ipBoth,
 	}); err != nil {
-		t.Fatalf("ProtoSetExtended hysteria2 ip_mode: %v", err)
+		t.Fatalf("ProtoSet hysteria2 ip_mode: %v", err)
 	}
-	if _, err := env.svc.ProtoSetExtended(ctx, "vmess_ws", ProtoSetExtendedOptions{
-		ProtoSetOptions: ProtoSetOptions{IPMode: &ipBoth},
+	if _, err := env.svc.ProtoSet(ctx, "vmess_ws", ProtoSetOptions{
+		IPMode: &ipBoth,
 	}); err == nil {
 		t.Fatalf("expected error setting ip_mode on vmess_ws")
 	}
 
 	// Hysteria2 Brutal 带宽设置（含风险警告）、单边清零拦截与关闭
 	up, down := 50, 200
-	res, err := env.svc.ProtoSetExtended(ctx, "hysteria2", ProtoSetExtendedOptions{
-		ProtoSetOptions: ProtoSetOptions{UpMbps: &up, DownMbps: &down},
+	res, err := env.svc.ProtoSet(ctx, "hysteria2", ProtoSetOptions{
+		UpMbps: &up, DownMbps: &down,
 	})
 	if err != nil {
-		t.Fatalf("ProtoSetExtended hysteria2 brutal: %v", err)
+		t.Fatalf("ProtoSet hysteria2 brutal: %v", err)
 	}
 	joinedWarn := strings.Join(res.Warnings, " ")
 	if !strings.Contains(joinedWarn, "1/(1-p)") {
 		t.Fatalf("expected brutal warning with 1/(1-p), got %v", res.Warnings)
 	}
 	zero := 0
-	if _, err := env.svc.ProtoSetExtended(ctx, "hysteria2", ProtoSetExtendedOptions{
-		ProtoSetOptions: ProtoSetOptions{UpMbps: &zero},
+	if _, err := env.svc.ProtoSet(ctx, "hysteria2", ProtoSetOptions{
+		UpMbps: &zero,
 	}); err == nil {
 		t.Fatalf("expected error when setting only up_mbps=0 while down_mbps=200")
 	}
-	if _, err := env.svc.ProtoSetExtended(ctx, "hysteria2", ProtoSetExtendedOptions{
-		ProtoSetOptions: ProtoSetOptions{UpMbps: &zero, DownMbps: &zero},
+	if _, err := env.svc.ProtoSet(ctx, "hysteria2", ProtoSetOptions{
+		UpMbps: &zero, DownMbps: &zero,
 	}); err != nil {
-		t.Fatalf("ProtoSetExtended disable brutal: %v", err)
+		t.Fatalf("ProtoSet disable brutal: %v", err)
 	}
 	st, _ = env.store.Load()
 	if st.Protocols.Hysteria2.UpMbps != 0 || st.Protocols.Hysteria2.DownMbps != 0 || st.Protocols.Hysteria2.IPMode != "both" {

@@ -373,7 +373,7 @@ func newCertReloadCommand(opts *Options) *cobra.Command {
 		Short: "执行配置静态预检并平滑重载使用证书的服务（供外部续期回调使用）",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			res, err := opts.service().CertReloadTag(cmd.Context(), tag)
+			res, err := opts.service().CertReload(cmd.Context(), tag)
 			if err != nil {
 				return err
 			}
@@ -478,8 +478,8 @@ func newCertSetDomainCommand(opts *Options) *cobra.Command {
 func newCertRmCommand(opts *Options) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
-		Use:     "rm <tag>",
-		Aliases: []string{"del", "delete", "remove"},
+		Use:     "del <tag>",
+		Aliases: []string{"rm", "delete", "remove"},
 		Short:   "安全移除托管证书或原生 provider",
 		Args:    exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

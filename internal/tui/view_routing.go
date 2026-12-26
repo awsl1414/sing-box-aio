@@ -747,7 +747,7 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 						opts["allowed_ips"] = allowed
 					}
 					if psk := strings.TrimSpace(wgPSK); psk != "" {
-						opts["preshared_key"] = psk
+						opts["pre_shared_key"] = psk
 					}
 					if mtuVal, err := strconv.Atoi(strings.TrimSpace(wgMTU)); err == nil && mtuVal > 0 {
 						opts["mtu"] = mtuVal
@@ -765,37 +765,57 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 					if v := strings.TrimSpace(flow); v != "" {
 						opts["flow"] = v
 					}
+					tlsObj := map[string]any{}
 					if v := strings.TrimSpace(sni); v != "" {
-						opts["sni"] = v
+						tlsObj["server_name"] = v
 					}
 					if !verifyTLS {
-						opts["insecure"] = true
+						tlsObj["insecure"] = true
 					}
 					if v := strings.TrimSpace(publicKey); v != "" {
-						opts["reality_public_key"] = v
+						reality := map[string]any{
+							"enabled":    true,
+							"public_key": v,
+						}
+						if sid := strings.TrimSpace(shortID); sid != "" {
+							reality["short_id"] = sid
+						}
+						tlsObj["reality"] = reality
 					}
-					if v := strings.TrimSpace(shortID); v != "" {
-						opts["reality_short_id"] = v
+					if len(tlsObj) > 0 {
+						tlsObj["enabled"] = true
+						opts["tls"] = tlsObj
 					}
 				case "hysteria2":
+					tlsObj := map[string]any{}
 					if v := strings.TrimSpace(sni); v != "" {
-						opts["sni"] = v
+						tlsObj["server_name"] = v
 					}
 					if !verifyTLS {
-						opts["insecure"] = true
+						tlsObj["insecure"] = true
+					}
+					if len(tlsObj) > 0 {
+						tlsObj["enabled"] = true
+						opts["tls"] = tlsObj
 					}
 					if v := strings.TrimSpace(obfsType); v != "" {
-						opts["obfs_type"] = v
-					}
-					if obfsPass != "" {
-						opts["obfs_password"] = obfsPass
+						obfsObj := map[string]any{"type": v}
+						if obfsPass != "" {
+							obfsObj["password"] = obfsPass
+						}
+						opts["obfs"] = obfsObj
 					}
 				case "anytls":
+					tlsObj := map[string]any{}
 					if v := strings.TrimSpace(sni); v != "" {
-						opts["sni"] = v
+						tlsObj["server_name"] = v
 					}
 					if !verifyTLS {
-						opts["insecure"] = true
+						tlsObj["insecure"] = true
+					}
+					if len(tlsObj) > 0 {
+						tlsObj["enabled"] = true
+						opts["tls"] = tlsObj
 					}
 				case "shadowsocks":
 					if v := strings.TrimSpace(method); v != "" {

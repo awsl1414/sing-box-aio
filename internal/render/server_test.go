@@ -608,7 +608,7 @@ func TestRenderServerConfigExternalWireGuardEndpoint(t *testing.T) {
 			Options: map[string]any{
 				"private_key":     "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
 				"peer_public_key": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=",
-				"preshared_key":   "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE=",
+				"pre_shared_key":  "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE=",
 				"local_address":   []any{"10.77.0.2/32", "fd77::2/128"},
 				"mtu":             float64(1380),
 				"reserved":        []any{float64(9), float64(8), float64(7)},
@@ -772,8 +772,7 @@ func TestRenderServerConfigGeneralizedExternalOutboundsAndDetour(t *testing.T) {
 			Password:   "ss-secret",
 			Detour:     "warp",
 			Options: map[string]any{
-				"method":          "aes-256-gcm",
-				"domain_strategy": "ipv4_only",
+				"method": "aes-256-gcm",
 			},
 		},
 		{
@@ -783,12 +782,21 @@ func TestRenderServerConfigGeneralizedExternalOutboundsAndDetour(t *testing.T) {
 			ServerPort: 443,
 			Detour:     "hop-ss",
 			Options: map[string]any{
-				"uuid":               "11111111-1111-1111-1111-111111111111",
-				"flow":               "xtls-rprx-vision",
-				"server_name":        "example.com",
-				"utls_fingerprint":   "chrome",
-				"reality_public_key": "pub-key",
-				"reality_short_id":   "deadbeef",
+				"uuid": "11111111-1111-1111-1111-111111111111",
+				"flow": "xtls-rprx-vision",
+				"tls": map[string]any{
+					"enabled":     true,
+					"server_name": "example.com",
+					"utls": map[string]any{
+						"enabled":     true,
+						"fingerprint": "chrome",
+					},
+					"reality": map[string]any{
+						"enabled":    true,
+						"public_key": "pub-key",
+						"short_id":   "deadbeef",
+					},
+				},
 			},
 		},
 		{
@@ -799,11 +807,16 @@ func TestRenderServerConfigGeneralizedExternalOutboundsAndDetour(t *testing.T) {
 			Password:   "hy2-pw",
 			Detour:     "hop-vless",
 			Options: map[string]any{
-				"server_name":   "hy2.example.com",
-				"up_mbps":       50,
-				"down_mbps":     200,
-				"obfs_type":     "salamander",
-				"obfs_password": "obfs-pw",
+				"up_mbps":   50,
+				"down_mbps": 200,
+				"obfs": map[string]any{
+					"type":     "salamander",
+					"password": "obfs-pw",
+				},
+				"tls": map[string]any{
+					"enabled":     true,
+					"server_name": "hy2.example.com",
+				},
 			},
 		},
 		{
@@ -813,7 +826,10 @@ func TestRenderServerConfigGeneralizedExternalOutboundsAndDetour(t *testing.T) {
 			ServerPort: 443,
 			Password:   "any-pw",
 			Options: map[string]any{
-				"server_name": "any.example.com",
+				"tls": map[string]any{
+					"enabled":     true,
+					"server_name": "any.example.com",
+				},
 			},
 		},
 		{
