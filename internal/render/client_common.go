@@ -38,7 +38,8 @@ const (
 	ClientGroupDisney   = "🏰 Disney+"
 	ClientGroupTelegram = "✈️ Telegram"
 	ClientGroupGames    = "🎮 游戏平台"
-	ClientGroupDirect   = "🎯 全球直连"
+	ClientGroupDirect   = "🎯 国内直连"
+	ClientGroupFinal    = "🐟 漏网之鱼"
 	ClientGroupReject   = "🛑 广告拦截"
 )
 
@@ -74,6 +75,8 @@ func clientGroupDisplayName(tag string) string {
 		return ClientGroupGames
 	case routing.OutboundDirect:
 		return ClientGroupDirect
+	case "final":
+		return ClientGroupFinal
 	case routing.OutboundReject, routing.OutboundBlock:
 		return ClientGroupReject
 	default:
@@ -89,6 +92,21 @@ func clientGroupTarget(outbound string) string {
 		return ClientGroupProxy
 	}
 	return clientGroupDisplayName(trimmed)
+}
+
+// hasRejectRule 判断客户端生效规则中是否存在目标为 reject / block 的非兜底拦截规则，
+// 供 Mihomo 按需决定是否输出「🛑 广告拦截」分组，避免生成空置悬空组。
+func hasRejectRule(rules []routing.RuleSpec) bool {
+	for _, r := range rules {
+		if r.Final {
+			continue
+		}
+		ob := strings.ToLower(strings.TrimSpace(r.Outbound))
+		if ob == routing.OutboundReject || ob == routing.OutboundBlock {
+			return true
+		}
+	}
+	return false
 }
 
 // ClientRenderOptions 控制客户端订阅渲染（Sing-box 1.14+ JSON、Mihomo YAML、分享 URI / Base64 / QR）。
