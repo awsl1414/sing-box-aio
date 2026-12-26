@@ -405,7 +405,8 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 	m = loadSnapshot(t, m)
 
 	// 动作菜单：长菜单滚轮、单击执行、点外部关闭、帮助零丢失、主题切换。
-	longItems := make([]actionItem, 14)
+	// 动态容量上限提升至 18，使用 24 项确保在 100x34 下触发滚动窗口。
+	longItems := make([]actionItem, 24)
 	for i := range longItems {
 		longItems[i] = actionItem{Label: fmt.Sprintf("操作 %d", i+1), Desc: "描述文案", Value: fmt.Sprintf("act_%d", i+1)}
 	}

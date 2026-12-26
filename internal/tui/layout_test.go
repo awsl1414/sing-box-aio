@@ -178,11 +178,17 @@ func TestFullViewportFlushAndEqualHeightSplits(t *testing.T) {
 		m.activeTab = viewCerts
 		checkFlush("certs", true, false)
 
+		// 侧边栏工作区（主工作区宽 sz.w - sidebarWidth - paneGap）仅在 mainW >= wideBreakpoint(112) 时强制双栏等高齐平。
+		sidebarSplits := sz.w-sidebarWidth-paneGap >= wideBreakpoint
 		m.activeTab = viewRouting
 		m.routeSub = routeSubProfile
-		checkFlush("routing/profile", true, true)
+		if sidebarSplits {
+			checkFlush("routing/profile", true, true)
+		}
 		m.routeSub = routeSubTunnelWARP
-		checkFlush("routing/warp-tunnel", true, false)
+		if sidebarSplits {
+			checkFlush("routing/warp-tunnel", true, false)
+		}
 
 		m.activeTab = viewSubscription
 		m.syncViewports()
@@ -190,10 +196,12 @@ func TestFullViewportFlushAndEqualHeightSplits(t *testing.T) {
 
 		m.activeTab = viewCore
 		m.coreSub = coreSubService
-		checkFlush("core/service", true, false)
+		if sidebarSplits {
+			checkFlush("core/service", true, false)
+		}
 		m.coreSub = coreSubState
 		m.syncViewports()
-		checkFlush("core/state", true, false)
+		checkFlush("core/state", sidebarSplits, false)
 	}
 }
 
@@ -609,8 +617,8 @@ func TestFeatureHierarchyVisibilityAndNarrowWrap(t *testing.T) {
 			t.Errorf("%s @ 80x24: lines=%d want 24", tc.name, len(lines))
 		}
 		last := lines[len(lines)-1]
-		if !strings.Contains(last, "帮助") {
-			t.Errorf("%s @ 80x24: footer missing: %q", tc.name, last)
+		if !strings.Contains(last, "F1") || !strings.Contains(last, "F2") || !strings.Contains(last, "^T") {
+			t.Errorf("%s @ 80x24: footer missing compact key hints: %q", tc.name, last)
 		}
 	}
 }

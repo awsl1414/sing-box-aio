@@ -83,29 +83,45 @@ func (m *Model) openCertActionMenu() tea.Cmd {
 		selCert = m.certs[safeIndex(m.certCursor, len(m.certs))]
 	}
 
-	items := []actionItem{
-		{Label: "重新生成内置安全证书", Desc: "免域名即可使用（ECDSA P-256）", Value: "self_sign"},
-		{Label: "绑定证书至协议或订阅服务", Desc: "将所选证书应用到指定服务", Value: "bind"},
-		{Label: "导入本地证书文件", Desc: "支持托管复制或原地引用", Value: "import_local"},
-		{Label: "导入远端托管证书", Desc: "支持 HTTP / WebDAV / S3", Value: "import_remote"},
-		{Label: "同步托管证书", Desc: "拉取更新并自动重载服务", Value: "sync"},
-		{Label: "校验并重载证书生效", Desc: "执行安全预检并热重载", Value: "reload"},
-		{Label: "添加自动签发服务商 (Provider)", Desc: "ACME 自动签发或 Cloudflare Origin CA", Value: "provider_add"},
-		{Label: "删除自动签发服务商", Desc: "移除已配置的 Provider", Value: "provider_del"},
-		{Label: "设置定时同步与预警周期", Desc: "自动同步证书并配置到期提醒", Value: "schedule"},
+	hasProviders := len(m.providers) > 0 || (m.rawState != nil && len(m.rawState.Certificates.Providers) > 0)
+	hasManaged := false
+	for _, c := range m.certs {
+		if c.Kind == "managed" {
+			hasManaged = true
+			break
+		}
 	}
+
+	items := []actionItem{
+		{Group: "常用操作", Label: "绑定证书至协议或订阅服务", Desc: "将所选证书应用到指定服务", Value: "bind"},
+		{Group: "常用操作", Label: "校验并重载证书生效", Desc: "执行安全预检并热重载", Value: "reload"},
+		{Group: "常用操作", Label: "重新生成内置安全证书", Desc: "免域名即可使用（ECDSA P-256）", Value: "self_sign"},
+		{Group: "导入与签发", Label: "导入本地证书文件", Desc: "支持托管复制或原地引用", Value: "import_local"},
+		{Group: "导入与签发", Label: "导入远端托管证书", Desc: "支持 HTTP / WebDAV / S3", Value: "import_remote"},
+		{Group: "导入与签发", Label: "添加自动签发服务商 (Provider)", Desc: "ACME 自动签发或 Cloudflare Origin CA", Value: "provider_add"},
+	}
+	if hasManaged {
+		items = append(items, actionItem{Group: "导入与签发", Label: "同步托管证书", Desc: "拉取更新并自动重载服务", Value: "sync"})
+	}
+	items = append(items, actionItem{Group: "导入与签发", Label: "设置定时同步与预警周期", Desc: "自动同步证书并配置到期提醒", Value: "schedule"})
 	if hasSelected && selCert.Kind == "managed" {
 		items = append(items, actionItem{
+			Group: "导入与签发",
 			Label: "设置绑定域名 (SNI)",
 			Desc:  "为托管证书 " + selCert.Tag + " 显式绑定本机服务域名",
 			Value: "set_domain",
 		})
 	}
+	if hasProviders {
+		items = append(items, actionItem{Group: "高危操作", Label: "删除自动签发服务商", Desc: "移除已配置的 Provider", Value: "provider_del", Danger: true})
+	}
 	if hasSelected && selCert.Kind != "self_signed" {
 		items = append(items, actionItem{
-			Label: "删除当前选中证书",
-			Desc:  "移除 " + selCert.Tag + "（需二次确认）",
-			Value: "remove",
+			Group:  "高危操作",
+			Label:  "删除当前选中证书",
+			Desc:   "移除 " + selCert.Tag + "（需二次确认）",
+			Value:  "remove",
+			Danger: true,
 		})
 	}
 
@@ -156,7 +172,7 @@ func (m *Model) confirmCertRemove(c cert.CertStatus) tea.Cmd {
 	if len(c.BoundTargets) > 0 {
 		return m.openConfirmDialog(
 			"强制解除绑定并删除证书 "+c.Tag+"？",
-			"该证书当前正被以下服务使用："+strings.Join(c.BoundTargets, "、")+"。确认后将强制移除。",
+			"该证书当前正被以下服务使用："+formatBindTargets(c.BoundTargets, "、")+"。确认后将强制移除。",
 			"强制解除并删除",
 			"取消",
 			helpFormCert,
@@ -681,10 +697,7 @@ func (m Model) renderCerts(w int) string {
 				padVisualRight(truncateVisual(orDash(c.KeyAlgorithm), algColW), algColW) + " " +
 				padVisualRight(days, 7)
 			if showBoundCol {
-				bound := "-"
-				if len(c.BoundTargets) > 0 {
-					bound = strings.Join(c.BoundTargets, ",")
-				}
+				bound := formatBindTargets(c.BoundTargets, ", ")
 				row += " " + bound
 			}
 			var styled string
@@ -727,7 +740,7 @@ func (m Model) renderCerts(w int) string {
 		rightLines = append(rightLines,
 			m.theme.kv("标签 / 类型", fmt.Sprintf("%s（%s）", sel.Tag, certKindLabel(sel))),
 			m.theme.kv("公钥算法", orDash(sel.KeyAlgorithm)),
-			m.theme.kv("绑定目标", orDash(strings.Join(sel.BoundTargets, ", "))),
+			m.theme.kv("绑定目标", wrapTextVisual(formatBindTargets(sel.BoundTargets, ", "), valMaxW)),
 			m.theme.kv("证书路径", wrapTextVisual(orDash(sel.CertPath), valMaxW)),
 			m.theme.kv("覆盖域名", wrapTextVisual(domainsVal, valMaxW)),
 			m.theme.kv("绑定 SNI", wrapTextVisual(orDash(sel.Domain), valMaxW)),

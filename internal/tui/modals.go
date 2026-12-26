@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	defaultMenuMaxVisible = 10
+	defaultMenuMaxVisible = 12
 	minMenuMaxVisible     = 1
-	maxMenuMaxVisible     = 10
+	maxMenuMaxVisible     = 18
 	modalCompactThreshold = 22
 )
 
@@ -71,6 +71,19 @@ func (a *activeForm) menuFixedChromeLines(availH int) int {
 	return chrome
 }
 
+func countMenuGroupHeaders(items []actionItem) int {
+	count := 0
+	prev := ""
+	for i, it := range items {
+		g := strings.TrimSpace(it.Group)
+		if g != "" && (i == 0 || g != prev) {
+			count++
+		}
+		prev = g
+	}
+	return count
+}
+
 func menuMaxVisibleForAvailHeight(availH int, a *activeForm) int {
 	fixed := modalVertChrome(availH) + 1 + 1 + 2 // 无 *activeForm 时的最小结构估算
 	if a != nil {
@@ -80,18 +93,21 @@ func menuMaxVisibleForAvailHeight(availH int, a *activeForm) int {
 	}
 	bodyBudget := modalMaxBodyLines(availH, fixed)
 	total := 0
+	groupHeaders := 0
 	if a != nil {
 		total = len(a.menuItems)
+		groupHeaders = countMenuGroupHeaders(a.menuItems)
 	}
-	if total > 0 && total <= bodyBudget {
+	if total > 0 && total+groupHeaders <= bodyBudget {
 		return min(total, maxMenuMaxVisible)
 	}
-	// 需要滚动时预留最多 2 行给 ↑/↓ 提示（极矮屏保底至少 1 项可见）。
+	// 需要滚动时预留最多 2 行给 ↑/↓ 提示及分组小标题行数（极矮屏保底至少 1 项可见）。
 	reserved := 2
 	if bodyBudget <= 2 {
 		reserved = max(bodyBudget-1, 0)
 	}
-	return min(max(bodyBudget-reserved, minMenuMaxVisible), maxMenuMaxVisible)
+	usable := max(bodyBudget-reserved-groupHeaders, minMenuMaxVisible)
+	return min(usable, maxMenuMaxVisible)
 }
 
 func menuMaxVisibleForHeight(height int) int {
@@ -224,15 +240,22 @@ func (a *activeForm) viewActionMenu(theme uiTheme, zones *hitRegistry, innerWidt
 	if start > 0 {
 		lines = append(lines, theme.muted.Render(fmt.Sprintf("  ↑ 上方还有 %d 项（滚轮或 ↑ 查看）", start)))
 	}
+	twoDigitNum := total > 9
+	prevGroup := ""
 	for idx := start; idx < end; idx++ {
 		it := a.menuItems[idx]
+		if g := strings.TrimSpace(it.Group); g != "" && (idx == start || g != prevGroup) {
+			lines = append(lines, theme.tableHead.Render("  "+g))
+		}
+		prevGroup = strings.TrimSpace(it.Group)
+
 		cursor := "  "
 		if idx == a.menuCursor {
 			cursor = "▸ "
 		}
-		numPrefix := "  "
-		if idx < 9 {
-			numPrefix = fmt.Sprintf("%d ", idx+1)
+		numPrefix := fmt.Sprintf("%d ", idx+1)
+		if twoDigitNum {
+			numPrefix = fmt.Sprintf("%2d ", idx+1)
 		}
 		text := it.Label
 		if strings.TrimSpace(it.Desc) != "" {
@@ -240,13 +263,22 @@ func (a *activeForm) viewActionMenu(theme uiTheme, zones *hitRegistry, innerWidt
 		}
 		rowText := padVisualRight(truncateVisual(cursor+numPrefix+text, innerWidth), innerWidth)
 		var styled string
-		if idx == a.menuCursor {
+		switch {
+		case idx == a.menuCursor && it.Danger:
+			styled = lipgloss.NewStyle().
+				Foreground(theme.accentFg).
+				Background(theme.errColor).
+				Bold(true).
+				Render(rowText)
+		case idx == a.menuCursor:
 			styled = lipgloss.NewStyle().
 				Foreground(theme.accentFg).
 				Background(theme.accentColor).
 				Bold(true).
 				Render(rowText)
-		} else {
+		case it.Danger:
+			styled = theme.errText.Render(rowText)
+		default:
 			styled = theme.rowIdle.Render(rowText)
 		}
 		lines = append(lines, zones.mark(fmt.Sprintf("modal:menu:%d", idx), styled))
@@ -279,7 +311,9 @@ func (a *activeForm) viewConfirm(theme uiTheme, zones *hitRegistry, innerWidth i
 
 	yesBtn := zones.mark("modal:confirm:yes", theme.uiButton(" "+aff+" ", a.confirmValue))
 	noBtn := zones.mark("modal:confirm:no", theme.uiButton(" "+neg+" ", !a.confirmValue))
-	lines = append(lines, yesBtn+"  "+noBtn, "", theme.renderDivider(innerWidth), a.modalChromeButtons(theme, zones))
+	helpBtn := zones.mark("modal:help", theme.btnSecondary("帮助 F1"))
+	confirmFooter := helpBtn + theme.muted.Render("  ←/→ 切换 · Enter 确认 · Esc 取消")
+	lines = append(lines, yesBtn+"  "+noBtn, "", theme.renderDivider(innerWidth), confirmFooter)
 	return strings.Join(lines, "\n")
 }
 

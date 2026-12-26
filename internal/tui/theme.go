@@ -12,9 +12,6 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// theme 是 uiTheme 的兼容别名，避免外部包或测试引用旧名称时失效。
-type theme = uiTheme
-
 type uiTheme struct {
 	isDark bool
 
@@ -62,8 +59,8 @@ type uiTheme struct {
 	modal      lipgloss.Style
 }
 
-// detectDefaultDarkBg 在启动期尚未收到 OSC 11 响应时从 COLORFGBG 推断兜底极性；
-// 未设置或无法解析时返回 false，配合无外层深色背景块的透明布局确保双终端安全。
+// detectDefaultDarkBg 在启动期尚未收到 OSC 11 响应时从 COLORFGBG 推断极性；
+// 未设置或无法解析时缺省返回 true（深色主题），适配主流深底 SSH 终端。
 func detectDefaultDarkBg() bool {
 	return detectDarkBgFromEnv(os.Getenv("COLORFGBG"))
 }
@@ -71,7 +68,7 @@ func detectDefaultDarkBg() bool {
 func detectDarkBgFromEnv(val string) bool {
 	trimmed := strings.TrimSpace(val)
 	if trimmed == "" {
-		return false
+		return true
 	}
 	parts := strings.Split(trimmed, ";")
 	bgRaw := ""
@@ -82,11 +79,11 @@ func detectDarkBgFromEnv(val string) bool {
 		}
 	}
 	if bgRaw == "" {
-		return false
+		return true
 	}
 	bg, err := strconv.Atoi(bgRaw)
 	if err != nil {
-		return false
+		return true
 	}
 	// 标准 16 色 ANSI 索引：0..6 与 8 为深底，7 与 9..15 为浅底。
 	return (bg >= 0 && bg <= 6) || bg == 8

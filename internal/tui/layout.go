@@ -6,7 +6,11 @@ import (
 	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
+
+	"github.com/awsl1414/sing-box-aio/internal/protocol"
 )
+
+var protoDisplayRegistry = protocol.NewRegistry()
 
 // 全局布局断点与结构常量：全应用唯一事实源，禁止各视图硬编码零散魔数。
 const (
@@ -14,7 +18,7 @@ const (
 	minTermHeight     = 16
 	sidebarBreakpoint = 100
 	sidebarWidth      = 22
-	wideBreakpoint    = 96
+	wideBreakpoint    = 112
 	paneGap           = 1
 	cardBorderLines   = 2
 	cardTitleLines    = 1
@@ -967,4 +971,56 @@ func displayRuleScope(s string) string {
 	default:
 		return orDash(s)
 	}
+}
+
+// displayBindTarget 复用协议注册表唯一真相源，将内部绑定目标键映射为用户友好的显示名称。
+func displayBindTarget(id string) string {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return "-"
+	}
+	if trimmed == "sub-server" {
+		return "订阅服务"
+	}
+	if d, ok := protoDisplayRegistry.Get(trimmed); ok && strings.TrimSpace(d.DisplayName) != "" {
+		return d.DisplayName
+	}
+	return trimmed
+}
+
+func formatBindTargets(targets []string, sep string) string {
+	if len(targets) == 0 {
+		return "-"
+	}
+	labels := make([]string, 0, len(targets))
+	for _, id := range targets {
+		if t := strings.TrimSpace(id); t != "" {
+			labels = append(labels, displayBindTarget(t))
+		}
+	}
+	if len(labels) == 0 {
+		return "-"
+	}
+	return strings.Join(labels, sep)
+}
+
+// formatOSDisplay 避免 "Ubuntu 26.04.1 LTS" 与 "26.04" 拼接出重复版本号。
+func formatOSDisplay(name, version string) string {
+	n := strings.TrimSpace(name)
+	v := strings.TrimSpace(version)
+	if n == "" {
+		return orDash(v)
+	}
+	if v == "" || strings.Contains(strings.ToLower(n), strings.ToLower(v)) {
+		return n
+	}
+	return n + " " + v
+}
+
+// formatReservedTriple 将 WireGuard Reserved 三元组渲染为可读格式，全零时标明默认值。
+func formatReservedTriple(r [3]int) string {
+	if r[0] == 0 && r[1] == 0 && r[2] == 0 {
+		return "默认 (0, 0, 0)"
+	}
+	return fmt.Sprintf("%d, %d, %d", r[0], r[1], r[2])
 }

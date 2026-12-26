@@ -41,10 +41,8 @@ func newProtoListCommand(opts *Options) *cobra.Command {
 				_, _ = fmt.Fprintln(tw, "NAME\tDISPLAY\tGROUP\tSTATUS\tPORT\tCERT\tEXTRA")
 				for _, p := range list {
 					var extras []string
-					if len(p.HopPorts) > 0 {
-						extras = append(extras, "hop="+strings.Join(p.HopPorts, ","))
-					} else if len(p.ExtraPorts) > 0 {
-						extras = append(extras, fmt.Sprintf("extra=%v", p.ExtraPorts))
+					if ex := p.PortExtrasLabel(true); ex != "" {
+						extras = append(extras, ex)
 					}
 					if !p.Enabled && !p.Ready && len(p.MissingItems) > 0 {
 						extras = append(extras, "待配置: "+p.MissingItems[0])
@@ -412,11 +410,11 @@ func newPortSetCommand(opts *Options) *cobra.Command {
 func newPortHopCommand(opts *Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "hop",
-		Short: "管理 Hysteria2 UDP 跳跃端口段或 TUIC-v5 额外复用端口",
+		Short: "管理 Hysteria2 UDP 跳跃端口段或 TUIC-v5 复用端口",
 	}
 	cmd.AddCommand(&cobra.Command{
 		Use:   "add <proto> <port-or-range>",
-		Short: "添加 UDP 跳跃端口/区间或额外复用端口",
+		Short: "添加 UDP 跳跃端口/区间或复用端口",
 		Args:  exactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res, err := opts.service().PortHopAdd(cmd.Context(), args[0], args[1])
@@ -429,7 +427,7 @@ func newPortHopCommand(opts *Options) *cobra.Command {
 	cmd.AddCommand(&cobra.Command{
 		Use:     "del <proto> <port-or-range>",
 		Aliases: []string{"rm", "delete"},
-		Short:   "移除 UDP 跳跃端口/区间或额外复用端口",
+		Short:   "移除 UDP 跳跃端口/区间或复用端口",
 		Args:    exactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res, err := opts.service().PortHopDel(cmd.Context(), args[0], args[1])
@@ -450,10 +448,8 @@ func newPortHopCommand(opts *Options) *cobra.Command {
 			}
 			return writeOutput(cmd, opts, res, func(w io.Writer) error {
 				_, _ = fmt.Fprintf(w, "协议: %s (主端口: %d)\n", res.Protocol, res.TargetPort)
-				if len(res.HopPorts) > 0 {
-					_, _ = fmt.Fprintf(w, "跳跃端口: %s\n", strings.Join(res.HopPorts, ", "))
-				} else if len(res.ExtraPorts) > 0 {
-					_, _ = fmt.Fprintf(w, "复用端口: %v\n", res.ExtraPorts)
+				if label := service.FormatProtocolPortExtras(res.HopPorts, res.ExtraPorts, false); label != "" {
+					_, _ = fmt.Fprintln(w, label)
 				} else {
 					_, _ = fmt.Fprintln(w, "（无跳跃/复用端口）")
 				}

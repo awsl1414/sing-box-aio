@@ -401,7 +401,7 @@ func TestProtoAndPortCommands(t *testing.T) {
 	mustOK(t, code, out, errOut, "port hop add")
 	code, out, errOut = env.exec("port", "hop", "list", "hysteria2")
 	mustOK(t, code, out, errOut, "port hop list")
-	if !strings.Contains(out, "20000:20010") {
+	if !strings.Contains(out, "20000-20010") {
 		t.Fatalf("expected hop range in output: %s", out)
 	}
 	code, out, errOut = env.exec("port", "hop", "del", "hysteria2", "20000:20010")

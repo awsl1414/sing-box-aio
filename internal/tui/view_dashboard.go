@@ -553,7 +553,7 @@ func (m Model) renderDashboard(w int) string {
 		nat64Text = m.theme.okText.Render("已启用") + " (" + dnsLabel + ")"
 	}
 	hostBody := strings.Join([]string{
-		m.theme.kv("系统", fmt.Sprintf("%s %s", orDash(st.Host.OSName), st.Host.OSVersion)),
+		m.theme.kv("系统", formatOSDisplay(st.Host.OSName, st.Host.OSVersion)),
 		m.theme.kv("IPv4", orDash(st.Host.PublicIPv4)),
 		m.theme.kv("IPv6", orDash(st.Host.PublicIPv6)),
 		m.theme.kv("归属地", orDash(geoText)),
@@ -600,6 +600,7 @@ func (m Model) renderDashboard(w int) string {
 	enabledCount := 0
 	var enabledProtos []service.ProtocolSummary
 	protoNameW := 16
+	portColW := 10
 	for _, p := range st.Protocols {
 		if !p.Enabled {
 			continue
@@ -609,6 +610,9 @@ func (m Model) renderDashboard(w int) string {
 		if lw := lipgloss.Width(p.DisplayName); lw > protoNameW {
 			protoNameW = lw
 		}
+		if pw := lipgloss.Width(fmt.Sprintf("端口: %d", p.Port)); pw > portColW {
+			portColW = pw
+		}
 	}
 	maxNameAllowed := max(leftBotInnerW-30, 14)
 	if protoNameW > maxNameAllowed {
@@ -617,16 +621,14 @@ func (m Model) renderDashboard(w int) string {
 	var protoLines []string
 	for _, p := range enabledProtos {
 		extra := ""
-		if len(p.HopPorts) > 0 {
-			extra = " · 跳跃:" + strings.Join(p.HopPorts, ",")
-		} else if len(p.ExtraPorts) > 0 {
-			extra = fmt.Sprintf(" · 额外:%v", p.ExtraPorts)
+		if ex := p.PortExtrasLabel(true); ex != "" {
+			extra = " · " + ex
 		}
-		line := fmt.Sprintf("%s %s %s %s%s",
+		line := fmt.Sprintf("%s %s  %s · %s%s",
 			m.theme.statusBadge("run", "已启用"),
 			padVisualRight(truncateVisual(p.DisplayName, protoNameW), protoNameW),
-			padVisualRight(fmt.Sprintf("端口:%d", p.Port), 10),
-			"传输:"+displayTransport(p.Transport),
+			padVisualRight(fmt.Sprintf("端口: %d", p.Port), portColW),
+			"传输: "+displayTransport(p.Transport),
 			extra,
 		)
 		protoLines = append(protoLines, line)
@@ -751,15 +753,9 @@ func (m Model) renderDashboard(w int) string {
 	))
 	row1H, row2H := row1Nat, row2Nat
 	if gridH > row1Nat+row2Nat {
-		row1H = gridH / 2
-		row2H = gridH - row1H
-		if row1H < row1Nat {
-			row1H = row1Nat
-			row2H = max(gridH-row1H, row2Nat)
-		} else if row2H < row2Nat {
-			row2H = row2Nat
-			row1H = max(gridH-row2H, row1Nat)
-		}
+		// 上半区按自然内容高度紧凑贴合，将剩余垂直空间优先留给下半区协议列表、订阅证书与快捷操作条。
+		row1H = row1Nat
+		row2H = max(gridH-row1H, row2Nat)
 	}
 
 	leftProtoBody := pinBottomInCard(strings.Join(protoLines, "\n"), actionBar, row2H, true)
@@ -1044,7 +1040,7 @@ func (m Model) renderDoctorCard(w int) string {
 	}
 	k := r.Kernel
 	lines := []string{
-		m.theme.kv("内核能力", fmt.Sprintf("内核=%s · BBR=%s(%s) · fq=%s(%s) · kTLS=%s · Brutal=%s",
+		m.theme.kv("内核能力", fmt.Sprintf("内核: %s · BBR: %s (%s) · fq: %s (%s) · kTLS: %s · Brutal: %s",
 			orDash(k.KernelVersion),
 			boolLabel(k.BBREnabled), orDash(k.CongestionControl),
 			boolLabel(k.FQEnabled), orDash(k.DefaultQdisc),
@@ -1080,12 +1076,12 @@ func formatDoctorStack(s *sys.StackProbeSummary) string {
 	}
 	var parts []string
 	if s.ICMP.Available {
-		parts = append(parts, fmt.Sprintf("ICMP 丢包=%.1f%% 平均=%.1fms", s.ICMP.LossPercent, s.ICMP.AvgMs))
+		parts = append(parts, fmt.Sprintf("ICMP 丢包: %.1f%% · 平均: %.1fms", s.ICMP.LossPercent, s.ICMP.AvgMs))
 	} else if s.ICMP.Error != "" {
 		parts = append(parts, "ICMP 不可用")
 	}
 	if s.TCP.Available {
-		parts = append(parts, fmt.Sprintf("TCP 丢包=%.1f%% P90=%.1fms 疑似重传=%d", s.TCP.LossPercent, s.TCP.P90Ms, s.TCP.SuspectedSYNRetrans))
+		parts = append(parts, fmt.Sprintf("TCP 丢包: %.1f%% · P90: %.1fms · 疑似重传: %d", s.TCP.LossPercent, s.TCP.P90Ms, s.TCP.SuspectedSYNRetrans))
 	} else if s.TCP.Error != "" {
 		parts = append(parts, "TCP 不可用")
 	}
@@ -1102,7 +1098,7 @@ func boolLabel(on bool) string {
 	return "未开启"
 }
 
-func boolText(t theme, on bool, onText, offText string) string {
+func boolText(t uiTheme, on bool, onText, offText string) string {
 	if on {
 		return t.okText.Render(onText)
 	}

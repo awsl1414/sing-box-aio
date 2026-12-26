@@ -116,6 +116,7 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 		subToggleLabel = "停用订阅服务"
 		subToggleDesc = "停用后订阅链接将暂时不可访问（需确认）"
 	}
+	glEnabled := m.rawState != nil && m.rawState.Subscription.GitLab.Enabled
 	tokenToggleLabel := "显示 GitLab 明文令牌直链"
 	if m.gitlabWithToken {
 		tokenToggleLabel = "隐藏 GitLab 明文令牌直链"
@@ -125,18 +126,32 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 		qrToggleLabel = "退出 GitLab 直链二维码预览"
 	}
 	items := []actionItem{
-		{Label: "切换至终端二维码预览", Desc: "方便手机直接扫码导入", Value: "show_qr"},
-		{Label: subToggleLabel, Desc: subToggleDesc, Value: "toggle_server"},
-		{Label: "修改订阅服务端口", Desc: "自动同步防火墙并重启订阅服务", Value: "port"},
-		{Label: "配置订阅加密与公网地址", Desc: "支持自签 HTTPS、绑定证书或反向代理", Value: "tls"},
-		{Label: "轮换订阅令牌", Desc: "旧订阅链接将立即失效（需安全确认）", Value: "rotate_token"},
-		{Label: "配置 GitLab 私有仓库推送", Desc: "自动备份并生成直链", Value: "gl_cfg"},
-		{Label: "立即推送至 GitLab", Desc: "上传当前最新订阅文件", Value: "gl_push"},
-		{Label: tokenToggleLabel, Desc: "切换是否在直链中包含访问令牌", Value: "gl_token"},
-		{Label: qrToggleLabel, Desc: "切换 GitLab 直链二维码显示", Value: "gl_qr"},
-		{Label: "配置 Telegram 机器人推送", Desc: "同时接收证书更新与到期提醒", Value: "tg_cfg"},
-		{Label: "立即推送至 Telegram", Desc: "发送当前订阅信息", Value: "tg_push"},
+		{Group: "订阅服务", Label: "切换至终端二维码预览", Desc: "方便手机直接扫码导入", Value: "show_qr"},
+		{Group: "订阅服务", Label: "修改订阅服务端口", Desc: "自动同步防火墙并重启订阅服务", Value: "port"},
+		{Group: "订阅服务", Label: "配置订阅加密与公网地址", Desc: "支持自签 HTTPS、绑定证书或反向代理", Value: "tls"},
+		{Group: "远端推送", Label: "配置 GitLab 私有仓库推送", Desc: "自动备份并生成直链", Value: "gl_cfg"},
 	}
+	if glEnabled {
+		items = append(items,
+			actionItem{Group: "远端推送", Label: "立即推送至 GitLab", Desc: "上传当前最新订阅文件", Value: "gl_push"},
+			actionItem{Group: "远端推送", Label: tokenToggleLabel, Desc: "切换是否在直链中包含访问令牌", Value: "gl_token"},
+			actionItem{Group: "远端推送", Label: qrToggleLabel, Desc: "切换 GitLab 直链二维码显示", Value: "gl_qr"},
+		)
+	}
+	items = append(items,
+		actionItem{Group: "远端推送", Label: "配置 Telegram 机器人推送", Desc: "同时接收证书更新与到期提醒", Value: "tg_cfg"},
+		actionItem{Group: "远端推送", Label: "立即推送至 Telegram", Desc: "发送当前订阅信息", Value: "tg_push"},
+	)
+	if subEnabled {
+		items = append(items,
+			actionItem{Group: "高危操作", Label: subToggleLabel, Desc: subToggleDesc, Value: "toggle_server", Danger: true},
+		)
+	} else {
+		items = append([]actionItem{{Group: "订阅服务", Label: subToggleLabel, Desc: subToggleDesc, Value: "toggle_server"}}, items...)
+	}
+	items = append(items,
+		actionItem{Group: "高危操作", Label: "轮换订阅令牌", Desc: "旧订阅链接将立即失效（需安全确认）", Value: "rotate_token", Danger: true},
+	)
 
 	return m.openActionMenu(
 		"订阅与推送操作",

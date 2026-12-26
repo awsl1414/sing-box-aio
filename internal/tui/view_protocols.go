@@ -425,7 +425,7 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 	case "hysteria2":
 		basicFields = append(basicFields,
 			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&password),
-			huh.NewInput().Title("证书引用（如 self_signed 或证书标签）").Value(&certRef),
+			huh.NewSelect[string]().Title("证书引用（自签或托管证书）").Options(m.certRefSelectOptions(true, certRef)...).Value(&certRef),
 		)
 		advancedFields = append(advancedFields,
 			huh.NewSelect[string]().Title("流量混淆类型").Options(
@@ -447,14 +447,14 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 	case "anytls":
 		basicFields = append(basicFields,
 			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&password),
-			huh.NewInput().Title("证书引用（如 self_signed 或证书标签）").Value(&certRef),
+			huh.NewSelect[string]().Title("证书引用（自签或托管证书）").Options(m.certRefSelectOptions(true, certRef)...).Value(&certRef),
 		)
 		advancedFields = append(advancedFields, ipModeField())
 	case "tuic_v5":
 		basicFields = append(basicFields,
 			huh.NewInput().Title("用户 ID (UUID)").Value(&uuid),
 			huh.NewInput().Title("认证密码").EchoMode(huh.EchoModePassword).Value(&password),
-			huh.NewInput().Title("证书引用（如 self_signed 或证书标签）").Value(&certRef),
+			huh.NewSelect[string]().Title("证书引用（自签或托管证书）").Options(m.certRefSelectOptions(true, certRef)...).Value(&certRef),
 		)
 		advancedFields = append(advancedFields, ipModeField())
 	case "vmess_ws":
@@ -638,7 +638,7 @@ func (m *Model) openPortHopAddForm(p service.ProtocolSummary) tea.Cmd {
 	hint := "支持单端口（如 24443）或区间（如 20000:30000）"
 	if p.Name == "tuic_v5" {
 		spec = "38444"
-		title = "添加 TUIC-v5 额外复用端口"
+		title = "添加 TUIC-v5 复用端口"
 		hint = "仅支持单个 UDP 端口号"
 	}
 	af := newActiveFormWithOptions(
@@ -741,15 +741,9 @@ func (m Model) renderProtocols(w int) string {
 			prefix = "▸ "
 		}
 		badge := protocolStatusBadge(m.theme, p)
-		hop := "-"
-		if len(p.HopPorts) > 0 {
-			hop = strings.Join(p.HopPorts, ",")
-		} else if len(p.ExtraPorts) > 0 {
-			strs := make([]string, len(p.ExtraPorts))
-			for j, ep := range p.ExtraPorts {
-				strs[j] = strconv.Itoa(ep)
-			}
-			hop = strings.Join(strs, ",")
+		hop := service.FormatPortValues(p.HopPorts, p.ExtraPorts)
+		if hop == "" {
+			hop = "-"
 		}
 		nameCell := padVisualRight(truncateVisual(p.DisplayName, nameColW), nameColW)
 		groupCell := padVisualRight(displayProtocolGroup(p.Group), 4)
@@ -781,7 +775,7 @@ func (m Model) renderProtocols(w int) string {
 		m.zones.mark("proto:randport", m.theme.btnSecondary("换随机端口")),
 		m.zones.mark("proto:menu", m.theme.btnSecondary("更多操作 a")),
 	)
-	footerBlock := strings.Join([]string{protoBtns, m.theme.muted.Render("提示：单击选中行 · 双击更多操作 · e 编辑参数 · Space 启停/配置")}, "\n")
+	footerBlock := strings.Join([]string{protoBtns, m.theme.muted.Render("提示：单击选中行 · 双击打开更多操作")}, "\n")
 	leftBody := strings.Join(lines, "\n")
 	if w >= wideBreakpoint {
 		leftBody = pinBottomInCard(leftBody, footerBlock, ctx.bodyH, true)
@@ -796,13 +790,9 @@ func (m Model) renderProtocols(w int) string {
 		m.theme.kv("证书绑定", displayCertRef(sel.CertRef)),
 	}
 	if len(sel.HopPorts) > 0 {
-		detailLines = append(detailLines, m.theme.kv("跳跃端口", strings.Join(sel.HopPorts, ", ")))
+		detailLines = append(detailLines, m.theme.kv("跳跃端口", service.FormatHopPorts(sel.HopPorts)))
 	} else if len(sel.ExtraPorts) > 0 {
-		strs := make([]string, len(sel.ExtraPorts))
-		for j, ep := range sel.ExtraPorts {
-			strs[j] = strconv.Itoa(ep)
-		}
-		detailLines = append(detailLines, m.theme.kv("复用端口", strings.Join(strs, ", ")))
+		detailLines = append(detailLines, m.theme.kv("复用端口", service.FormatExtraPorts(sel.ExtraPorts)))
 	}
 	if m.rawState != nil {
 		pr := m.rawState.Protocols
@@ -882,13 +872,7 @@ func (m Model) renderProtocols(w int) string {
 			}
 		}
 	}
-	detailHint := m.theme.muted.Render(wrapTextVisual("按 Space 切换启停或配置启用 · 按 e 编辑参数 · 按 a 更多操作", viewportContentWidth(detailW)))
 	detailBody := strings.Join(detailLines, "\n")
-	if w >= wideBreakpoint {
-		detailBody = pinBottomInCard(detailBody, detailHint, ctx.bodyH, true)
-	} else {
-		detailBody = detailBody + "\n\n" + detailHint
-	}
 
 	return renderSplitPanes(m.theme, w, ctx.bodyH, protoLeftRatio,
 		paneSpec{title: "协议与端口列表", body: leftBody, active: true},

@@ -68,21 +68,37 @@ func (m Model) updateCore(kp tea.KeyPressMsg, key string) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) openCoreActionMenu() tea.Cmd {
+	svcActive := m.status != nil && m.status.SingBoxService.Active
 	items := []actionItem{
-		{Label: "刷新最新运行日志", Desc: "读取最近 120 行服务日志", Value: "logs"},
-		{Label: "平滑重载代理服务", Desc: "不中断已有连接应用配置", Value: "reload"},
-		{Label: "重启代理服务", Desc: "重新启动 sing-box 服务", Value: "restart"},
-		{Label: "启动代理服务", Desc: "启动当前已停止的服务", Value: "start"},
-		{Label: "停止代理服务", Desc: "将中断代理连接（需安全确认）", Value: "stop"},
-		{Label: "执行配置静态校验", Desc: "检查当前配置是否存在错误或弃用项", Value: "check"},
-		{Label: "安装 / 升级 sing-box 内核", Desc: "自动拉取并切换 sing-box 代理内核版本", Value: "install"},
-		{Label: "检查 / 更新 sing-box-aio 自身", Desc: "从 GitHub Release 检查或原子更新管理工具", Value: "self_update"},
-		{Label: "配置管理接口与 Web 面板", Desc: "管理实时连接数与流量查看接口", Value: "api"},
-		{Label: "导出配置快照", Desc: "默认启用敏感字段脱敏", Value: "export"},
-		{Label: "导入配置并应用", Desc: "将覆盖当前运行配置（需确认）", Value: "import"},
-		{Label: "编辑高级自定义 JSON 覆写", Desc: "保存前自动校验，失败回滚", Value: "override"},
-		{Label: "安全卸载 sing-box-aio", Desc: "可选保留配置或彻底清空数据", Value: "uninstall"},
+		{Group: "常规运维", Label: "刷新最新运行日志", Desc: "读取最近 120 行服务日志", Value: "logs"},
 	}
+	if svcActive {
+		items = append(items,
+			actionItem{Group: "常规运维", Label: "平滑重载代理服务", Desc: "不中断已有连接应用配置", Value: "reload"},
+			actionItem{Group: "常规运维", Label: "重启代理服务", Desc: "重新启动 sing-box 服务", Value: "restart"},
+		)
+	} else {
+		items = append(items,
+			actionItem{Group: "常规运维", Label: "启动代理服务", Desc: "启动当前已停止的服务", Value: "start"},
+		)
+	}
+	items = append(items,
+		actionItem{Group: "常规运维", Label: "执行配置静态校验", Desc: "检查当前配置是否存在错误或弃用项", Value: "check"},
+		actionItem{Group: "配置与升级", Label: "安装 / 升级 sing-box 内核", Desc: "自动拉取并切换 sing-box 代理内核版本", Value: "install"},
+		actionItem{Group: "配置与升级", Label: "检查 / 更新 sing-box-aio 自身", Desc: "从 GitHub Release 检查或原子更新管理工具", Value: "self_update"},
+		actionItem{Group: "配置与升级", Label: "配置管理接口与 Web 面板", Desc: "管理实时连接数与流量查看接口", Value: "api"},
+		actionItem{Group: "配置与升级", Label: "导出配置快照", Desc: "默认启用敏感字段脱敏", Value: "export"},
+		actionItem{Group: "配置与升级", Label: "编辑高级自定义 JSON 覆写", Desc: "保存前自动校验，失败回滚", Value: "override"},
+	)
+	if svcActive {
+		items = append(items,
+			actionItem{Group: "高危操作", Label: "停止代理服务", Desc: "将中断代理连接（需安全确认）", Value: "stop", Danger: true},
+		)
+	}
+	items = append(items,
+		actionItem{Group: "高危操作", Label: "导入配置并应用", Desc: "将覆盖当前运行配置（需确认）", Value: "import", Danger: true},
+		actionItem{Group: "高危操作", Label: "安全卸载 sing-box-aio", Desc: "可选保留配置或彻底清空数据", Value: "uninstall", Danger: true},
+	)
 
 	return m.openActionMenu(
 		"内核与维护操作",
