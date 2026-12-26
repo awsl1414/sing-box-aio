@@ -63,7 +63,7 @@ sudo sbaio
 ```
 
 <div align="center">
-  <img src="docs/assets/install-init.gif" alt="sing-box-aio install and setup recording: checksum verification, port 443 conflict prompt, live progress, and QR code output" width="96%" />
+  <img src="docs/assets/install-init.gif" alt="sing-box-aio v0.2.0 install and setup recording: SHA-256 verification, port 443 conflict prompt, 6-stage live deploy logs, and QR code output" width="96%" />
 </div>
 
 > Append `-- --install-dir ~/.local/bin` for non-root installs, or run `sudo sbaio init` directly for headless setup.
@@ -71,7 +71,7 @@ sudo sbaio
 ## Interface Preview
 
 <div align="center">
-  <img src="docs/assets/demo.gif" alt="sing-box-aio terminal UI preview: dashboard, 8 protocols, certificates, routing presets, side-by-side QR code, and help overlay" width="96%" />
+  <img src="docs/assets/demo.gif" alt="sing-box-aio v0.2.0 terminal UI walkthrough: dark default dashboard, 8 protocols with unified port formatting, cert center, routing presets, Mihomo YAML with native emoji and full-screen QR modal, core &amp; self-update, grouped action menu, and help overlay" width="96%" />
 </div>
 
 <br />
@@ -81,9 +81,9 @@ sudo sbaio
 
 <br />
 
-| Subscription Preview &amp; QR Code (Dark) | Light Terminal Theme (`Ctrl+T`) |
+| Subscription Preview &amp; QR Code (Dark Default) | Light Terminal Theme (`Ctrl+T` Toggle) |
 | :---: | :---: |
-| <img src="docs/assets/tui-subscription-qr.png" alt="sing-box-aio subscription preview and centered QR code" width="100%" /> | <img src="docs/assets/tui-dashboard-light.png" alt="sing-box-aio light terminal theme dashboard" width="100%" /> |
+| <img src="docs/assets/tui-subscription-qr.png" alt="sing-box-aio v0.2.0 Mihomo YAML subscription preview with zero-MMDB DNS, native emoji, and centered QR code" width="100%" /> | <img src="docs/assets/tui-dashboard-light.png" alt="sing-box-aio v0.2.0 light terminal theme dashboard with compact header and aligned port hopping/multiplexing" width="100%" /> |
 
 </details>
 
@@ -134,7 +134,7 @@ make verify
 Built with these open-source projects and rule sets:
 
 - Core &amp; rule sets: [SagerNet/sing-box](https://github.com/SagerNet/sing-box), [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo), [DustinWin/ruleset_geodata](https://github.com/DustinWin/ruleset_geodata), [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)
-- Go libraries: [spf13/cobra](https://github.com/spf13/cobra), [Charmbracelet](https://github.com/charmbracelet) ([Bubble Tea](https://github.com/charmbracelet/bubbletea), [Bubbles](https://github.com/charmbracelet/bubbles), [Lip Gloss](https://github.com/charmbracelet/lipgloss), [Huh](https://github.com/charmbracelet/huh)), [skip2/go-qrcode](https://github.com/skip2/go-qrcode), [go-yaml/yaml](https://github.com/go-yaml/yaml)
+- Go libraries: [spf13/cobra](https://github.com/spf13/cobra), [Charmbracelet](https://github.com/charmbracelet) ([Bubble Tea](https://github.com/charmbracelet/bubbletea), [Bubbles](https://github.com/charmbracelet/bubbles), [Lip Gloss](https://github.com/charmbracelet/lipgloss), [Huh](https://github.com/charmbracelet/huh)), [skip2/go-qrcode](https://github.com/skip2/go-qrcode), [yaml/go-yaml](https://github.com/yaml/go-yaml)
 - Demos &amp; tooling: [charmbracelet/vhs](https://github.com/charmbracelet/vhs), [dyoshikawa/rulesync](https://github.com/dyoshikawa/rulesync), [Fission-AI/OpenSpec](https://github.com/Fission-AI/OpenSpec)
 
 ## License & Disclaimer
