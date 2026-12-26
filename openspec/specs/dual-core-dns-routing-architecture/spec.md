@@ -59,5 +59,5 @@
 
 #### Scenario: `Mihomo` 规则仅对 `cnip` 省略 `,no-resolve`
 - **WHEN** 渲染客户端 `Mihomo` 规则列表
-- **THEN** `cnip` 规则 SHALL 输出 `RULE-SET,cnip,🎯 全球直连`（不含 `,no-resolve`）
+- **THEN** `cnip` 规则 SHALL 输出 `RULE-SET,cnip,🎯 国内直连`（不含 `,no-resolve`）
 - **AND** `privateip`、`telegramip` 与显式 `IP-CIDR`/`IP-CIDR6` 规则 SHALL 保留 `,no-resolve`
