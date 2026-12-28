@@ -1265,6 +1265,78 @@ func TestRenderShareLinksBase64AndQR(t *testing.T) {
 	}
 }
 
+func TestQRCodeConsistentVersionAndDimensions(t *testing.T) {
+	// 精确构造 101 字节无参链接与 124 字节带 ?ipv6=auto&ip_mode=auto 参数链接（模拟 Tab 5 四档模式）。
+	const prefix = "https://sub.example.com:8443/s/"
+	const suffix = "/sing-box.json"
+	tokenLen := 101 - len(prefix) - len(suffix)
+	baseURL := prefix + strings.Repeat("a", tokenLen) + suffix
+	paramURL := baseURL + "?ipv6=auto&ip_mode=auto"
+	if len(baseURL) != 101 {
+		t.Fatalf("len(baseURL) = %d, want 101", len(baseURL))
+	}
+	if len(paramURL) != 124 {
+		t.Fatalf("len(paramURL) = %d, want 124", len(paramURL))
+	}
+
+	vBase, err := QRVersionForContent(baseURL)
+	if err != nil {
+		t.Fatalf("QRVersionForContent(baseURL): %v", err)
+	}
+	vParam, err := QRVersionForContent(paramURL)
+	if err != nil {
+		t.Fatalf("QRVersionForContent(paramURL): %v", err)
+	}
+	if vBase != 5 || vParam != 6 {
+		t.Fatalf("QR versions (Low) = (%d, %d), want (5, 6)", vBase, vParam)
+	}
+
+	minVer := max(vBase, vParam)
+	qrBase, err := RenderQRCodeWithVersion(baseURL, minVer)
+	if err != nil {
+		t.Fatalf("RenderQRCodeWithVersion(baseURL): %v", err)
+	}
+	qrParam, err := RenderQRCodeWithVersion(paramURL, minVer)
+	if err != nil {
+		t.Fatalf("RenderQRCodeWithVersion(paramURL): %v", err)
+	}
+
+	measure := func(s string) (rows, cols int) {
+		lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+		return len(lines), len([]rune(lines[0]))
+	}
+	rBase, cBase := measure(qrBase)
+	rParam, cParam := measure(qrParam)
+	if rBase != rParam || cBase != cParam {
+		t.Fatalf("QR dimensions mismatch: base=%dx%d param=%dx%d", cBase, rBase, cParam, rParam)
+	}
+	if !strings.ContainsAny(qrBase, "▀▄█") || !strings.ContainsAny(qrParam, "▀▄█") {
+		t.Fatalf("QR output missing UTF-8 half-block characters")
+	}
+
+	// 强制更高 minVersion 仍产出一致且更大的尺寸。
+	qrV7Base, err := RenderQRCodeWithVersion(baseURL, 7)
+	if err != nil {
+		t.Fatalf("RenderQRCodeWithVersion(baseURL, 7): %v", err)
+	}
+	qrV7Param, err := RenderQRCodeWithVersion(paramURL, 7)
+	if err != nil {
+		t.Fatalf("RenderQRCodeWithVersion(paramURL, 7): %v", err)
+	}
+	r7b, c7b := measure(qrV7Base)
+	r7p, c7p := measure(qrV7Param)
+	if r7b != r7p || c7b != c7p || c7b <= cBase {
+		t.Fatalf("forced v7 QR dims invalid: v6=%dx%d v7base=%dx%d v7param=%dx%d", cBase, rBase, c7b, r7b, c7p, r7p)
+	}
+
+	if _, err := QRVersionForContent("   "); err == nil {
+		t.Errorf("expected error for empty content in QRVersionForContent")
+	}
+	if _, err := RenderQRCodeWithVersion("   ", 6); err == nil {
+		t.Errorf("expected error for empty content in RenderQRCodeWithVersion")
+	}
+}
+
 func TestRenderClientCDNMultiAddresses(t *testing.T) {
 	st := makeFullClientTestState(t)
 	st.Protocols.VMessWS.CDNAddresses = []string{"edge1.example.com", "edge2.example.com", "edge1.example.com"}

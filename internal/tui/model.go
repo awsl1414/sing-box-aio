@@ -883,12 +883,17 @@ func (m Model) View() tea.View {
 	return v
 }
 
+func (m Model) noticeBannerHeight() int {
+	if m.notice.kind == noticeNone || strings.TrimSpace(m.notice.text) == "" {
+		return 0
+	}
+	w := max(m.width, minTermWidth)
+	return lipgloss.Height(m.renderNoticeBanner(w))
+}
+
 func (m Model) availBodyHeight() int {
 	w := max(m.width, minTermWidth)
 	chromeH := lipgloss.Height(m.renderHeader(w)) + 1 + lipgloss.Height(m.renderFooter(w))
-	if m.notice.kind != noticeNone && strings.TrimSpace(m.notice.text) != "" {
-		chromeH += lipgloss.Height(m.renderNoticeBanner(w))
-	}
 	return max(m.height-chromeH, 4)
 }
 
@@ -906,19 +911,10 @@ func (m Model) renderLayout() string {
 	tabs := m.renderTabBar(w)
 	footer := m.renderFooter(w)
 
-	var banner string
-	if m.notice.kind != noticeNone && strings.TrimSpace(m.notice.text) != "" {
-		banner = m.renderNoticeBanner(w)
-	}
-
 	headerH := lipgloss.Height(header)
 	tabsH := lipgloss.Height(tabs)
-	bannerH := 0
-	if banner != "" {
-		bannerH = lipgloss.Height(banner)
-	}
 	footerH := lipgloss.Height(footer)
-	availH := max(m.height-headerH-tabsH-bannerH-footerH, 1)
+	availH := max(m.height-headerH-tabsH-footerH, 1)
 
 	isModal := false
 	var body string
@@ -954,11 +950,7 @@ func (m Model) renderLayout() string {
 		body = clampLinesCount(body, availH)
 	}
 
-	parts := []string{header, tabs}
-	if banner != "" {
-		parts = append(parts, banner)
-	}
-	parts = append(parts, body)
+	parts := []string{header, tabs, body}
 
 	// 将底栏稳定锚定在终端底部。
 	upper := strings.Join(parts, "\n")
@@ -1108,20 +1100,24 @@ func (m Model) renderFooter(w int) string {
 		}
 	}
 
+	topLine := m.theme.renderDivider(w)
+	if m.notice.kind != noticeNone && strings.TrimSpace(m.notice.text) != "" {
+		topLine = m.renderNoticeBanner(w)
+	}
 	right := m.renderFooterCapsules(w)
 	rightW := lipgloss.Width(right)
 	leftMax := max(w-rightW-2, 0)
 	left := truncateVisual(text, leftMax)
 	gap := max(w-lipgloss.Width(left)-rightW, 1)
 	if left == "" {
-		return m.theme.renderDivider(w) + "\n" + truncateVisual(right, w)
+		return topLine + "\n" + truncateVisual(right, w)
 	}
 	line := m.theme.footer.Render(left) + strings.Repeat(" ", gap) + right
-	return m.theme.renderDivider(w) + "\n" + line
+	return topLine + "\n" + line
 }
 
 func (m Model) renderFooterCapsules(w int) string {
-	mouseLabel := "鼠标:开 F2"
+	mouseLabel := "鼠标模式 F2"
 	if !m.mouseEnabled {
 		mouseLabel = "划词模式 F2"
 	}
@@ -1152,13 +1148,12 @@ func (m Model) contextHints() string {
 	case viewRouting:
 		return m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "选择") + " " + m.theme.hint("a", "更多操作")
 	case viewSubscription:
-		hints := m.theme.hint("←/→", "切格式") + " " + m.theme.hint("↑/↓", "滚动") + " " + m.theme.hint("w", "折行")
-		if m.subFmt == subFmtQR {
-			hints += " " + m.theme.hint("z/Enter", "放大二维码")
-		} else {
-			hints += " " + m.theme.hint("z", "放大二维码")
-		}
-		return hints + " " + m.theme.hint("c", "复制") + " " + m.theme.hint("a", "更多操作")
+		return m.theme.hint("←/→", "切格式") + " " +
+			m.theme.hint("↑/↓", "滚动") + " " +
+			m.theme.hint("w", "折行") + " " +
+			m.theme.hint("z", "放大二维码") + " " +
+			m.theme.hint("c", "复制") + " " +
+			m.theme.hint("a", "更多操作")
 	case viewCore:
 		hints := m.theme.hint("←/→", "子页") + " " + m.theme.hint("↑/↓", "滚动")
 		if m.coreSub == coreSubLogs {

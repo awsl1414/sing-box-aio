@@ -15,32 +15,33 @@ var protoDisplayRegistry = protocol.NewRegistry()
 
 // 全局布局断点与结构常量：全应用唯一事实源，禁止各视图硬编码零散魔数。
 const (
-	minTermWidth      = 40
-	minTermHeight     = 16
-	sidebarBreakpoint = 100
-	sidebarWidth      = 22
-	wideBreakpoint    = 112
-	paneGap           = 1
-	cardBorderLines   = 2
-	cardTitleLines    = 1
-	cardChromeLines   = cardBorderLines + cardTitleLines
-	cardHorizChrome   = 4 // 左右边框 2 + Padding(0,1) 2
-	toolbarGap        = "  "
-	defaultMinLeftW   = 22
-	defaultMinRightW  = 22
-	subLeftRatio      = 0.44
-	protoLeftRatio    = 0.58
-	certLeftRatio     = 0.56
-	coreStateRatio    = 0.46
-	dashTopRatio      = 0.50
-	dashBottomRatio   = 0.50
-	routeProfRatio    = 0.46
-	routeRSListRatio  = 0.56
-	routeListRatio    = 0.54
-	routeTunnelRatio  = 0.50
-	coreDetailRatio   = 0.52
-	deployStepsRatio  = 0.42
-	subFormatBarRows  = 2 // 格式标签行 + 空行
+	minTermWidth            = 40
+	minTermHeight           = 16
+	sidebarBreakpoint       = 100
+	sidebarWidth            = 22
+	wideBreakpoint          = 112
+	workspaceWideBreakpoint = 88
+	paneGap                 = 1
+	cardBorderLines         = 2
+	cardTitleLines          = 1
+	cardChromeLines         = cardBorderLines + cardTitleLines
+	cardHorizChrome         = 4 // 左右边框 2 + Padding(0,1) 2
+	toolbarGap              = "  "
+	defaultMinLeftW         = 22
+	defaultMinRightW        = 22
+	subLeftRatio            = 0.44
+	protoLeftRatio          = 0.58
+	certLeftRatio           = 0.56
+	coreStateRatio          = 0.46
+	dashTopRatio            = 0.50
+	dashBottomRatio         = 0.50
+	routeProfRatio          = 0.46
+	routeRSListRatio        = 0.56
+	routeListRatio          = 0.54
+	routeTunnelRatio        = 0.50
+	coreDetailRatio         = 0.52
+	deployStepsRatio        = 0.42
+	subFormatBarRows        = 2 // 格式标签行 + 空行
 )
 
 // layoutContext 汇总当前帧的终端、画布与可用高度预算，供所有视图与 viewport 共享。
@@ -110,17 +111,35 @@ type paneSpec struct {
 	active bool
 }
 
+func paneBodyMaxLines(title string, cardH int) int {
+	chrome := cardBorderLines
+	if title != "" {
+		chrome = cardChromeLines
+	}
+	return max(cardH-chrome, 1)
+}
+
 // renderSplitPanes 是全应用统一的自适应分栏原语：
-// 宽屏（totalW >= wideBreakpoint）自动等高左右并排并至少撑满 targetH，窄屏自动上下堆叠。
+// 宽屏（totalW >= wideBreakpoint）自动等高左右并排，targetH > 0 时严格锁定总高度并安全裁齐超出正文；
+// 窄屏自动上下堆叠。
 func renderSplitPanes(t uiTheme, totalW, targetH int, leftRatio float64, left, right paneSpec) string {
 	if totalW >= wideBreakpoint {
 		leftW, rightW := splitWidths(totalW, leftRatio, 0, 0)
-		leftNat := lipgloss.Height(t.renderCard(left.title, left.body, leftW, left.active))
-		rightNat := lipgloss.Height(t.renderCard(right.title, right.body, rightW, right.active))
-		h := max(max(leftNat, rightNat), targetH)
+		leftBody := left.body
+		rightBody := right.body
+		var h int
+		if targetH > 0 {
+			h = targetH
+			leftBody = clampLinesCount(leftBody, paneBodyMaxLines(left.title, h))
+			rightBody = clampLinesCount(rightBody, paneBodyMaxLines(right.title, h))
+		} else {
+			leftNat := lipgloss.Height(t.renderCard(left.title, leftBody, leftW, left.active))
+			rightNat := lipgloss.Height(t.renderCard(right.title, rightBody, rightW, right.active))
+			h = max(leftNat, rightNat)
+		}
 		return joinSplit(
-			t.renderCardSized(left.title, left.body, leftW, h, left.active),
-			t.renderCardSized(right.title, right.body, rightW, h, right.active),
+			t.renderCardSized(left.title, leftBody, leftW, h, left.active),
+			t.renderCardSized(right.title, rightBody, rightW, h, right.active),
 		)
 	}
 	return t.renderCard(left.title, left.body, totalW, left.active) + "\n" +
@@ -685,6 +704,19 @@ func clampLinesCount(s string, maxLines int) string {
 		return s
 	}
 	return strings.Join(lines[:maxLines], "\n")
+}
+
+// padLinesHeight 将文本规范化为精确 targetLines 行（不足补空行，超出用 clampLinesCount 裁齐）。
+func padLinesHeight(s string, targetLines int) string {
+	if targetLines <= 0 {
+		return ""
+	}
+	clamped := clampLinesCount(s, targetLines)
+	lines := strings.Split(clamped, "\n")
+	if len(lines) < targetLines {
+		return clamped + strings.Repeat("\n", targetLines-len(lines))
+	}
+	return clamped
 }
 
 // scrollWindowOptions 控制统一垂直滚动视口的行为（页面堆叠态、长表单、帮助浮层共用）。

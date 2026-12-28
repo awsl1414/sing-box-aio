@@ -291,6 +291,86 @@ func TestRenderNoticeBannerWrapAndLayoutHeightBudget(t *testing.T) {
 	}
 }
 
+func TestFixedNoticeSlotZeroJump(t *testing.T) {
+	statePath, svc, _, _ := newTestFixture(t, true)
+	findBodyTopY := func(view string) int {
+		for y, line := range strings.Split(stripDesignANSI(view), "\n") {
+			if strings.Contains(line, "╭") {
+				return y
+			}
+		}
+		return -1
+	}
+
+	for _, sz := range []struct {
+		name   string
+		width  int
+		height int
+	}{
+		{"narrow-80x24", 80, 24},
+		{"wide-120x36", 120, 36},
+	} {
+		t.Run(sz.name, func(t *testing.T) {
+			m := NewModel(Options{StatePath: statePath, Service: svc})
+			m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: sz.width, Height: sz.height})
+			m = loadSnapshot(t, m)
+
+			baseH := m.availBodyHeight()
+			baseView := stripDesignANSI(m.View().Content)
+			baseY := findBodyTopY(baseView)
+			if baseY != 3 {
+				t.Fatalf("expected base workspace top border at row 3 (header 2 + tab 1), got %d", baseY)
+			}
+			baseLines := strings.Split(baseView, "\n")
+			if !strings.Contains(baseLines[sz.height-2], "───") {
+				t.Fatalf("expected footer divider in notice slot when noticeNone, got %q", baseLines[sz.height-2])
+			}
+
+			// 触发 1 行成功通知：原地替换底栏分割线槽位，availBodyHeight 与主体顶边 Y 坐标 0 跳变。
+			m.setNotice(noticeOK, "已复制订阅链接")
+			if gotH := m.availBodyHeight(); gotH != baseH {
+				t.Fatalf("1-line notice changed availBodyHeight: %d -> %d", baseH, gotH)
+			}
+			noticeView := stripDesignANSI(m.View().Content)
+			if gotY := findBodyTopY(noticeView); gotY != baseY {
+				t.Fatalf("1-line notice shifted workspace top Y: %d -> %d", baseY, gotY)
+			}
+			noticeLines := strings.Split(noticeView, "\n")
+			if !strings.Contains(noticeLines[sz.height-2], "已复制订阅链接") {
+				t.Fatalf("expected 1-line notice in footer divider slot (row %d), got %q", sz.height-2, noticeLines[sz.height-2])
+			}
+
+			// 自动清除后恢复分割线，仍保持 0 跳变。
+			m.clearNotice()
+			if gotH := m.availBodyHeight(); gotH != baseH {
+				t.Fatalf("clearing notice changed availBodyHeight: %d -> %d", baseH, gotH)
+			}
+			clearedView := stripDesignANSI(m.View().Content)
+			if gotY := findBodyTopY(clearedView); gotY != baseY {
+				t.Fatalf("clearing notice shifted workspace top Y: %d -> %d", baseY, gotY)
+			}
+			if !strings.Contains(strings.Split(clearedView, "\n")[sz.height-2], "───") {
+				t.Fatalf("expected footer divider restored after clearing notice")
+			}
+
+			// 2-3 行长告警仍按实际高度安全扣减，不溢出底栏。
+			longWarn := "检测到宿主机存在外部 nftables inet filter input 链且默认策略为 policy drop，可能阻断新启用协议端口入站流量。"
+			m.setPersistentNotice(noticeWarn, longWarn)
+			bh := m.noticeBannerHeight()
+			if bh < 2 || bh > maxAlertNoticeLines {
+				t.Fatalf("expected multi-line warn height in [2, %d], got %d", maxAlertNoticeLines, bh)
+			}
+			if gotH := m.availBodyHeight(); gotH != baseH-(bh-1) {
+				t.Fatalf("multi-line warn availBodyHeight = %d, want %d", gotH, baseH-(bh-1))
+			}
+			layout := stripDesignANSI(m.View().Content)
+			if lh := lipgloss.Height(layout); lh != sz.height {
+				t.Fatalf("layout height with multi-line warn = %d, want %d", lh, sz.height)
+			}
+		})
+	}
+}
+
 func TestSharedModelFieldsAndCoreLogsRefreshKey(t *testing.T) {
 	statePath, svc, _, _ := newTestFixture(t, true)
 	m := NewModel(Options{StatePath: statePath, Service: svc})
