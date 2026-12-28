@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,137 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/state"
 	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
+
+const cloudflaredBackendWarning = "需同时启用 VMess-WS 或 VLESS-HTTPUpgrade+ECH 才会输出客户端隧道节点"
+
+func displayOutputIPModeV040(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "":
+		return "跟随全局"
+	case state.OutputIPModeAuto:
+		return "自适应 (auto)"
+	case state.OutputIPModeV4:
+		return "仅 IPv4"
+	case state.OutputIPModeV6:
+		return "仅 IPv6"
+	case state.OutputIPModeBoth:
+		return "双栈分离"
+	default:
+		return mode
+	}
+}
+
+func displayClientIPv6Mode(raw string) string {
+	switch state.NormalizeClientIPv6Mode(raw) {
+	case state.ClientIPv6Auto:
+		return "自适应 (auto)"
+	case state.ClientIPv6True:
+		return "始终开启"
+	case state.ClientIPv6False:
+		return "始终关闭"
+	default:
+		return orDash(raw)
+	}
+}
+
+// validRuleOutboundOptions 严格对齐 routing.IsValidOutbound，生成指定作用域下的合法出口选项。
+func validRuleOutboundOptions(st *state.State, scope string) []huh.Option[string] {
+	opts := []huh.Option[string]{
+		huh.NewOption("直连 (direct)", routing.OutboundDirect),
+		huh.NewOption("拦截 (block)", routing.OutboundBlock),
+		huh.NewOption("拒绝 (reject)", routing.OutboundReject),
+	}
+	seen := map[string]bool{
+		routing.OutboundDirect: true,
+		routing.OutboundBlock:  true,
+		routing.OutboundReject: true,
+	}
+	switch scope {
+	case routing.ScopeServer:
+		if st != nil && st.Routing.WARP.Enabled {
+			opts = append(opts, huh.NewOption("WARP (warp)", routing.OutboundWARP))
+			seen[routing.OutboundWARP] = true
+		}
+		if st != nil {
+			for _, ob := range st.Routing.ExternalOutbounds {
+				tag := strings.TrimSpace(ob.Tag)
+				if tag == "" || seen[tag] {
+					continue
+				}
+				seen[tag] = true
+				opts = append(opts, huh.NewOption(fmt.Sprintf("%s（外部出口）", tag), tag))
+			}
+		}
+	case routing.ScopeClient:
+		opts = append(opts, huh.NewOption("代理 (proxy)", routing.OutboundProxy))
+		seen[routing.OutboundProxy] = true
+		preset := routing.PresetBalanced
+		blockAds := false
+		if st != nil {
+			if st.Routing.ClientProfile.Preset != "" {
+				preset = st.Routing.ClientProfile.Preset
+			}
+			blockAds = st.Routing.ClientProfile.BlockAds
+		}
+		for _, g := range routing.PresetRules(preset, blockAds) {
+			if g.Action == "fakeip_filter" || g.Name == "private" {
+				continue
+			}
+			ob := strings.TrimSpace(g.Outbound)
+			if ob == "" || seen[ob] {
+				continue
+			}
+			seen[ob] = true
+			opts = append(opts, huh.NewOption(ob, ob))
+		}
+	}
+	return opts
+}
+
+func hasCloudflaredBackend(st *state.State) bool {
+	return st != nil && (st.Protocols.VMessWS.Enabled || st.Protocols.VLESSHTTPUpgradeECH.Enabled)
+}
+
+func cloudflaredPostQuantumForSubmit(proto string, pq bool) bool {
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "http2", "h2mux":
+		return false
+	default:
+		return pq
+	}
+}
+
+func validateWARPEndpointInput(raw string) error {
+	ep := strings.TrimSpace(raw)
+	if ep == "" {
+		return fmt.Errorf("接入地址 (Endpoint) 不能为空")
+	}
+	host, portStr, err := net.SplitHostPort(ep)
+	if err != nil {
+		return fmt.Errorf("接入地址必须为 host:port 格式")
+	}
+	if strings.TrimSpace(host) == "" {
+		return fmt.Errorf("接入地址主机名不能为空")
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("接入地址端口必须为 1..65535 的整数（不可为 0）")
+	}
+	return nil
+}
+
+func validateWARPManualImport(privKey, localV4, localV6, endpoint string) error {
+	if strings.TrimSpace(privKey) == "" {
+		return fmt.Errorf("WARP 私钥不能为空")
+	}
+	if strings.TrimSpace(localV4) == "" && strings.TrimSpace(localV6) == "" {
+		return fmt.Errorf("至少填写一个本地 IP（LocalV4 或 LocalV6）")
+	}
+	if err := validateWARPEndpointInput(endpoint); err != nil {
+		return err
+	}
+	return nil
+}
 
 var routeSubLabels = [routeSubCount]string{
 	"分流档位",
@@ -93,9 +225,15 @@ func (m *Model) toggleRouteAdblock() tea.Cmd {
 	if next {
 		label = "已开启去广告"
 	}
-	return m.runAction("正在切换去广告...", label, true, func(ctx context.Context) error {
-		_, err := m.svc.RouteClientOptSet(ctx, service.RouteClientOptOptions{BlockAds: &next})
-		return err
+	return m.runActionWarnings("正在切换去广告...", label, true, func(ctx context.Context) ([]string, error) {
+		res, err := m.svc.RouteClientOptSet(ctx, service.RouteClientOptOptions{BlockAds: &next})
+		if err != nil {
+			return nil, err
+		}
+		if res == nil {
+			return nil, nil
+		}
+		return res.Warnings, nil
 	})
 }
 
@@ -109,9 +247,15 @@ func (m *Model) toggleRouteFinalPolicy() tea.Cmd {
 		next = "proxy"
 		label = "兜底策略已切换为代理"
 	}
-	return m.runAction("正在切换兜底策略...", label, true, func(ctx context.Context) error {
-		_, err := m.svc.RouteClientOptSet(ctx, service.RouteClientOptOptions{FinalPolicy: &next})
-		return err
+	return m.runActionWarnings("正在切换兜底策略...", label, true, func(ctx context.Context) ([]string, error) {
+		res, err := m.svc.RouteClientOptSet(ctx, service.RouteClientOptOptions{FinalPolicy: &next})
+		if err != nil {
+			return nil, err
+		}
+		if res == nil {
+			return nil, nil
+		}
+		return res.Warnings, nil
 	})
 }
 
@@ -126,16 +270,28 @@ func (m *Model) runRulesetSyncWithOptions(opts routing.SyncOptions) tea.Cmd {
 		label = "正在强制重新同步规则集缓存…"
 		done = "规则集缓存强制同步完成"
 	}
-	return m.runLongAction(
-		label,
-		done,
-		[]string{"连接所选规则集镜像源", "下载并校验最新规则集文件", "刷新本地缓存状态"},
-		true,
-		func(ctx context.Context) error {
-			_, err := m.svc.RouteRulesetSync(ctx, opts)
-			return err
-		},
-	)
+	tick := m.beginWrite(label, []string{"连接所选规则集镜像源", "下载并校验最新规则集文件", "刷新本地缓存状态"})
+	work := func() tea.Msg {
+		res, err := m.svc.RouteRulesetSync(context.Background(), opts)
+		if err != nil {
+			return actionDoneMsg{summary: done, kind: noticeErr, refresh: true, err: err}
+		}
+		var warnings []string
+		if res != nil && res.Apply != nil {
+			warnings = res.Apply.Warnings
+		}
+		text, kind, persistent := joinActionWarnings(done, warnings)
+		return actionDoneMsg{
+			summary:    text,
+			kind:       kind,
+			refresh:    true,
+			persistent: persistent,
+		}
+	}
+	if tick != nil {
+		return tea.Batch(tick, work)
+	}
+	return work
 }
 
 func (m *Model) openAddRouteItemForm() tea.Cmd {
@@ -175,9 +331,15 @@ func (m *Model) openQuickPresetMenu() tea.Cmd {
 		helpRouting,
 		items,
 		func(m *Model, preset string) tea.Cmd {
-			return m.runAction("正在切换分流档位...", "已切换分流档位为 "+displayRoutePreset(preset), true, func(ctx context.Context) error {
-				_, err := m.svc.RoutePresetSet(ctx, service.RoutePresetSetOptions{Preset: preset})
-				return err
+			return m.runActionWarnings("正在切换分流档位...", "已切换分流档位为 "+displayRoutePreset(preset), true, func(ctx context.Context) ([]string, error) {
+				res, err := m.svc.RoutePresetSet(ctx, service.RoutePresetSetOptions{Preset: preset})
+				if err != nil {
+					return nil, err
+				}
+				if res == nil {
+					return nil, nil
+				}
+				return res.Warnings, nil
 			})
 		},
 	)
@@ -199,8 +361,8 @@ func (m *Model) openRoutingActionMenu() tea.Cmd {
 			{Label: "切换分流档位", Desc: "极简 / 均衡推荐 / 精细全分组", Value: "preset"},
 			{Label: adLabel, Desc: "自动拦截常见广告域名", Value: "toggle_ads"},
 			{Label: finalLabel, Desc: "切换未命中规则的默认走向", Value: "toggle_final"},
-			{Label: "设置双栈输出与客户端 IPv6", Desc: "控制仅 v4 / 仅 v6 / 双栈分离节点", Value: "network"},
-			{Label: "设置服务端出站 IP 策略", Desc: "偏好 IPv4 或 IPv6 解析出口", Value: "ip_strategy"},
+			{Label: "客户端网络策略", Desc: "全局默认节点 IP 输出与客户端 IPv6（支持 auto 自适应）", Value: "network"},
+			{Label: "服务端出站 IP 偏好", Desc: "控制服务器访问外部网站时的地址偏好", Value: "ip_strategy"},
 			{Label: "设置纯 IPv6 兼容模式 (NAT64)", Desc: "帮助纯 IPv6 服务器访问 IPv4 网站", Value: "nat64"},
 		}
 	case routeSubRulesets:
@@ -333,7 +495,12 @@ func (m Model) routingContext() string {
 			cfState = "开启"
 		}
 	}
-	return fmt.Sprintf("当前档位: %s · IP 策略: %s · WARP: %s · 隧道: %s", preset, ipStrat, warpState, cfState)
+	return fmt.Sprintf("当前档位: %s · IP 策略: %s · WARP: %s · 隧道: %s",
+		displayRoutePreset(preset),
+		displayIPStrategy(ipStrat),
+		warpState,
+		cfState,
+	)
 }
 
 func (m *Model) confirmDeleteSelectedRouteItem() tea.Cmd {
@@ -353,9 +520,8 @@ func (m *Model) confirmDeleteSelectedRouteItem() tea.Cmd {
 			helpFormRouting,
 			false,
 			func(m *Model) tea.Cmd {
-				return m.runAction("正在删除服务端规则...", "已删除服务端规则 "+id, true, func(ctx context.Context) error {
-					_, err := m.svc.RouteServerRuleDel(ctx, id)
-					return err
+				return m.runApplyAction("正在删除服务端规则...", "已删除服务端规则 "+id, true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.RouteServerRuleDel(ctx, id)
 				})
 			},
 		)
@@ -374,9 +540,8 @@ func (m *Model) confirmDeleteSelectedRouteItem() tea.Cmd {
 			helpFormRouting,
 			false,
 			func(m *Model) tea.Cmd {
-				return m.runAction("正在删除自定义规则...", "已删除自定义规则 "+id, true, func(ctx context.Context) error {
-					_, err := m.svc.RouteCustomRuleDel(ctx, id)
-					return err
+				return m.runApplyAction("正在删除自定义规则...", "已删除自定义规则 "+id, true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.RouteCustomRuleDel(ctx, id)
 				})
 			},
 		)
@@ -395,9 +560,8 @@ func (m *Model) confirmDeleteSelectedRouteItem() tea.Cmd {
 			helpFormRouting,
 			false,
 			func(m *Model) tea.Cmd {
-				return m.runAction("正在删除外部出口...", "已删除外部出口 "+tag, true, func(ctx context.Context) error {
-					_, err := m.svc.RouteOutboundDel(ctx, tag)
-					return err
+				return m.runApplyAction("正在删除外部出口...", "已删除外部出口 "+tag, true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.RouteOutboundDel(ctx, tag)
 				})
 			},
 		)
@@ -433,15 +597,14 @@ func (m *Model) openRulesetProviderForm() tea.Cmd {
 			width:   m.width,
 			isDark:  m.hasDarkBg,
 			onSubmit: func(m *Model) tea.Cmd {
-				return m.runAction("正在更新规则集源...", fmt.Sprintf("已切换规则集为 %s / %s", provider, mirror), true, func(ctx context.Context) error {
-					_, err := m.svc.RouteRulesetSetProvider(ctx, service.RulesetProviderOptions{
+				return m.runApplyAction("正在更新规则集源...", fmt.Sprintf("已切换规则集为 %s / %s", provider, mirror), true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.RouteRulesetSetProvider(ctx, service.RulesetProviderOptions{
 						Provider:           &provider,
 						Mirror:             &mirror,
 						CustomMirrorPrefix: &customPrefix,
 						SRSTemplate:        &srsTpl,
 						MRSTemplate:        &mrsTpl,
 					})
-					return err
 				})
 			},
 		},
@@ -534,9 +697,8 @@ func (m *Model) openIPStrategyForm() tea.Cmd {
 			width:   m.width,
 			isDark:  m.hasDarkBg,
 			onSubmit: func(m *Model) tea.Cmd {
-				return m.runAction("正在更新 IP 策略...", "IP 策略已更新为 "+strategy, true, func(ctx context.Context) error {
-					_, err := m.svc.RouteIPStrategySet(ctx, strategy)
-					return err
+				return m.runApplyAction("正在更新 IP 策略...", "IP 策略已更新为 "+displayIPStrategy(strategy), true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.RouteIPStrategySet(ctx, strategy)
 				})
 			},
 		},
@@ -579,9 +741,8 @@ func (m *Model) openNAT64Form() tea.Cmd {
 						label += " (" + strings.TrimSpace(dns) + ")"
 					}
 				}
-				return m.runAction("正在更新兼容模式...", label, true, func(ctx context.Context) error {
-					_, err := m.svc.SetNAT64(ctx, enabled, strings.TrimSpace(dns))
-					return err
+				return m.runApplyAction("正在更新兼容模式...", label, true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.SetNAT64(ctx, enabled, strings.TrimSpace(dns))
 				})
 			},
 		},
@@ -600,15 +761,16 @@ func (m *Model) openNAT64Form() tea.Cmd {
 func (m *Model) openServerRuleAddForm() tea.Cmd {
 	id := ""
 	name := ""
-	outbound := "warp"
+	outbound := routing.OutboundDirect
 	rulesets := ""
 	domains := ""
 	cidrs := ""
+	serverOpts := validRuleOutboundOptions(m.rawState, routing.ScopeServer)
 	af := newActiveFormWithOptions(
 		activeFormOptions{
 			title:   "添加服务端出站规则",
 			context: fmt.Sprintf("当前已有服务端规则 %d 条 · %s", len(m.serverRules), m.routingContext()),
-			hint:    "至少填写规则集、域名或 IP 网段中的一项",
+			hint:    "多条件（规则集 / 域名 / IP 网段）按 OR 语义匹配；服务端规则优先于内建私网 ip_is_private",
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
@@ -622,16 +784,15 @@ func (m *Model) openServerRuleAddForm() tea.Cmd {
 					IPCIDRs:  splitCSV(cidrs),
 					Enabled:  true,
 				}
-				return m.runAction("正在添加服务端规则...", "已添加服务端规则 "+rule.ID, true, func(ctx context.Context) error {
-					_, err := m.svc.RouteServerRuleAdd(ctx, rule)
-					return err
+				return m.runApplyAction("正在添加服务端规则...", "已添加服务端规则 "+rule.ID, true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.RouteServerRuleAdd(ctx, rule)
 				})
 			},
 		},
 		newFormGroup(
 			huh.NewInput().Title("规则 ID").Value(&id).Validate(validateNonEmpty("规则 ID")),
 			huh.NewInput().Title("规则名称（选填）").Value(&name),
-			huh.NewInput().Title("目标出口（direct / warp / block / 外部出口标签）").Value(&outbound).Validate(validateNonEmpty("目标出口")),
+			huh.NewSelect[string]().Title("目标出口").Options(serverOpts...).Value(&outbound),
 			huh.NewInput().Title("规则集（逗号分隔）").Value(&rulesets),
 			huh.NewInput().Title("域名（逗号分隔）").Value(&domains),
 			huh.NewInput().Title("IP 网段（逗号分隔）").Value(&cidrs),
@@ -644,32 +805,43 @@ func (m *Model) openCustomRuleAddForm() tea.Cmd {
 	id := ""
 	name := ""
 	scope := routing.ScopeBoth
-	outbound := "proxy"
+	outboundBoth := routing.OutboundDirect
+	outboundServer := routing.OutboundDirect
+	outboundClient := routing.OutboundProxy
 	rulesets := ""
 	domains := ""
 	cidrs := ""
+	bothOpts := validRuleOutboundOptions(m.rawState, routing.ScopeBoth)
+	serverOpts := validRuleOutboundOptions(m.rawState, routing.ScopeServer)
+	clientOpts := validRuleOutboundOptions(m.rawState, routing.ScopeClient)
 	af := newActiveFormWithOptions(
 		activeFormOptions{
 			title:   "添加高优先级自定义规则",
 			context: fmt.Sprintf("当前已有自定义规则 %d 条 · %s", len(m.customRules), m.routingContext()),
-			hint:    "将优先于默认分流预设生效",
+			hint:    "多条件（规则集 / 域名 / IP 网段）按 OR 语义匹配；客户端/双端自定义域名自动同步至客户端 DNS 分流；服务端规则优先于内建私网 ip_is_private",
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
 			onSubmit: func(m *Model) tea.Cmd {
+				selectedOutbound := outboundBoth
+				switch scope {
+				case routing.ScopeServer:
+					selectedOutbound = outboundServer
+				case routing.ScopeClient:
+					selectedOutbound = outboundClient
+				}
 				rule := state.CustomRule{
 					ID:       strings.TrimSpace(id),
 					Name:     strings.TrimSpace(name),
 					Scope:    scope,
-					Outbound: strings.TrimSpace(outbound),
+					Outbound: strings.TrimSpace(selectedOutbound),
 					RuleSets: splitCSV(rulesets),
 					Domains:  splitCSV(domains),
 					IPCIDRs:  splitCSV(cidrs),
 					Enabled:  true,
 				}
-				return m.runAction("正在添加自定义规则...", "已添加自定义规则 "+rule.ID, true, func(ctx context.Context) error {
-					_, err := m.svc.RouteCustomRuleAdd(ctx, rule)
-					return err
+				return m.runApplyAction("正在添加自定义规则...", "已添加自定义规则 "+rule.ID, true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.RouteCustomRuleAdd(ctx, rule)
 				})
 			},
 		},
@@ -681,11 +853,27 @@ func (m *Model) openCustomRuleAddForm() tea.Cmd {
 				huh.NewOption("仅服务端生效", routing.ScopeServer),
 				huh.NewOption("仅客户端生效", routing.ScopeClient),
 			).Value(&scope),
-			huh.NewInput().Title("目标出口").Value(&outbound).Validate(validateNonEmpty("目标出口")),
+		).Title("第 1 步 · 规则范围"),
+		newFormGroup(
+			huh.NewSelect[string]().Title("目标出口（双端合法出口）").Options(bothOpts...).Value(&outboundBoth),
+		).Title("第 2 步 · 目标出口").WithHideFunc(func() bool {
+			return scope != routing.ScopeBoth
+		}),
+		newFormGroup(
+			huh.NewSelect[string]().Title("目标出口（服务端合法出口）").Options(serverOpts...).Value(&outboundServer),
+		).Title("第 2 步 · 目标出口").WithHideFunc(func() bool {
+			return scope != routing.ScopeServer
+		}),
+		newFormGroup(
+			huh.NewSelect[string]().Title("目标出口（客户端合法出口）").Options(clientOpts...).Value(&outboundClient),
+		).Title("第 2 步 · 目标出口").WithHideFunc(func() bool {
+			return scope != routing.ScopeClient
+		}),
+		newFormGroup(
 			huh.NewInput().Title("规则集（逗号分隔）").Value(&rulesets),
 			huh.NewInput().Title("域名（逗号分隔）").Value(&domains),
 			huh.NewInput().Title("IP 网段（逗号分隔）").Value(&cidrs),
-		),
+		).Title("第 3 步 · 匹配条件（OR 语义）"),
 	)
 	return m.openForm(af)
 }
@@ -695,42 +883,53 @@ func (m *Model) openServerNetworkForm() tea.Cmd {
 	clientIPv6 := state.ClientIPv6Auto
 	applyNow := false
 	if m.rawState != nil {
-		if m.rawState.Server.OutputIPMode != "" {
-			outputMode = m.rawState.Server.OutputIPMode
+		if norm := state.NormalizeOutputIPMode(m.rawState.Server.OutputIPMode); norm != "" {
+			outputMode = norm
 		}
-		clientIPv6 = state.NormalizeClientIPv6Mode(m.rawState.Server.ClientIPv6)
+		if norm := state.NormalizeClientIPv6Mode(m.rawState.Server.ClientIPv6); norm != "" {
+			clientIPv6 = norm
+		}
 	}
-	ipv6Label := clientIPv6
 	af := newActiveFormWithOptions(
 		activeFormOptions{
-			title:   "节点 IP 输出方式与客户端 IPv6",
-			context: fmt.Sprintf("当前输出模式: %s · 客户端 IPv6: %s", outputMode, ipv6Label),
-			hint:    "双栈分离会在支持 IPv4 与 IPv6 的服务器上分别生成两份节点",
+			title:   "客户端网络策略",
+			context: fmt.Sprintf("当前输出模式: %s · 客户端 IPv6: %s", displayOutputIPModeV040(outputMode), displayClientIPv6Mode(clientIPv6)),
+			hint:    "此处为全局默认策略；单设备仍可通过订阅 URL 参数 ?ipv6=true|false|auto、?ip_mode=v4|v6|both|auto 显式锁定",
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
 			onSubmit: func(m *Model) tea.Cmd {
-				return m.runAction("正在更新网络输出配置...", "已更新节点 IP 输出方式与客户端 IPv6 设置", true, func(ctx context.Context) error {
-					_, err := m.svc.ServerNetworkSet(ctx, service.ServerNetworkOptions{
+				return m.runActionWarnings("正在更新客户端网络策略...", "已更新节点 IP 输出方式与客户端 IPv6 设置", true, func(ctx context.Context) ([]string, error) {
+					res, err := m.svc.ServerNetworkSet(ctx, service.ServerNetworkOptions{
 						OutputIPMode: &outputMode,
 						ClientIPv6:   &clientIPv6,
 						Apply:        applyNow,
 					})
-					return err
+					if err != nil {
+						return nil, err
+					}
+					if res == nil {
+						return nil, nil
+					}
+					warnings := append([]string(nil), res.Warnings...)
+					if res.Apply != nil {
+						warnings = append(warnings, res.Apply.Warnings...)
+					}
+					return warnings, nil
 				})
 			},
 		},
 		newFormGroup(
-			huh.NewSelect[string]().Title("节点 IP 输出方式").Options(
-				huh.NewOption("自适应", state.OutputIPModeAuto),
+			huh.NewSelect[string]().Title("节点输出 IP 模式").Options(
+				huh.NewOption("自适应（IPv4 来访下发 v4，IPv6 来访下发双栈）", state.OutputIPModeAuto),
 				huh.NewOption("仅 IPv4", state.OutputIPModeV4),
 				huh.NewOption("仅 IPv6", state.OutputIPModeV6),
 				huh.NewOption("双栈分离（同时生成 v4 与 v6）", state.OutputIPModeBoth),
 			).Value(&outputMode),
-			huh.NewSelect[string]().Title("客户端启用 IPv6").Options(
-				huh.NewOption("自适应", state.ClientIPv6Auto),
-				huh.NewOption("启用", state.ClientIPv6True),
-				huh.NewOption("禁用", state.ClientIPv6False),
+			huh.NewSelect[string]().Title("客户端 TUN/DNS IPv6").Options(
+				huh.NewOption("自适应（按拉取订阅的来源协议栈自动开关，保护纯 IPv4 设备防黑洞）", state.ClientIPv6Auto),
+				huh.NewOption("始终开启", state.ClientIPv6True),
+				huh.NewOption("始终关闭", state.ClientIPv6False),
 			).Value(&clientIPv6),
 			newConfirmField("保存后立即重载服务端配置？", "立即重载", "稍后生效", &applyNow),
 		),
@@ -755,6 +954,8 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 	flow := ""
 	obfsType := ""
 	obfsPass := ""
+	upMbpsStr := ""
+	downMbpsStr := ""
 	wgPrivKey := ""
 	wgPeerPubKey := ""
 	wgLocalAddrs := ""
@@ -856,6 +1057,12 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 						}
 						opts["obfs"] = obfsObj
 					}
+					if up, err := strconv.Atoi(strings.TrimSpace(upMbpsStr)); err == nil && up > 0 {
+						opts["up_mbps"] = up
+					}
+					if down, err := strconv.Atoi(strings.TrimSpace(downMbpsStr)); err == nil && down > 0 {
+						opts["down_mbps"] = down
+					}
 				case "anytls":
 					tlsObj := map[string]any{}
 					if v := strings.TrimSpace(sni); v != "" {
@@ -876,9 +1083,8 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 				if len(opts) > 0 {
 					ob.Options = opts
 				}
-				return m.runAction("正在添加外部出口...", "已添加外部出口 "+ob.Tag, true, func(ctx context.Context) error {
-					_, err := m.svc.RouteOutboundAdd(ctx, ob)
-					return err
+				return m.runApplyAction("正在添加外部出口...", "已添加外部出口 "+ob.Tag, true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.RouteOutboundAdd(ctx, ob)
 				})
 			},
 		},
@@ -930,6 +1136,8 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 			newConfirmField("验证 TLS 证书", "验证", "跳过校验", &verifyTLS),
 			huh.NewInput().Title("混淆类型（选填）").Value(&obfsType),
 			huh.NewInput().Title("混淆密码（选填）").EchoMode(huh.EchoModePassword).Value(&obfsPass),
+			huh.NewInput().Title("上行带宽 up_mbps（选填）").Placeholder("留空不限制").Value(&upMbpsStr).Validate(validateOptionalInt("上行带宽 (Mbps)", 1)),
+			huh.NewInput().Title("下行带宽 down_mbps（选填）").Placeholder("留空不限制").Value(&downMbpsStr).Validate(validateOptionalInt("下行带宽 (Mbps)", 1)),
 		).Title("第 2 步 · Hysteria-2 参数").WithHideFunc(func() bool {
 			return obType != "hysteria2"
 		}),
@@ -972,25 +1180,41 @@ func (m *Model) openWARPForm() tea.Cmd {
 			isDark:  m.hasDarkBg,
 			onSubmit: func(m *Model) tea.Cmd {
 				if mode == "register" {
-					return m.runAction("正在注册 WARP 设备...", "WARP 设备注册并生效完成", true, func(ctx context.Context) error {
-						_, err := m.svc.RouteWARPRegister(ctx, routing.WARPRegisterOptions{})
-						return err
+					return m.runActionWarnings("正在注册 WARP 设备...", "WARP 设备注册并生效完成", true, func(ctx context.Context) ([]string, error) {
+						res, err := m.svc.RouteWARPRegister(ctx, routing.WARPRegisterOptions{})
+						if err != nil {
+							return nil, err
+						}
+						if res != nil && res.Apply != nil {
+							return res.Apply.Warnings, nil
+						}
+						return nil, nil
 					})
+				}
+				if err := validateWARPManualImport(privKey, localV4, localV6, endpoint); err != nil {
+					m.setNotice(noticeErr, err.Error())
+					return m.clearNoticeLater()
 				}
 				resTriple, err := parseReservedTriple(reserved)
 				if err != nil {
 					m.setNotice(noticeErr, err.Error())
 					return m.clearNoticeLater()
 				}
-				return m.runAction("正在导入 WARP 凭据...", "WARP 凭据已导入并生效", true, func(ctx context.Context) error {
-					_, err := m.svc.RouteWARPImport(ctx, service.WARPImportOptions{
+				return m.runActionWarnings("正在导入 WARP 凭据...", "WARP 凭据已导入并生效", true, func(ctx context.Context) ([]string, error) {
+					res, err := m.svc.RouteWARPImport(ctx, service.WARPImportOptions{
 						PrivateKey: strings.TrimSpace(privKey),
 						LocalV4:    strings.TrimSpace(localV4),
 						LocalV6:    strings.TrimSpace(localV6),
 						Endpoint:   strings.TrimSpace(endpoint),
 						Reserved:   resTriple,
 					})
-					return err
+					if err != nil {
+						return nil, err
+					}
+					if res != nil && res.Apply != nil {
+						return res.Apply.Warnings, nil
+					}
+					return nil, nil
 				})
 			},
 		},
@@ -1001,10 +1225,10 @@ func (m *Model) openWARPForm() tea.Cmd {
 			).Value(&mode),
 		),
 		newFormGroup(
-			huh.NewInput().Title("私钥 (Private Key)").EchoMode(huh.EchoModePassword).Value(&privKey),
-			huh.NewInput().Title("本地 IPv4 地址").Value(&localV4),
-			huh.NewInput().Title("本地 IPv6 地址").Value(&localV6),
-			huh.NewInput().Title("接入地址 (Endpoint)").Value(&endpoint),
+			huh.NewInput().Title("私钥 (Private Key，必填)").EchoMode(huh.EchoModePassword).Value(&privKey).Validate(validateNonEmpty("WARP 私钥")),
+			huh.NewInput().Title("本地 IPv4 地址（与 IPv6 至少填一项）").Value(&localV4),
+			huh.NewInput().Title("本地 IPv6 地址（与 IPv4 至少填一项）").Value(&localV6),
+			huh.NewInput().Title("接入地址 (Endpoint，host:port 端口 > 0)").Value(&endpoint).Validate(validateWARPEndpointInput),
 			huh.NewInput().Title("Reserved（3 个逗号分隔整数）").Value(&reserved),
 		).Title("手动导入凭据").WithHideFunc(func() bool {
 			return mode != "import"
@@ -1018,14 +1242,12 @@ func (m *Model) toggleWARP() tea.Cmd {
 		return nil
 	}
 	if m.rawState.Routing.WARP.Enabled {
-		return m.runAction("正在停用 WARP...", "已停用 WARP 出口", true, func(ctx context.Context) error {
-			_, err := m.svc.RouteWARPDisable(ctx)
-			return err
+		return m.runApplyAction("正在停用 WARP...", "已停用 WARP 出口", true, func(ctx context.Context) (*service.ApplyResult, error) {
+			return m.svc.RouteWARPDisable(ctx)
 		})
 	}
-	return m.runAction("正在启用 WARP...", "已启用 WARP 出口", true, func(ctx context.Context) error {
-		_, err := m.svc.RouteWARPEnable(ctx)
-		return err
+	return m.runApplyAction("正在启用 WARP...", "已启用 WARP 出口", true, func(ctx context.Context) (*service.ApplyResult, error) {
+		return m.svc.RouteWARPEnable(ctx)
 	})
 }
 
@@ -1055,26 +1277,30 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 	if enabled {
 		cfState = "已启用"
 	}
+	cfHint := "内置原生支持，无需安装额外二进制程序；抗量子加密仅支持 auto / quic"
+	if !hasCloudflaredBackend(m.rawState) {
+		cfHint = "⚠ " + cloudflaredBackendWarning
+	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
 			title:   "Cloudflare 固定隧道配置",
 			context: fmt.Sprintf("当前隧道: %s · 域名: %s · 协议: %s", cfState, orDash(domain), proto),
-			hint:    "内置原生支持，无需安装额外二进制程序",
+			hint:    cfHint,
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
 			onSubmit: func(m *Model) tea.Cmd {
 				addrList := splitCSV(cdnAddrs)
-				return m.runAction("正在保存固定隧道配置...", "固定隧道配置已更新", true, func(ctx context.Context) error {
-					_, err := m.svc.TunnelCloudflaredSet(ctx, service.CloudflaredSetOptions{
+				effectivePQ := cloudflaredPostQuantumForSubmit(proto, pq)
+				return m.runApplyAction("正在保存固定隧道配置...", "固定隧道配置已更新", true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.TunnelCloudflaredSet(ctx, service.CloudflaredSetOptions{
 						Enabled:      &enabled,
 						Token:        &token,
 						Domain:       &domain,
 						Protocol:     &proto,
-						PostQuantum:  &pq,
+						PostQuantum:  &effectivePQ,
 						CDNAddresses: &addrList,
 					})
-					return err
 				})
 			},
 		},
@@ -1085,14 +1311,19 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 			huh.NewInput().Title("隧道令牌 (Tunnel Token)").EchoMode(huh.EchoModePassword).Value(&token),
 			huh.NewInput().Title("绑定域名").Value(&domain),
 			huh.NewSelect[string]().Title("传输协议").Options(
-				huh.NewOption("自动选择", "auto"),
+				huh.NewOption("自动选择 (auto)", "auto"),
 				huh.NewOption("QUIC", "quic"),
 				huh.NewOption("HTTP/2", "http2"),
+				huh.NewOption("H2Mux", "h2mux"),
 			).Value(&proto),
-			newConfirmField("启用抗量子加密", "开启", "关闭", &pq),
-			huh.NewInput().Title("CDN 优选地址（逗号分隔，留空清空）").Value(&cdnAddrs),
+			huh.NewInput().Title("CDN 优选地址（逗号分隔，留空默认使用 cloudflare-ech.com）").Value(&cdnAddrs),
 		).WithHideFunc(func() bool {
 			return !enabled
+		}),
+		newFormGroup(
+			newConfirmField("启用抗量子加密（仅 auto / quic 支持）", "开启", "关闭", &pq),
+		).WithHideFunc(func() bool {
+			return !enabled || proto == "http2" || proto == "h2mux"
 		}),
 	)
 	return m.openForm(af)
@@ -1103,14 +1334,12 @@ func (m *Model) toggleCloudflared() tea.Cmd {
 		return nil
 	}
 	if m.rawState.Tunnel.Cloudflared.Enabled {
-		return m.runAction("正在停用固定隧道...", "已停用固定隧道", true, func(ctx context.Context) error {
-			_, err := m.svc.TunnelCloudflaredDisable(ctx)
-			return err
+		return m.runApplyAction("正在停用固定隧道...", "已停用固定隧道", true, func(ctx context.Context) (*service.ApplyResult, error) {
+			return m.svc.TunnelCloudflaredDisable(ctx)
 		})
 	}
-	return m.runAction("正在启用固定隧道...", "已启用固定隧道", true, func(ctx context.Context) error {
-		_, err := m.svc.TunnelCloudflaredEnable(ctx)
-		return err
+	return m.runApplyAction("正在启用固定隧道...", "已启用固定隧道", true, func(ctx context.Context) (*service.ApplyResult, error) {
+		return m.svc.TunnelCloudflaredEnable(ctx)
 	})
 }
 
@@ -1127,9 +1356,8 @@ func (m *Model) moveSelectedRouteItem(delta int) tea.Cmd {
 		}
 		id := m.serverRules[idx].ID
 		m.routeCursor = next
-		return m.runAction("正在调整优先级...", "已调整服务端规则顺序", true, func(ctx context.Context) error {
-			_, err := m.svc.RouteServerRuleMove(ctx, id, next)
-			return err
+		return m.runApplyAction("正在调整优先级...", "已调整服务端规则顺序", true, func(ctx context.Context) (*service.ApplyResult, error) {
+			return m.svc.RouteServerRuleMove(ctx, id, next)
 		})
 	case routeSubCustomRules:
 		if len(m.customRules) < 2 {
@@ -1142,9 +1370,8 @@ func (m *Model) moveSelectedRouteItem(delta int) tea.Cmd {
 		}
 		id := m.customRules[idx].ID
 		m.routeCursor = next
-		return m.runAction("正在调整优先级...", "已调整自定义规则顺序", true, func(ctx context.Context) error {
-			_, err := m.svc.RouteCustomRuleMove(ctx, id, next)
-			return err
+		return m.runApplyAction("正在调整优先级...", "已调整自定义规则顺序", true, func(ctx context.Context) (*service.ApplyResult, error) {
+			return m.svc.RouteCustomRuleMove(ctx, id, next)
 		})
 	default:
 		return nil
@@ -1162,7 +1389,7 @@ func (m Model) renderRouting(w int) string {
 	switch m.routeSub {
 	case routeSubProfile:
 		if m.rawState != nil && m.rawState.Routing.ClientProfile.Preset != "" {
-			summary = append(summary, "档位 "+m.rawState.Routing.ClientProfile.Preset)
+			summary = append(summary, "档位 "+displayRoutePreset(m.rawState.Routing.ClientProfile.Preset))
 		}
 	case routeSubRulesets:
 		if m.rulesets != nil {
@@ -1226,8 +1453,8 @@ func (m Model) renderRouting(w int) string {
 }
 
 func (m Model) renderRouteProfile(w, h int) string {
-	preset, finalPolicy, ipStrat, nat64DNS, outputMode := "-", "-", "-", "-", "-"
-	blockAds, nat64On, clientIPv6 := false, false, true
+	preset, finalPolicy, ipStrat, nat64DNS, outputMode, clientIPv6Text := "-", "-", "-", "-", "-", "-"
+	blockAds, nat64On := false, false
 	if m.rawState != nil {
 		preset = orDash(m.rawState.Routing.ClientProfile.Preset)
 		blockAds = m.rawState.Routing.ClientProfile.BlockAds
@@ -1235,8 +1462,8 @@ func (m Model) renderRouteProfile(w, h int) string {
 		ipStrat = orDash(m.rawState.Routing.IPStrategy)
 		nat64On = m.rawState.Server.NAT64Enabled
 		nat64DNS = orDash(m.rawState.Server.NAT64DNS)
-		outputMode = displayIPMode(m.rawState.Server.OutputIPMode)
-		clientIPv6 = state.NormalizeClientIPv6Mode(m.rawState.Server.ClientIPv6) != state.ClientIPv6False
+		outputMode = displayOutputIPModeV040(m.rawState.Server.OutputIPMode)
+		clientIPv6Text = displayClientIPv6Mode(m.rawState.Server.ClientIPv6)
 	}
 	nat64Line := boolText(m.theme, nat64On, "已启用", "已禁用")
 	if nat64On {
@@ -1252,8 +1479,8 @@ func (m Model) renderRouteProfile(w, h int) string {
 		m.theme.kv("去广告", boolText(m.theme, blockAds, "已启用", "已禁用")),
 		m.theme.kv("兜底策略", displayRoutePolicy(finalPolicy)),
 		m.theme.kv("节点 IP 输出方式", outputMode),
-		m.theme.kv("客户端启用 IPv6", boolText(m.theme, clientIPv6, "已启用", "已禁用")),
-		m.theme.kv("服务端 IP 偏好", displayIPStrategy(ipStrat)),
+		m.theme.kv("客户端启用 IPv6", clientIPv6Text),
+		m.theme.kv("服务端出站 IP 偏好", displayIPStrategy(ipStrat)),
 		m.theme.kv("纯 IPv6 兼容模式", nat64Line),
 	}
 	adBtnLabel := "去广告: 关"
@@ -1263,7 +1490,7 @@ func (m Model) renderRouteProfile(w, h int) string {
 	profBtns := renderToolbarWrap(leftInnerW,
 		m.zones.mark("route:adblock", m.theme.btnPrimary(adBtnLabel)),
 		m.zones.mark("route:final", m.theme.btnSecondary("切兜底策略")),
-		m.zones.mark("route:ipmode", m.theme.btnSecondary("切 IP 策略")),
+		m.zones.mark("route:ipmode", m.theme.btnSecondary("客户端网络策略")),
 	)
 	dirWord := "下方"
 	if w >= wideBreakpoint {
@@ -1636,21 +1863,30 @@ func (m Model) renderRouteTunnelWARP(w, h int) string {
 	cfBody := m.theme.muted.Render("未加载固定隧道状态")
 	if m.rawState != nil {
 		wp := m.rawState.Routing.WARP
+		credState := "未注册"
+		if strings.TrimSpace(wp.PrivateKey) != "" {
+			credState = "已注册凭据"
+		}
 		warpBody = strings.Join([]string{
 			m.theme.kv("状态", boolBadge(m.theme, wp.Enabled, "已启用", "已禁用")),
+			m.theme.kv("凭据状态", credState),
 			m.theme.kv("接入地址", orDash(wp.Endpoint)),
 			m.theme.kv("本地 IPv4 / IPv6", fmt.Sprintf("%s / %s", orDash(wp.LocalV4), orDash(wp.LocalV6))),
 			m.theme.kv("Reserved", formatReservedTriple(wp.Reserved)),
 			m.theme.muted.Render("启停可在「更多操作 a」切换"),
 		}, "\n")
 		cf := m.rawState.Tunnel.Cloudflared
-		cfBody = strings.Join([]string{
+		cfLines := []string{
 			m.theme.kv("状态", boolBadge(m.theme, cf.Enabled, "已启用", "已禁用")),
 			m.theme.kv("绑定域名", orDash(cf.Domain)),
 			m.theme.kv("协议 / 抗量子", fmt.Sprintf("%s / %s", orDash(cf.Protocol), boolLabel(cf.PostQuantum))),
 			m.theme.kv("CDN 优选地址", orDash(strings.Join(cf.CDNAddresses, ", "))),
-			m.theme.muted.Render("启停可在「更多操作 a」切换"),
-		}, "\n")
+		}
+		if !hasCloudflaredBackend(m.rawState) {
+			cfLines = append(cfLines, m.theme.warnText.Render("⚠ "+cloudflaredBackendWarning))
+		}
+		cfLines = append(cfLines, m.theme.muted.Render("启停可在「更多操作 a」切换"))
+		cfBody = strings.Join(cfLines, "\n")
 	}
 	warpBtn := renderToolbarWrap(viewportContentWidth(leftW), m.zones.mark("route:warp", m.theme.btnPrimary("配置 WARP")))
 	cfBtn := renderToolbarWrap(viewportContentWidth(rightW), m.zones.mark("route:tunnel", m.theme.btnSecondary("配置固定隧道")))
