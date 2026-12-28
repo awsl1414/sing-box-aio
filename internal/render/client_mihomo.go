@@ -116,6 +116,28 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 
 	ipv6Enabled := isClientIPv6Enabled(st, opts)
 	directDomainSets := collectClientDirectDomainRuleSets(st)
+	policyDomesticDoH := []string{"https://223.5.5.5/dns-query#DIRECT", "https://doh.pub/dns-query#DIRECT"}
+	overseasDoH := []string{
+		"https://1.1.1.1/dns-query#" + ClientGroupProxy,
+		"https://8.8.8.8/dns-query#" + ClientGroupProxy,
+	}
+	nameserverPolicy := map[string][]string{
+		"rule-set:private": {"system"},
+		"rule-set:" + strings.Join(directDomainSets, ","): policyDomesticDoH,
+	}
+	customDirectDomains, customProxyDomains := collectClientCustomDomainRules(st)
+	for _, d := range customDirectDomains {
+		clean := strings.TrimPrefix(strings.TrimPrefix(d, "+."), ".")
+		if clean != "" {
+			nameserverPolicy["+."+clean] = policyDomesticDoH
+		}
+	}
+	for _, d := range customProxyDomains {
+		clean := strings.TrimPrefix(strings.TrimPrefix(d, "+."), ".")
+		if clean != "" {
+			nameserverPolicy["+."+clean] = overseasDoH
+		}
+	}
 	overrideTrue := true
 	cfg := mihomoConfig{
 		MixedPort:     DefaultClientMixedPort,
@@ -167,13 +189,8 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 			DefaultNameserver:     []string{"223.5.5.5", "119.29.29.29"},
 			ProxyServerNameserver: []string{"https://223.5.5.5/dns-query", "https://doh.pub/dns-query"},
 			DirectNameserver:      []string{"https://223.5.5.5/dns-query", "https://doh.pub/dns-query"},
-			Nameserver: []string{
-				"https://1.1.1.1/dns-query#" + ClientGroupProxy,
-				"https://dns.google/dns-query#" + ClientGroupProxy,
-			},
-			NameserverPolicy: map[string][]string{
-				"rule-set:private," + strings.Join(directDomainSets, ","): {"https://223.5.5.5/dns-query", "https://doh.pub/dns-query"},
-			},
+			Nameserver:            overseasDoH,
+			NameserverPolicy:      nameserverPolicy,
 		},
 		Proxies:       proxies,
 		ProxyGroups:   groups,
@@ -319,7 +336,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 		if wsPath == "" {
 			wsPath = "/ws"
 		}
-		makeVMess := func(name, addr string) map[string]any {
+		makeVMess := func(name, addr string, isCDN bool) map[string]any {
 			wsOpts := map[string]any{
 				"path": wsPath,
 			}
@@ -349,21 +366,21 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 				if sni != "" {
 					p["servername"] = sni
 				}
-				if sha != "" {
+				if !isCDN && sha != "" {
 					p["fingerprint"] = sha
 				}
 			}
 			return p
 		}
-		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, ""); len(cdnAddrs) > 0 {
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNHost); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				name := nodeLabel(st, opts, cdnNodeSuffix("vmess-ws", i, len(cdnAddrs)))
-				appendProxy(name, "", true, makeVMess(name, addr))
+				appendProxy(name, "", true, makeVMess(name, addr, true))
 			}
 		} else {
 			for _, target := range resolveClientStackTargets(st, opts, "") {
 				name := nodeLabel(st, opts, "vmess-ws"+target.suffix)
-				appendProxy(name, target.stack, false, makeVMess(name, target.addr))
+				appendProxy(name, target.stack, false, makeVMess(name, target.addr, false))
 			}
 		}
 	}
@@ -425,7 +442,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 		if huPath == "" {
 			huPath = "/hu"
 		}
-		makeHU := func(name, addr string) map[string]any {
+		makeHU := func(name, addr string, isCDN bool) map[string]any {
 			wsOpts := map[string]any{
 				"path":               huPath,
 				"v2ray-http-upgrade": true,
@@ -454,20 +471,20 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 			if sni != "" {
 				p["servername"] = sni
 			}
-			if sha != "" {
+			if !isCDN && sha != "" {
 				p["fingerprint"] = sha
 			}
 			return p
 		}
-		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, ""); len(cdnAddrs) > 0 {
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNHost); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				name := nodeLabel(st, opts, cdnNodeSuffix("vless-hu-ech", i, len(cdnAddrs)))
-				appendProxy(name, "", true, makeHU(name, addr))
+				appendProxy(name, "", true, makeHU(name, addr, true))
 			}
 		} else {
 			for _, target := range resolveClientStackTargets(st, opts, "") {
 				name := nodeLabel(st, opts, "vless-hu-ech"+target.suffix)
-				appendProxy(name, target.stack, false, makeHU(name, target.addr))
+				appendProxy(name, target.stack, false, makeHU(name, target.addr, false))
 			}
 		}
 	}

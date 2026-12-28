@@ -29,6 +29,46 @@ func validateEnabledPort(proto string, port int) error {
 	return nil
 }
 
+func validateHysteria2Obfs(obfs state.Hysteria2Obfs) error {
+	switch obfs.Type {
+	case "":
+		return nil
+	case "gecko":
+		if strings.TrimSpace(obfs.Password) == "" {
+			return app.ValidationError("protocol_invalid_obfs", "hysteria2 gecko obfs password must not be empty", nil)
+		}
+		if obfs.MinPacketSize < 0 || obfs.MaxPacketSize < 0 {
+			return app.ValidationError("protocol_invalid_obfs", "hysteria2 gecko packet sizes must be non-negative", nil)
+		}
+		if obfs.MinPacketSize > 0 && obfs.MaxPacketSize > 0 && obfs.MinPacketSize > obfs.MaxPacketSize {
+			return app.ValidationError("protocol_invalid_obfs", "hysteria2 gecko min_packet_size must not exceed max_packet_size", nil)
+		}
+		return nil
+	case "salamander":
+		if strings.TrimSpace(obfs.Password) == "" {
+			return app.ValidationError("protocol_invalid_obfs", "hysteria2 salamander obfs password must not be empty", nil)
+		}
+		return nil
+	default:
+		return app.ValidationError("protocol_invalid_obfs", fmt.Sprintf("unsupported hysteria2 obfs type %q", obfs.Type), nil)
+	}
+}
+
+func validateHysteria2BandwidthAndBBR(cfg state.Hysteria2Config) error {
+	switch cfg.BBRProfile {
+	case "", "standard", "conservative", "aggressive":
+	default:
+		return app.ValidationError("protocol_invalid_bbr", fmt.Sprintf("unsupported hysteria2 bbr_profile %q", cfg.BBRProfile), nil)
+	}
+	if cfg.UpMbps < 0 || cfg.DownMbps < 0 {
+		return app.ValidationError("protocol_invalid_bandwidth", "hysteria2 up_mbps and down_mbps must be non-negative", nil)
+	}
+	if (cfg.UpMbps > 0) != (cfg.DownMbps > 0) {
+		return app.ValidationError("protocol_invalid_bandwidth", "hysteria2 up_mbps and down_mbps must both be 0 or both be > 0", nil)
+	}
+	return nil
+}
+
 func buildTLSBlock(proto, certRef string, resolver CertResolver, alpn []string, ktls, echEnabled bool) (map[string]any, error) {
 	if resolver == nil {
 		return nil, app.ValidationError("cert_resolver_missing", fmt.Sprintf("protocol %s requires a CertResolver", proto), nil)
@@ -185,35 +225,11 @@ func hysteria2Descriptor() Descriptor {
 			if strings.TrimSpace(cfg.Password) == "" {
 				return app.ValidationError("protocol_invalid_cred", "hysteria2 password must not be empty", nil)
 			}
-			switch cfg.Obfs.Type {
-			case "":
-			case "gecko":
-				if strings.TrimSpace(cfg.Obfs.Password) == "" {
-					return app.ValidationError("protocol_invalid_obfs", "hysteria2 gecko obfs password must not be empty", nil)
-				}
-				if cfg.Obfs.MinPacketSize < 0 || cfg.Obfs.MaxPacketSize < 0 {
-					return app.ValidationError("protocol_invalid_obfs", "hysteria2 gecko packet sizes must be non-negative", nil)
-				}
-				if cfg.Obfs.MinPacketSize > 0 && cfg.Obfs.MaxPacketSize > 0 && cfg.Obfs.MinPacketSize > cfg.Obfs.MaxPacketSize {
-					return app.ValidationError("protocol_invalid_obfs", "hysteria2 gecko min_packet_size must not exceed max_packet_size", nil)
-				}
-			case "salamander":
-				if strings.TrimSpace(cfg.Obfs.Password) == "" {
-					return app.ValidationError("protocol_invalid_obfs", "hysteria2 salamander obfs password must not be empty", nil)
-				}
-			default:
-				return app.ValidationError("protocol_invalid_obfs", fmt.Sprintf("unsupported hysteria2 obfs type %q", cfg.Obfs.Type), nil)
+			if err := validateHysteria2Obfs(cfg.Obfs); err != nil {
+				return err
 			}
-			switch cfg.BBRProfile {
-			case "", "standard", "conservative", "aggressive":
-			default:
-				return app.ValidationError("protocol_invalid_bbr", fmt.Sprintf("unsupported hysteria2 bbr_profile %q", cfg.BBRProfile), nil)
-			}
-			if cfg.UpMbps < 0 || cfg.DownMbps < 0 {
-				return app.ValidationError("protocol_invalid_bandwidth", "hysteria2 up_mbps and down_mbps must be non-negative", nil)
-			}
-			if (cfg.UpMbps > 0) != (cfg.DownMbps > 0) {
-				return app.ValidationError("protocol_invalid_bandwidth", "hysteria2 up_mbps and down_mbps must both be 0 or both be > 0", nil)
+			if err := validateHysteria2BandwidthAndBBR(cfg); err != nil {
+				return err
 			}
 			return nil
 		},
@@ -255,8 +271,9 @@ func hysteria2Descriptor() Descriptor {
 				inbound["obfs"] = obfs
 			}
 			if cfg.UpMbps > 0 && cfg.DownMbps > 0 {
-				inbound["up_mbps"] = cfg.UpMbps
-				inbound["down_mbps"] = cfg.DownMbps
+				// state.Hysteria2Config.UpMbps/DownMbps are client perspective; swap on server inbound.
+				inbound["up_mbps"] = cfg.DownMbps
+				inbound["down_mbps"] = cfg.UpMbps
 			} else if cfg.BBRProfile != "" {
 				inbound["bbr_profile"] = cfg.BBRProfile
 			}
@@ -464,6 +481,9 @@ func vmessWSDescriptor() Descriptor {
 			if cfg.Path != "" && !strings.HasPrefix(cfg.Path, "/") {
 				return app.ValidationError("protocol_invalid_path", fmt.Sprintf("vmess_ws path must start with '/', got %q", cfg.Path), nil)
 			}
+			if cfg.TLS && strings.TrimSpace(cfg.CertRef) == "" {
+				return app.ValidationError("cert_ref_required", "vmess_ws 启用 TLS 时必须显式绑定有效 cert_ref，禁止静默回退内置自签证书", nil)
+			}
 			return nil
 		},
 		BuildServerInbounds: func(st *state.State, resolver CertResolver) ([]map[string]any, error) {
@@ -542,6 +562,9 @@ func naiveDescriptor() Descriptor {
 			}
 			if strings.TrimSpace(cfg.Username) == "" || strings.TrimSpace(cfg.Password) == "" {
 				return app.ValidationError("protocol_invalid_cred", "naive username and password must not be empty", nil)
+			}
+			if certRef := strings.TrimSpace(cfg.CertRef); certRef == "" || certRef == "self_signed" {
+				return app.ValidationError("cert_domain_required", "naive 必须显式绑定真实域名证书，禁止为空或回退内置自签证书", nil)
 			}
 			return nil
 		},
@@ -731,6 +754,12 @@ func vlessHTTPUpgradeECHDescriptor() Descriptor {
 			}
 			if cfg.Path != "" && !strings.HasPrefix(cfg.Path, "/") {
 				return app.ValidationError("protocol_invalid_path", fmt.Sprintf("vless_httpupgrade_ech path must start with '/', got %q", cfg.Path), nil)
+			}
+			if strings.TrimSpace(cfg.CertRef) == "" {
+				return app.ValidationError("cert_ref_required", "vless_httpupgrade_ech 必须显式绑定有效 cert_ref，禁止静默回退内置自签证书", nil)
+			}
+			if cfg.ECHEnabled && strings.TrimSpace(cfg.ECHKey) == "" {
+				return app.ValidationError("ech_key_missing", "vless_httpupgrade_ech 启用 ECH 时必须提供非空 ech_key", nil)
 			}
 			return nil
 		},

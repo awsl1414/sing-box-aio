@@ -68,6 +68,7 @@ func TestAllProtocolsValidateBuildPortsAndReset(t *testing.T) {
 	}
 	enableAllProtocols(st)
 	st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled = true
+	st.Protocols.VLESSHTTPUpgradeECH.ECHKey = "-----BEGIN ECH KEYS-----\nAAECAw==\n-----END ECH KEYS-----"
 	st.Server.KTLSEnabled = true
 
 	resolver := stubCertResolver{
@@ -195,13 +196,51 @@ func TestProtocolValidationErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildServerInbounds(hysteria2 brutal): %v", err)
 	}
-	if inbounds[0]["up_mbps"] != 40 || inbounds[0]["down_mbps"] != 200 {
-		t.Fatalf("expected up_mbps=40 down_mbps=200, got %+v", inbounds[0])
+	// Client perspective UpMbps=40, DownMbps=200 must swap on server inbound.
+	if inbounds[0]["up_mbps"] != 200 || inbounds[0]["down_mbps"] != 40 {
+		t.Fatalf("expected swapped server up_mbps=200 down_mbps=40, got %+v", inbounds[0])
 	}
 	if _, hasIgnore := inbounds[0]["ignore_client_bandwidth"]; hasIgnore {
 		t.Fatalf("hysteria2 must never set ignore_client_bandwidth")
 	}
 	if _, hasBBR := inbounds[0]["bbr_profile"]; hasBBR {
 		t.Fatalf("hysteria2 with brutal should omit bbr_profile")
+	}
+
+	stInvalidBBR := *stBrutal
+	stInvalidBBR.Protocols.Hysteria2.BBRProfile = "turbo"
+	if err := hy2.Validate(&stInvalidBBR); err == nil {
+		t.Fatalf("expected error for invalid hysteria2 bbr_profile")
+	}
+
+	stNaive, _ := state.DefaultState()
+	stNaive.Protocols.Naive.Enabled = true
+	stNaive.Protocols.Naive.CertRef = "self_signed"
+	naiveDesc, _ := reg.Get("naive")
+	if err := naiveDesc.Validate(stNaive); err == nil {
+		t.Fatalf("expected naive Validate to reject self_signed")
+	}
+
+	stVMess, _ := state.DefaultState()
+	stVMess.Protocols.VMessWS.Enabled = true
+	stVMess.Protocols.VMessWS.TLS = true
+	stVMess.Protocols.VMessWS.CertRef = ""
+	vmessDesc, _ := reg.Get("vmess_ws")
+	if err := vmessDesc.Validate(stVMess); err == nil {
+		t.Fatalf("expected vmess_ws Validate to reject empty cert_ref when TLS=true")
+	}
+
+	stHU, _ := state.DefaultState()
+	stHU.Protocols.VLESSHTTPUpgradeECH.Enabled = true
+	stHU.Protocols.VLESSHTTPUpgradeECH.CertRef = ""
+	huDesc, _ := reg.Get("vless_httpupgrade_ech")
+	if err := huDesc.Validate(stHU); err == nil {
+		t.Fatalf("expected vless_httpupgrade_ech Validate to reject empty cert_ref")
+	}
+	stHU.Protocols.VLESSHTTPUpgradeECH.CertRef = "self_signed"
+	stHU.Protocols.VLESSHTTPUpgradeECH.ECHEnabled = true
+	stHU.Protocols.VLESSHTTPUpgradeECH.ECHKey = ""
+	if err := huDesc.Validate(stHU); err == nil {
+		t.Fatalf("expected vless_httpupgrade_ech Validate to reject missing ech_key when ech_enabled=true")
 	}
 }

@@ -914,8 +914,8 @@ func TestRenderServerConfigHysteria2Brutal(t *testing.T) {
 		if m["type"] != "hysteria2" {
 			continue
 		}
-		if m["up_mbps"] != float64(80) || m["down_mbps"] != float64(300) {
-			t.Fatalf("expected up_mbps=80 down_mbps=300, got %+v", m)
+		if m["up_mbps"] != float64(300) || m["down_mbps"] != float64(80) {
+			t.Fatalf("expected swapped server up_mbps=300 down_mbps=80, got %+v", m)
 		}
 		if _, hasIgnore := m["ignore_client_bandwidth"]; hasIgnore {
 			t.Fatalf("hysteria2 server must never set ignore_client_bandwidth: %+v", m)
@@ -926,4 +926,114 @@ func TestRenderServerConfigHysteria2Brutal(t *testing.T) {
 		return
 	}
 	t.Fatalf("hysteria2 inbound not found")
+}
+
+func TestRenderServerConfigRemediationInvariants(t *testing.T) {
+	st, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Certificates.Managed = []state.ManagedCert{
+		{Tag: "m1", SourceType: "local", CertPath: "/tmp/m1.pem", KeyPath: "/tmp/m1.key", Domain: "m1.example.com"},
+	}
+	resolved, err := (stateCertResolver{st: st}).Resolve("m1")
+	if err != nil || resolved.SNI != "m1.example.com" {
+		t.Fatalf("stateCertResolver.Resolve managed = %+v, err=%v; want SNI m1.example.com", resolved, err)
+	}
+
+	// buildMatchRule emits separate OR rules and drops empty entries.
+	matched := buildMatchRule([]string{" ", "ai"}, []string{"", "example.com"}, []string{"1.2.3.4/32", " "}, "direct")
+	if len(matched) != 3 {
+		t.Fatalf("buildMatchRule OR rules len = %d, want 3: %+v", len(matched), matched)
+	}
+
+	// CustomRules & ServerRules precede ip_is_private; unused dns-remote is absent.
+	st.Server.NAT64Enabled = true
+	st.Routing.IPStrategy = "prefer_ipv4"
+	st.Routing.CustomRules = []state.CustomRule{
+		{ID: "c1", Scope: "server", Outbound: "block", Domains: []string{"ssrf.local"}, IPCIDRs: []string{"169.254.169.254/32"}, Enabled: true},
+	}
+	st.Routing.ServerRules = []state.ServerRule{
+		{ID: "s1", Outbound: "direct", Domains: []string{"ok.example.com"}, Enabled: true},
+	}
+	raw, err := RenderServerConfig(st, ServerRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderServerConfig: %v", err)
+	}
+	doc := assertZeroDeprecationCompliance(t, raw)
+
+	for _, s := range doc["dns"].(map[string]any)["servers"].([]any) {
+		if s.(map[string]any)["tag"] == "dns-remote" {
+			t.Fatalf("unused dns-remote must not be emitted on server")
+		}
+	}
+	route := doc["route"].(map[string]any)
+	ddr := route["default_domain_resolver"].(map[string]any)
+	if ddr["strategy"] != "ipv6_only" {
+		t.Fatalf("NAT64 default_domain_resolver.strategy = %v, want ipv6_only", ddr["strategy"])
+	}
+	rules := route["rules"].([]any)
+	if rules[1].(map[string]any)["action"] != "resolve" || rules[1].(map[string]any)["strategy"] != "ipv6_only" {
+		t.Fatalf("NAT64 resolve rule = %+v, want strategy=ipv6_only", rules[1])
+	}
+	idxCustom, idxServer, idxPrivate := -1, -1, -1
+	for i, item := range rules {
+		m := item.(map[string]any)
+		if ds, ok := m["domain_suffix"].([]any); ok && len(ds) > 0 && ds[0] == "ssrf.local" {
+			idxCustom = i
+		}
+		if ds, ok := m["domain_suffix"].([]any); ok && len(ds) > 0 && ds[0] == "ok.example.com" {
+			idxServer = i
+		}
+		if m["ip_is_private"] == true {
+			idxPrivate = i
+		}
+	}
+	if !(idxCustom != -1 && idxCustom < idxServer && idxServer < idxPrivate) {
+		t.Fatalf("expected custom (%d) < server (%d) < ip_is_private (%d)", idxCustom, idxServer, idxPrivate)
+	}
+
+	// buildOutbounds rejects reserved tag, protects fixed keys, and enforces tls.enabled=true.
+	stReserved, _ := state.DefaultState()
+	stReserved.Routing.ExternalOutbounds = []state.ExternalOutbound{
+		{Tag: "dns-out", Type: "socks", Server: "198.51.100.1", ServerPort: 1080},
+	}
+	if _, err := buildOutbounds(stReserved); err == nil {
+		t.Fatal("expected buildOutbounds to reject reserved tag dns-out")
+	}
+
+	stFixed, _ := state.DefaultState()
+	rawTLS := map[string]any{"server_name": "ext.example.com"}
+	stFixed.Routing.ExternalOutbounds = []state.ExternalOutbound{
+		{
+			Tag:        "safe-socks",
+			Type:       "socks",
+			Server:     "198.51.100.1",
+			ServerPort: 1080,
+			Options:    map[string]any{"tag": "hijacked", "type": "direct", "server": "evil", "server_port": 9, "detour": "warp"},
+		},
+		{
+			Tag:        "ext-hy2",
+			Type:       "hysteria2",
+			Server:     "198.51.100.2",
+			ServerPort: 443,
+			Password:   "pw",
+			Options:    map[string]any{"tls": rawTLS},
+		},
+	}
+	obs, err := buildOutbounds(stFixed)
+	if err != nil {
+		t.Fatalf("buildOutbounds: %v", err)
+	}
+	socks := obs[1]
+	if socks["tag"] != "safe-socks" || socks["type"] != "socks" || socks["server"] != "198.51.100.1" || socks["server_port"] != 1080 {
+		t.Fatalf("fixed keys were overwritten: %+v", socks)
+	}
+	hy2TLS := obs[2]["tls"].(map[string]any)
+	if hy2TLS["enabled"] != true {
+		t.Fatalf("expected defaultEnabled tls.enabled=true, got %+v", hy2TLS)
+	}
+	if _, mutated := rawTLS["enabled"]; mutated {
+		t.Fatalf("buildExternalOutboundTLS must not mutate caller options map")
+	}
 }

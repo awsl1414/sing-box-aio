@@ -79,8 +79,8 @@ func TestCheckReadinessAllProtocols(t *testing.T) {
 	// hysteria2 引用 Ed25519 Provider 或 Ed25519 托管证书文件时应被拒绝。
 	edCertPath := writeTempEd25519Cert(t)
 	stEd := *st
-	stEd.Certificates.Providers = []state.CertProvider{{Tag: "ed-prov", Type: "acme", KeyType: "ed25519"}}
-	stEd.Certificates.Managed = []state.ManagedCert{{Tag: "ed-managed", SourceType: "local", CertPath: edCertPath}}
+	stEd.Certificates.Providers = []state.CertProvider{{Tag: "ed-prov", Type: "acme", KeyType: "ed25519", Domains: []string{"ed.example.com"}}}
+	stEd.Certificates.Managed = []state.ManagedCert{{Tag: "ed-managed", SourceType: "local", CertPath: edCertPath, KeyPath: edCertPath + ".key"}}
 	stEd.Protocols.Hysteria2.CertRef = "ed-prov"
 	if r := CheckReadiness(&stEd, "hysteria2"); r.Ready {
 		t.Fatalf("expected hysteria2 with ed25519 provider to be not ready: %+v", r)
@@ -92,7 +92,7 @@ func TestCheckReadinessAllProtocols(t *testing.T) {
 
 	// naive 严禁空证书与 self_signed，仅接受真实存在的 Provider/Managed。
 	stNaive := *st
-	stNaive.Certificates.Providers = []state.CertProvider{{Tag: "acme-main", Type: "acme", KeyType: "ecdsa-p256"}}
+	stNaive.Certificates.Providers = []state.CertProvider{{Tag: "acme-main", Type: "acme", KeyType: "ecdsa-p256", Domains: []string{"example.com"}}}
 	stNaive.Protocols.Naive.CertRef = "self_signed"
 	if r := CheckReadiness(&stNaive, "naive"); r.Ready || !r.NeedsDomainCert {
 		t.Fatalf("naive must reject self_signed: %+v", r)
@@ -151,9 +151,44 @@ func TestCheckReadinessAllProtocols(t *testing.T) {
 	}
 	stHU.Protocols.VLESSHTTPUpgradeECH.CertRef = "self_signed"
 	stHU.Protocols.VLESSHTTPUpgradeECH.ECHEnabled = true
+	if r := CheckReadiness(&stHU, "vless_httpupgrade_ech"); r.Ready {
+		t.Fatalf("vless_httpupgrade_ech with ECHEnabled=true and empty ECHKey must not be ready: %+v", r)
+	}
+	stHU.Protocols.VLESSHTTPUpgradeECH.ECHKey = "-----BEGIN ECH KEYS-----\nAAECAw==\n-----END ECH KEYS-----"
 	r := CheckReadiness(&stHU, "vless_httpupgrade_ech")
 	if !r.Ready || !strings.Contains(r.CompatNote, "Clash/Mihomo 仅按普通 HTTPUpgrade TLS 连接") {
 		t.Fatalf("vless_httpupgrade_ech with ECH = %+v", r)
+	}
+
+	// hysteria2 invalid BBRProfile / asymmetric bandwidth must fail readiness.
+	stHy2Bad := *st
+	stHy2Bad.Protocols.Hysteria2.BBRProfile = "invalid"
+	if r := CheckReadiness(&stHy2Bad, "hysteria2"); r.Ready {
+		t.Fatalf("hysteria2 with invalid BBRProfile must not be ready: %+v", r)
+	}
+	stHy2Bad = *st
+	stHy2Bad.Protocols.Hysteria2.UpMbps = 50
+	stHy2Bad.Protocols.Hysteria2.DownMbps = 0
+	if r := CheckReadiness(&stHy2Bad, "hysteria2"); r.Ready {
+		t.Fatalf("hysteria2 with half-configured bandwidth must not be ready: %+v", r)
+	}
+
+	// checkCertForProtocol must fail closed on empty self_signed/managed paths, empty provider domains, and unreadable cert file.
+	stEmptySS := *st
+	stEmptySS.Certificates.SelfSigned.CertPath = ""
+	if r := CheckReadiness(&stEmptySS, "hysteria2"); r.Ready {
+		t.Fatalf("hysteria2 with empty self_signed cert_path must not be ready: %+v", r)
+	}
+	stBadCert := *st
+	stBadCert.Certificates.Providers = []state.CertProvider{{Tag: "empty-dom", Type: "acme", KeyType: "ecdsa-p256"}}
+	stBadCert.Protocols.Naive.CertRef = "empty-dom"
+	if r := CheckReadiness(&stBadCert, "naive"); r.Ready {
+		t.Fatalf("naive with provider missing domains must not be ready: %+v", r)
+	}
+	stBadCert.Certificates.Managed = []state.ManagedCert{{Tag: "missing-file", SourceType: "local", CertPath: "/nonexistent/cert.pem", KeyPath: "/nonexistent/cert.key"}}
+	stBadCert.Protocols.Hysteria2.CertRef = "missing-file"
+	if r := CheckReadiness(&stBadCert, "hysteria2"); r.Ready {
+		t.Fatalf("hysteria2 with unreadable managed cert must fail closed: %+v", r)
 	}
 }
 

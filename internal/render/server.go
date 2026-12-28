@@ -5,7 +5,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net"
-	"path"
 	"strconv"
 	"strings"
 
@@ -29,12 +28,12 @@ const (
 	DefaultWARPPeerPublicKey = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
 
 	// DefaultRulesetCacheDir 是服务端规则集本地缓存目录（用于 rule_set.initial_path）。
-	DefaultRulesetCacheDir = "/var/lib/sing-box-aio/rulesets"
+	DefaultRulesetCacheDir = app.DefaultRulesetCacheDir
 
-	DefaultDashboardDir = "/var/lib/sing-box-aio/dashboard"
+	DefaultDashboardDir = app.DefaultDashboardDir
 
 	// DefaultCacheDBPath 是服务端 SQLite 缓存库的默认绝对路径，避免 sing-box 在 / 下生成 /cache.db。
-	DefaultCacheDBPath = "/var/lib/sing-box-aio/cache.db"
+	DefaultCacheDBPath = app.DefaultCacheDBPath
 )
 
 // ServerRenderOptions 控制服务端配置渲染的可注入外部依赖与覆写项。
@@ -86,6 +85,7 @@ func (r stateCertResolver) Resolve(certRef string) (protocol.ResolvedCert, error
 			return protocol.ResolvedCert{
 				CertPath: m.CertPath,
 				KeyPath:  m.KeyPath,
+				SNI:      strings.TrimSpace(m.Domain),
 			}, nil
 		}
 	}
@@ -136,14 +136,10 @@ func RenderServerConfig(st *state.State, opts ServerRenderOptions) ([]byte, erro
 			"type": "local",
 			"tag":  "dns-local",
 		},
-		{
-			"type":   "https",
-			"tag":    "dns-remote",
-			"server": "1.1.1.1",
-		},
 	}
 	dnsFinal := "dns-local"
-	if st.Server.NAT64Enabled || sys.IsIPv6Only(st.Server.IPv4, st.Server.IPv6) {
+	isNAT64 := st.Server.NAT64Enabled || sys.IsIPv6Only(st.Server.IPv4, st.Server.IPv6)
+	if isNAT64 {
 		nat64DNS := strings.TrimSpace(st.Server.NAT64DNS)
 		if nat64DNS == "" {
 			nat64DNS = sys.DefaultNAT64DNS
@@ -156,7 +152,15 @@ func RenderServerConfig(st *state.State, opts ServerRenderOptions) ([]byte, erro
 		dnsFinal = "dns-nat64"
 	}
 
-	route, err := buildRoute(st, opts, dnsFinal)
+	effectiveStrategy := strings.TrimSpace(st.Routing.IPStrategy)
+	if isNAT64 {
+		switch effectiveStrategy {
+		case "", "prefer_ipv4", "ipv4_only":
+			effectiveStrategy = "ipv6_only"
+		}
+	}
+
+	route, err := buildRoute(st, opts, dnsFinal, effectiveStrategy)
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +304,17 @@ func mapACMEKeyType(kt string) string {
 func buildServerInbounds(st *state.State, reg *protocol.Registry, resolver protocol.CertResolver, opts ServerRenderOptions) ([]map[string]any, error) {
 	inbounds := make([]map[string]any, 0, 8)
 	for _, d := range reg.List() {
-		if err := d.Validate(st); err != nil {
+		validateSt := st
+		if d.Name == "vless_httpupgrade_ech" &&
+			st.Protocols.VLESSHTTPUpgradeECH.Enabled &&
+			st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled &&
+			strings.TrimSpace(st.Protocols.VLESSHTTPUpgradeECH.ECHKey) == "" &&
+			(strings.TrimSpace(opts.ECHKeyPath) != "" || len(opts.ECHKeys) > 0) {
+			cp := *st
+			cp.Protocols.VLESSHTTPUpgradeECH.ECHKey = "external-ech-key"
+			validateSt = &cp
+		}
+		if err := d.Validate(validateSt); err != nil {
 			return nil, err
 		}
 		built, err := d.BuildServerInbounds(st, resolver)
@@ -567,11 +581,21 @@ func buildOutbounds(st *state.State) ([]map[string]any, error) {
 			"tag":  "direct",
 		},
 	}
+	reserved := map[string]struct{}{
+		"direct":  {},
+		"block":   {},
+		"warp":    {},
+		"dns-out": {},
+	}
 	for i, ext := range st.Routing.ExternalOutbounds {
-		if strings.TrimSpace(ext.Tag) == "" || strings.TrimSpace(ext.Type) == "" {
+		tag := strings.TrimSpace(ext.Tag)
+		obType := strings.ToLower(strings.TrimSpace(ext.Type))
+		if tag == "" || obType == "" {
 			return nil, app.ValidationError("external_outbound_invalid", fmt.Sprintf("routing.external_outbounds[%d] requires non-empty tag and type", i), nil)
 		}
-		obType := strings.ToLower(strings.TrimSpace(ext.Type))
+		if _, isReserved := reserved[strings.ToLower(tag)]; isReserved {
+			return nil, app.ValidationError("external_outbound_reserved", fmt.Sprintf("routing.external_outbounds[%d] tag %q is reserved", i, tag), nil)
+		}
 		if obType == "dns" {
 			return nil, app.ValidationError("external_outbound_forbidden", fmt.Sprintf("routing.external_outbounds[%d] cannot use removed legacy type \"dns\"", i), nil)
 		}
@@ -585,7 +609,7 @@ func buildOutbounds(st *state.State) ([]map[string]any, error) {
 
 		ob := map[string]any{
 			"type": obType,
-			"tag":  strings.TrimSpace(ext.Tag),
+			"tag":  tag,
 		}
 		if server := strings.TrimSpace(ext.Server); server != "" {
 			ob["server"] = server
@@ -606,6 +630,10 @@ func buildOutbounds(st *state.State) ([]map[string]any, error) {
 				ob["password"] = ext.Password
 			}
 			for k, v := range ext.Options {
+				switch k {
+				case "type", "tag", "server", "server_port", "detour":
+					continue
+				}
 				ob[k] = v
 			}
 		case "vless":
@@ -674,7 +702,16 @@ func readOptionString(opts map[string]any, key string) string {
 
 func buildExternalOutboundTLS(opts map[string]any, defaultEnabled bool) (map[string]any, bool) {
 	if rawTLS, ok := opts["tls"].(map[string]any); ok {
-		return rawTLS, true
+		cloned := make(map[string]any, len(rawTLS)+1)
+		for k, v := range rawTLS {
+			cloned[k] = v
+		}
+		if defaultEnabled {
+			if _, hasEnabled := cloned["enabled"]; !hasEnabled {
+				cloned["enabled"] = true
+			}
+		}
+		return cloned, true
 	}
 	if !defaultEnabled {
 		return nil, false
@@ -682,21 +719,16 @@ func buildExternalOutboundTLS(opts map[string]any, defaultEnabled bool) (map[str
 	return map[string]any{"enabled": true}, true
 }
 
-func buildRoute(st *state.State, opts ServerRenderOptions, defaultResolver string) (map[string]any, error) {
+func buildRoute(st *state.State, opts ServerRenderOptions, defaultResolver, effectiveStrategy string) (map[string]any, error) {
 	rules := []map[string]any{
 		{"action": "sniff"},
 	}
-	if s := strings.TrimSpace(st.Routing.IPStrategy); s != "" {
+	if effectiveStrategy != "" {
 		rules = append(rules, map[string]any{
 			"action":   "resolve",
-			"strategy": s,
+			"strategy": effectiveStrategy,
 		})
 	}
-	rules = append(rules, map[string]any{
-		"ip_is_private": true,
-		"action":        "route",
-		"outbound":      "direct",
-	})
 
 	var referencedSets []string
 	seenSets := make(map[string]struct{})
@@ -714,35 +746,38 @@ func buildRoute(st *state.State, opts ServerRenderOptions, defaultResolver strin
 		}
 	}
 
-	for _, cr := range st.Routing.CustomRules {
-		if !cr.Enabled || (cr.Scope != "server" && cr.Scope != "both") {
+	for _, r := range routing.EffectiveServerRules(st) {
+		if r.Final {
 			continue
 		}
-		if rule, ok := buildMatchRule(cr.RuleSets, cr.Domains, cr.IPCIDRs, cr.Outbound); ok {
-			rules = append(rules, rule)
-			trackRuleSets(cr.RuleSets)
-		}
-	}
-	for _, sr := range st.Routing.ServerRules {
-		if !sr.Enabled {
+		if r.Source == routing.SourcePrivate {
+			rules = append(rules, map[string]any{
+				"ip_is_private": true,
+				"action":        "route",
+				"outbound":      "direct",
+			})
 			continue
 		}
-		if rule, ok := buildMatchRule(sr.RuleSets, sr.Domains, sr.IPCIDRs, sr.Outbound); ok {
-			rules = append(rules, rule)
-			trackRuleSets(sr.RuleSets)
+		if matched := buildMatchRule(r.RuleSets, r.Domains, r.IPCIDRs, r.Outbound); len(matched) > 0 {
+			rules = append(rules, matched...)
+			trackRuleSets(r.RuleSets)
 		}
 	}
 
 	if strings.TrimSpace(defaultResolver) == "" {
 		defaultResolver = "dns-local"
 	}
+	ddr := map[string]any{
+		"server": defaultResolver,
+	}
+	if effectiveStrategy != "" {
+		ddr["strategy"] = effectiveStrategy
+	}
 	route := map[string]any{
-		"default_domain_resolver": map[string]any{
-			"server": defaultResolver,
-		},
-		"default_http_client": DefaultHTTPClientTag,
-		"rules":               rules,
-		"final":               "direct",
+		"default_domain_resolver": ddr,
+		"default_http_client":     DefaultHTTPClientTag,
+		"rules":                   rules,
+		"final":                   "direct",
 	}
 
 	if len(referencedSets) > 0 {
@@ -761,7 +796,7 @@ func buildRoute(st *state.State, opts ServerRenderOptions, defaultResolver strin
 				"tag":          tag,
 				"format":       "binary",
 				"url":          rsURL,
-				"initial_path": path.Join(cacheDir, tag+".srs"),
+				"initial_path": routing.LocalSRSPath(cacheDir, tag),
 			})
 		}
 		route["rule_set"] = ruleSets
@@ -770,31 +805,57 @@ func buildRoute(st *state.State, opts ServerRenderOptions, defaultResolver strin
 	return route, nil
 }
 
-func buildMatchRule(ruleSets, domains, ipCIDRs []string, outbound string) (map[string]any, bool) {
-	if len(ruleSets) == 0 && len(domains) == 0 && len(ipCIDRs) == 0 {
-		return nil, false
+func cleanMatchSlice(items []string) []string {
+	if len(items) == 0 {
+		return nil
 	}
-	rule := make(map[string]any)
-	if len(ruleSets) > 0 {
-		rule["rule_set"] = ruleSets
+	out := make([]string, 0, len(items))
+	for _, s := range items {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			out = append(out, trimmed)
+		}
 	}
-	if len(domains) > 0 {
-		rule["domain_suffix"] = domains
+	if len(out) == 0 {
+		return nil
 	}
-	if len(ipCIDRs) > 0 {
-		rule["ip_cidr"] = ipCIDRs
+	return out
+}
+
+func buildMatchRule(ruleSets, domains, ipCIDRs []string, outbound string) []map[string]any {
+	cleanRS := cleanMatchSlice(ruleSets)
+	cleanDomains := cleanMatchSlice(domains)
+	cleanCIDRs := cleanMatchSlice(ipCIDRs)
+	if len(cleanRS) == 0 && len(cleanDomains) == 0 && len(cleanCIDRs) == 0 {
+		return nil
 	}
 	target := strings.TrimSpace(outbound)
-	if target == "block" || target == "reject" {
-		rule["action"] = "reject"
-	} else {
-		if target == "" {
-			target = "direct"
+	makeRule := func(field string, values []string) map[string]any {
+		rule := map[string]any{
+			field: values,
 		}
-		rule["action"] = "route"
-		rule["outbound"] = target
+		if target == "block" || target == "reject" {
+			rule["action"] = "reject"
+		} else {
+			out := target
+			if out == "" {
+				out = "direct"
+			}
+			rule["action"] = "route"
+			rule["outbound"] = out
+		}
+		return rule
 	}
-	return rule, true
+	rules := make([]map[string]any, 0, 3)
+	if len(cleanRS) > 0 {
+		rules = append(rules, makeRule("rule_set", cleanRS))
+	}
+	if len(cleanDomains) > 0 {
+		rules = append(rules, makeRule("domain_suffix", cleanDomains))
+	}
+	if len(cleanCIDRs) > 0 {
+		rules = append(rules, makeRule("ip_cidr", cleanCIDRs))
+	}
+	return rules
 }
 
 func resolveRuleSetURL(st *state.State, tag string, overrides map[string]string) (string, error) {

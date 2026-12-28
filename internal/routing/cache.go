@@ -147,9 +147,22 @@ func SyncRulesets(ctx context.Context, st *state.State, opts SyncOptions) (*Sync
 		return nil, fmt.Errorf("create ruleset cache dir %q: %w", cacheDir, err)
 	}
 
-	tags := opts.Tags
-	if len(tags) == 0 {
-		tags = RequiredLogicalSets(st)
+	rawTags := opts.Tags
+	if len(rawTags) == 0 {
+		rawTags = RequiredLogicalSets(st)
+	}
+	tags := make([]string, 0, len(rawTags))
+	seenTags := make(map[string]struct{}, len(rawTags))
+	for _, rawTag := range rawTags {
+		t := strings.TrimSpace(rawTag)
+		if t == "" {
+			continue
+		}
+		if _, dup := seenTags[t]; dup {
+			continue
+		}
+		seenTags[t] = struct{}{}
+		tags = append(tags, t)
 	}
 
 	formats := opts.Formats
@@ -157,11 +170,16 @@ func SyncRulesets(ctx context.Context, st *state.State, opts SyncOptions) (*Sync
 		formats = []string{FormatSRS, FormatMRS}
 	}
 	normFormats := make([]string, 0, len(formats))
+	seenFormats := make(map[string]struct{}, len(formats))
 	for _, f := range formats {
 		nf := normalizeExt(f)
 		if nf != FormatSRS && nf != FormatMRS {
 			return nil, fmt.Errorf("%w: unsupported ruleset format %q", ErrInvalidRuleset, f)
 		}
+		if _, dup := seenFormats[nf]; dup {
+			continue
+		}
+		seenFormats[nf] = struct{}{}
 		normFormats = append(normFormats, nf)
 	}
 
@@ -323,13 +341,17 @@ func syncOne(ctx context.Context, client *http.Client, cacheDir string, job sync
 	etag := strings.TrimSpace(resp.Header.Get("ETag"))
 
 	if !force && hasLocal && hasMeta && prevMeta.URL == job.url && prevMeta.SHA256 == sumHex {
+		effectiveETag := etag
+		if effectiveETag == "" {
+			effectiveETag = prevMeta.ETag
+		}
 		if etag != "" && etag != prevMeta.ETag {
 			prevMeta.ETag = etag
 			prevMeta.UpdatedAt = nowFn().UTC().Format(time.RFC3339)
 			_ = writeFileAtomic(job.meta, mustMarshalJSON(prevMeta), 0o644)
 		}
 		res.Status = StatusNotModified
-		res.ETag = etag
+		res.ETag = effectiveETag
 		res.SHA256 = sumHex
 		res.Size = int64(len(data))
 		return res
