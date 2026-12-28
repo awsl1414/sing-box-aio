@@ -25,7 +25,7 @@ func TestInspectKernelNetwork(t *testing.T) {
 		writeTestFile(t, filepath.Join(root, "proc/modules"), "tls 118784 2 - Live 0x0\ntcp_brutal 20480 0 - Live 0x0\n")
 
 		r := newFakeRunner()
-		info := InspectKernelNetwork(root, r)
+		info := InspectKernelNetwork(context.Background(), root, r)
 
 		if info.KernelVersion != "6.8.0-45-generic" || !info.SupportsKTLS {
 			t.Fatalf("unexpected kernel/kTLS: %+v", info)
@@ -57,15 +57,16 @@ func TestInspectKernelNetwork(t *testing.T) {
 		writeTestFile(t, filepath.Join(root, "proc/sys/net/core/default_qdisc"), "fq_codel\n")
 		writeTestFile(t, filepath.Join(root, "proc/modules"), "ip_tables 32768 0 - Live 0x0\n")
 
-		info := InspectKernelNetwork(root, newFakeRunner())
+		info := InspectKernelNetwork(context.Background(), root, newFakeRunner())
 		if info.SupportsKTLS || info.BBREnabled || info.FQEnabled || info.TLSModuleLoaded || info.TCPBrutalAvailable {
 			t.Fatalf("expected all flags false, got %+v", info)
 		}
 	})
 
-	t.Run("modinfo tls and sysctl fallback", func(t *testing.T) {
+	t.Run("sys module tls, modules.builtin, and sysctl fallback", func(t *testing.T) {
 		root := t.TempDir()
-		r := newFakeRunner("uname", "sysctl", "modinfo")
+		writeTestFile(t, filepath.Join(root, "lib/modules/6.1.0-18-amd64/modules.builtin"), "kernel/net/tls/tls.ko\n")
+		r := newFakeRunner("uname", "sysctl")
 		r.handler = func(name string, args []string, _ string) (string, error) {
 			switch {
 			case name == "uname":
@@ -80,19 +81,31 @@ func TestInspectKernelNetwork(t *testing.T) {
 				return "2097152\n", nil
 			case name == "sysctl" && slices.Equal(args, []string{"-n", "net.ipv4.tcp_available_congestion_control"}):
 				return "cubic bbr brutal\n", nil
-			case name == "modinfo" && slices.Equal(args, []string{"tls"}):
-				return "filename: /lib/modules/6.1.0-18-amd64/kernel/net/tls/tls.ko\n", nil
 			default:
 				return "", errors.New("unexpected call")
 			}
 		}
 
-		info := InspectKernelNetwork(root, r)
+		info := InspectKernelNetwork(context.Background(), root, r)
 		if !info.SupportsKTLS || !info.BBREnabled || !info.FQEnabled || !info.TLSModuleLoaded || !info.TCPBrutalAvailable {
 			t.Fatalf("unexpected fallback kernel info: %+v", info)
 		}
 		if info.RmemMax != 4194304 || info.WmemMax != 2097152 {
 			t.Fatalf("unexpected fallback buffers: %+v", info)
+		}
+
+		// modinfo alone must NOT report TLSModuleLoaded when /proc/modules, /sys/module/tls, and modules.builtin lack tls.
+		root2 := t.TempDir()
+		r2 := newFakeRunner("uname", "modinfo")
+		r2.handler = func(name string, _ []string, _ string) (string, error) {
+			if name == "uname" {
+				return "6.1.0-18-amd64\n", nil
+			}
+			return "filename: /lib/modules/6.1.0-18-amd64/kernel/net/tls/tls.ko\n", nil
+		}
+		info2 := InspectKernelNetwork(context.Background(), root2, r2)
+		if info2.TLSModuleLoaded {
+			t.Fatalf("modinfo tls must not cause false positive TLSModuleLoaded")
 		}
 	})
 }
@@ -238,6 +251,54 @@ round-trip min/avg/max = 10.0/12.66/16.0 ms
 		emptyTarget := ProbeICMP(ctx, newFakeRunner("ping"), "   ", "v4", 5)
 		if emptyTarget.Available || emptyTarget.Error == "" {
 			t.Fatalf("expected empty target error, got %+v", emptyTarget)
+		}
+
+		dashTarget := ProbeICMP(ctx, newFakeRunner("ping"), "-c1", "v4", 5)
+		if dashTarget.Available || !strings.Contains(dashTarget.Error, "'-'") {
+			t.Fatalf("expected leading dash target rejection, got %+v", dashTarget)
+		}
+	})
+
+	t.Run("busybox ping retries without -i 0.2", func(t *testing.T) {
+		r := newFakeRunner("ping")
+		r.handler = func(name string, args []string, _ string) (string, error) {
+			if slices.Contains(args, "-i") {
+				return "BusyBox v1.36.1 multi-call binary.\nping: invalid option -- 'i'\n", errors.New("exit 1")
+			}
+			return "3 packets transmitted, 3 packets received, 0% packet loss\nround-trip min/avg/max = 10.0/12.0/15.0 ms\n", nil
+		}
+		res := probeICMPWithOS(ctx, r, "linux", "198.51.100.1", "v4", 3)
+		if !res.Available || res.Received != 3 || res.AvgMs != 12.0 {
+			t.Fatalf("expected busybox retry to succeed, got %+v", res)
+		}
+		if len(r.calls) != 2 {
+			t.Fatalf("expected 2 ping calls (initial + retry), got %d", len(r.calls))
+		}
+	})
+
+	t.Run("100 percent IPv6 TCP loss triggers unstable warning", func(t *testing.T) {
+		report := DoctorReport{
+			IPv6: &StackProbeSummary{
+				Target: "2001:db8::1",
+				TCP: TCPProbeResult{
+					Addr:        "[2001:db8::1]:443",
+					Family:      "v6",
+					Available:   false,
+					Attempts:    5,
+					Failed:      5,
+					LossPercent: 100,
+				},
+			},
+		}
+		advices := buildDoctorAdvices(report)
+		found := false
+		for _, a := range advices {
+			if a.Code == "ipv6_unstable_avoid_single_urltest" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected ipv6_unstable_avoid_single_urltest warning for 100%% TCP loss, got %+v", advices)
 		}
 	})
 }

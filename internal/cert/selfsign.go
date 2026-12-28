@@ -25,13 +25,13 @@ import (
 const (
 	DefaultSelfSignedValidDays = 3650
 	DefaultSelfSignedSNI       = "www.bing.com"
-	DefaultManagedCertDir      = "/etc/sing-box-aio/certs"
+	DefaultManagedCertDir      = app.DefaultCertsDir
 	DefaultWarnBeforeDays      = 14
 
-	CertFileMode os.FileMode = 0o644
-	KeyFileMode  os.FileMode = 0o600
-	CertDirMode  os.FileMode = 0o755
-	KeyDirMode   os.FileMode = 0o700
+	CertFileMode os.FileMode = app.PublicCertMode
+	KeyFileMode  os.FileMode = app.PrivateFileMode
+	CertDirMode  os.FileMode = app.SystemDirMode
+	KeyDirMode   os.FileMode = app.PrivateDirMode
 )
 
 type SelfSignOptions struct {

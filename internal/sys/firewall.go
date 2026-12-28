@@ -2,6 +2,7 @@ package sys
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -26,6 +27,9 @@ const (
 
 	// NFTTableName 是 nftables 独占的命名空间表名（绝不操作其他表）。
 	NFTTableName = "sing_box_aio"
+
+	// NFTNatTableName 是在 ufw/firewalld 缺少 iptables 二进制时的纯 nftables UDP 跳跃 DNAT 隔离表名。
+	NFTNatTableName = "sing_box_aio_nat"
 
 	// IPTablesInChain / IPTablesNatChain 是 iptables/ip6tables 独占的自定义链。
 	IPTablesInChain  = "SING_BOX_AIO_IN"
@@ -234,7 +238,57 @@ func BuildFirewallPlan(st *state.State) FirewallPlan {
 		}
 	}
 
+	if hasEnabledACMEHTTP01(st) {
+		addPort("tcp", 80)
+	}
+
 	return NormalizeFirewallPlan(plan)
+}
+
+func hasEnabledACMEHTTP01(st *state.State) bool {
+	if st == nil || len(st.Certificates.Providers) == 0 {
+		return false
+	}
+	activeRefs := make(map[string]struct{})
+	p := st.Protocols
+	addRef := func(ref string) {
+		if r := strings.TrimSpace(ref); r != "" {
+			activeRefs[r] = struct{}{}
+		}
+	}
+	if p.Hysteria2.Enabled {
+		addRef(p.Hysteria2.CertRef)
+	}
+	if p.AnyTLS.Enabled {
+		addRef(p.AnyTLS.CertRef)
+	}
+	if p.TUICv5.Enabled {
+		addRef(p.TUICv5.CertRef)
+	}
+	if p.VMessWS.Enabled && p.VMessWS.TLS {
+		addRef(p.VMessWS.CertRef)
+	}
+	if p.Naive.Enabled {
+		addRef(p.Naive.CertRef)
+	}
+	if p.VLESSHTTPUpgradeECH.Enabled {
+		addRef(p.VLESSHTTPUpgradeECH.CertRef)
+	}
+	if len(activeRefs) == 0 {
+		return false
+	}
+	for _, prov := range st.Certificates.Providers {
+		if _, ok := activeRefs[strings.TrimSpace(prov.Tag)]; !ok {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(prov.Type), "acme") {
+			ch := strings.ToLower(strings.TrimSpace(prov.Challenge))
+			if ch == "" || ch == "http01" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // DetectFirewallBackend 按运行态优先探测防火墙后端：
@@ -288,6 +342,9 @@ func CleanupAllManagedFirewalls(ctx context.Context, runner Runner, rootDir stri
 
 	if hasCmd(r, "nft") {
 		if err := NewNFTablesManager(r).Cleanup(ctx); err != nil {
+			errs = append(errs, err)
+		}
+		if err := cleanupNFTTable(ctx, r, NFTNatTableName); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -399,13 +456,89 @@ func (m *NFTablesManager) Apply(ctx context.Context, plan FirewallPlan) error {
 
 // Cleanup 幂等删除 table inet sing_box_aio；表不存在时返回 nil。
 func (m *NFTablesManager) Cleanup(ctx context.Context) error {
-	if _, err := m.runner.Run(ctx, "nft", "delete", "table", "inet", NFTTableName); err != nil {
+	return cleanupNFTTable(ctx, m.runner, NFTTableName)
+}
+
+func cleanupNFTTable(ctx context.Context, r Runner, tableName string) error {
+	if _, err := r.Run(ctx, "nft", "delete", "table", "inet", tableName); err != nil {
 		if isNFTTableMissingError(err) {
 			return nil
 		}
-		return fmt.Errorf("cleanup nftables table %s: %w", NFTTableName, err)
+		return fmt.Errorf("cleanup nftables table %s: %w", tableName, err)
 	}
 	return nil
+}
+
+// RenderNFTablesNATScript 生成隔离于 table inet sing_box_aio_nat 的纯 DNAT 原子脚本。
+func RenderNFTablesNATScript(hops []UDPHopRule) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "add table inet %s\n", NFTNatTableName)
+	fmt.Fprintf(&b, "delete table inet %s\n", NFTNatTableName)
+	if len(hops) == 0 {
+		return b.String()
+	}
+	fmt.Fprintf(&b, "table inet %s {\n", NFTNatTableName)
+	b.WriteString("\tchain prerouting {\n")
+	b.WriteString("\t\ttype nat hook prerouting priority dstnat; policy accept;\n")
+	for _, h := range hops {
+		fmt.Fprintf(&b, "\t\tiifname != \"lo\" fib daddr type local udp dport %s redirect to :%d\n", formatNFTPort(h.From, h.To), h.TargetPort)
+	}
+	b.WriteString("\t}\n")
+	b.WriteString("}\n")
+	return b.String()
+}
+
+// DetectNFTDropChains 使用只读 nft -j list ruleset 探测外部表中 policy drop 的 input 基链。
+func DetectNFTDropChains(ctx context.Context, r Runner) ([]string, error) {
+	runner := defaultRunner(r)
+	if !hasCmd(runner, "nft") {
+		return nil, nil
+	}
+	out, err := runner.Run(ctx, "nft", "-j", "list", "ruleset")
+	if err != nil {
+		return nil, fmt.Errorf("list nftables ruleset: %w", err)
+	}
+	if strings.TrimSpace(out) == "" {
+		return nil, nil
+	}
+
+	var doc struct {
+		NFTables []struct {
+			Chain *struct {
+				Family string `json:"family"`
+				Table  string `json:"table"`
+				Name   string `json:"name"`
+				Hook   string `json:"hook"`
+				Policy string `json:"policy"`
+			} `json:"chain"`
+		} `json:"nftables"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		return nil, fmt.Errorf("decode nftables ruleset json: %w", err)
+	}
+
+	seen := make(map[string]struct{})
+	var chains []string
+	for _, item := range doc.NFTables {
+		c := item.Chain
+		if c == nil {
+			continue
+		}
+		if c.Table == NFTTableName || c.Table == NFTNatTableName {
+			continue
+		}
+		if !strings.EqualFold(c.Hook, "input") || !strings.EqualFold(c.Policy, "drop") {
+			continue
+		}
+		label := strings.TrimSpace(fmt.Sprintf("%s %s %s", c.Family, c.Table, c.Name))
+		if _, dup := seen[label]; dup {
+			continue
+		}
+		seen[label] = struct{}{}
+		chains = append(chains, label)
+	}
+	sort.Strings(chains)
+	return chains, nil
 }
 
 // IPTablesOption 配置 iptables 兜底管理器的前端放行适配与测试根目录。
@@ -461,6 +594,12 @@ func (m *IPTablesManager) ipTools() []string {
 	return tools
 }
 
+func (m *IPTablesManager) useNFTNatFallback() bool {
+	return (m.frontend == FirewallUFW || m.frontend == FirewallFirewalld) &&
+		!hasCmd(m.runner, "iptables") &&
+		hasCmd(m.runner, "nft")
+}
+
 // Apply 仅刷新并重建自有链 SING_BOX_AIO_IN / SING_BOX_AIO_NAT，确保主链有且仅有一条跳转规则。
 func (m *IPTablesManager) Apply(ctx context.Context, plan FirewallPlan) error {
 	if err := ValidateFirewallPlan(plan); err != nil {
@@ -479,14 +618,24 @@ func (m *IPTablesManager) Apply(ctx context.Context, plan FirewallPlan) error {
 		}
 	}
 
+	if m.useNFTNatFallback() {
+		return m.applyNFTNatFallback(ctx, norm.UDPHops)
+	}
+
 	manageFilterChain := m.frontend == "" || m.frontend == FirewallIPTables
 	for _, tool := range m.ipTools() {
 		if manageFilterChain {
 			if err := m.applyFilterChain(ctx, tool, norm.AllowRules); err != nil {
+				if tool == "ip6tables" && isIPv6UnavailableError(err) {
+					continue
+				}
 				return err
 			}
 		}
 		if err := m.applyNatChain(ctx, tool, norm.UDPHops); err != nil {
+			if tool == "ip6tables" && isIPv6UnavailableError(err) {
+				continue
+			}
 			return err
 		}
 	}
@@ -508,68 +657,123 @@ func (m *IPTablesManager) Cleanup(ctx context.Context) error {
 		}
 	}
 
-	for _, tool := range m.ipTools() {
-		if err := m.cleanupChain(ctx, tool, "", "INPUT", IPTablesInChain); err != nil {
+	if m.useNFTNatFallback() {
+		if err := cleanupNFTTable(ctx, m.runner, NFTNatTableName); err != nil {
 			errs = append(errs, err)
 		}
+		return errors.Join(errs...)
+	}
+
+	for _, tool := range m.ipTools() {
+		if err := m.cleanupChain(ctx, tool, "", "INPUT", IPTablesInChain); err != nil {
+			if !(tool == "ip6tables" && isIPv6UnavailableError(err)) {
+				errs = append(errs, err)
+			}
+		}
 		if err := m.cleanupChain(ctx, tool, "nat", "PREROUTING", IPTablesNatChain); err != nil {
-			errs = append(errs, err)
+			if !(tool == "ip6tables" && isIPv6UnavailableError(err)) {
+				errs = append(errs, err)
+			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (m *IPTablesManager) applyNFTNatFallback(ctx context.Context, hops []UDPHopRule) error {
+	script := RenderNFTablesNATScript(hops)
+	if _, err := m.runner.RunWithStdin(ctx, strings.NewReader(script), "nft", "-f", "-"); err != nil {
+		return fmt.Errorf("apply nftables nat fallback table %s: %w", NFTNatTableName, err)
+	}
+	return nil
 }
 
 func (m *IPTablesManager) applyFilterChain(ctx context.Context, tool string, rules []PortRule) error {
 	if len(rules) == 0 {
 		return m.cleanupChain(ctx, tool, "", "INPUT", IPTablesInChain)
 	}
-	if err := m.ensureChain(ctx, tool, "", IPTablesInChain); err != nil {
-		return err
-	}
-	if _, err := m.runner.Run(ctx, tool, "-F", IPTablesInChain); err != nil {
-		return fmt.Errorf("%s flush %s: %w", tool, IPTablesInChain, err)
-	}
+	ruleLines := make([]string, 0, len(rules))
+	ruleArgs := make([][]string, 0, len(rules))
 	for _, r := range rules {
-		if _, err := m.runner.Run(
-			ctx, tool,
-			"-A", IPTablesInChain,
-			"-p", r.Proto,
-			"--dport", formatIPTablesPort(r.From, r.To),
-			"-j", "ACCEPT",
-		); err != nil {
-			return fmt.Errorf("%s append %s %s/%s: %w", tool, IPTablesInChain, r.Proto, formatIPTablesPort(r.From, r.To), err)
-		}
+		portSpec := formatIPTablesPort(r.From, r.To)
+		ruleLines = append(ruleLines, fmt.Sprintf("-A %s -p %s --dport %s -j ACCEPT", IPTablesInChain, r.Proto, portSpec))
+		ruleArgs = append(ruleArgs, []string{"-p", r.Proto, "--dport", portSpec, "-j", "ACCEPT"})
 	}
-	return m.ensureJump(ctx, tool, "", "INPUT", IPTablesInChain)
+	return m.applyChainAtomic(ctx, tool, "", "INPUT", IPTablesInChain, ruleLines, ruleArgs)
 }
 
 func (m *IPTablesManager) applyNatChain(ctx context.Context, tool string, hops []UDPHopRule) error {
 	if len(hops) == 0 {
 		return m.cleanupChain(ctx, tool, "nat", "PREROUTING", IPTablesNatChain)
 	}
-	if err := m.ensureChain(ctx, tool, "nat", IPTablesNatChain); err != nil {
-		return err
-	}
-	if _, err := m.runner.Run(ctx, tool, "-t", "nat", "-F", IPTablesNatChain); err != nil {
-		return fmt.Errorf("%s flush nat %s: %w", tool, IPTablesNatChain, err)
-	}
+	ruleLines := make([]string, 0, len(hops))
+	ruleArgs := make([][]string, 0, len(hops))
 	for _, h := range hops {
-		if _, err := m.runner.Run(
-			ctx, tool,
-			"-t", "nat",
-			"-A", IPTablesNatChain,
+		portSpec := formatIPTablesPort(h.From, h.To)
+		ruleLines = append(ruleLines, fmt.Sprintf("-A %s ! -i lo -m addrtype --dst-type LOCAL -p udp --dport %s -j REDIRECT --to-ports %d", IPTablesNatChain, portSpec, h.TargetPort))
+		ruleArgs = append(ruleArgs, []string{
 			"!", "-i", "lo",
 			"-m", "addrtype",
 			"--dst-type", "LOCAL",
 			"-p", "udp",
-			"--dport", formatIPTablesPort(h.From, h.To),
+			"--dport", portSpec,
 			"-j", "REDIRECT",
 			"--to-ports", strconv.Itoa(h.TargetPort),
-		); err != nil {
-			return fmt.Errorf("%s append nat %s udp/%s->%d: %w", tool, IPTablesNatChain, formatIPTablesPort(h.From, h.To), h.TargetPort, err)
+		})
+	}
+	return m.applyChainAtomic(ctx, tool, "nat", "PREROUTING", IPTablesNatChain, ruleLines, ruleArgs)
+}
+
+func (m *IPTablesManager) applyChainAtomic(ctx context.Context, tool, table, parent, chain string, restoreRules []string, ruleArgs [][]string) error {
+	restoreTool := tool + "-restore"
+	if hasCmd(m.runner, restoreTool) {
+		tbl := table
+		if tbl == "" {
+			tbl = "filter"
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "*%s\n", tbl)
+		fmt.Fprintf(&b, ":%s - [0:0]\n", chain)
+		fmt.Fprintf(&b, "-F %s\n", chain)
+		for _, line := range restoreRules {
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+		b.WriteString("COMMIT\n")
+		if _, err := m.runner.RunWithStdin(ctx, strings.NewReader(b.String()), restoreTool, "--noflush"); err != nil {
+			return fmt.Errorf("%s --noflush %s/%s: %w", restoreTool, tbl, chain, err)
+		}
+		return m.ensureJump(ctx, tool, table, parent, chain)
+	}
+
+	// 回退到临时链交换（_NEW -> 切换跳转 -> 删除旧链 -> 重命名），消除清空-追加窗口。
+	staging := chain + "_NEW"
+	if err := m.cleanupChain(ctx, tool, table, parent, staging); err != nil {
+		return err
+	}
+	if err := m.ensureChain(ctx, tool, table, staging); err != nil {
+		return err
+	}
+	if _, err := m.runner.Run(ctx, tool, tableArgs(table, "-F", staging)...); err != nil {
+		return fmt.Errorf("%s flush %s: %w", tool, staging, err)
+	}
+	for _, ra := range ruleArgs {
+		args := append([]string{"-A", staging}, ra...)
+		if _, err := m.runner.Run(ctx, tool, tableArgs(table, args...)...); err != nil {
+			_ = m.cleanupChain(ctx, tool, table, parent, staging)
+			return fmt.Errorf("%s append %s: %w", tool, staging, err)
 		}
 	}
-	return m.ensureJump(ctx, tool, "nat", "PREROUTING", IPTablesNatChain)
+	if _, err := m.runner.Run(ctx, tool, tableArgs(table, "-I", parent, "1", "-j", staging)...); err != nil {
+		_ = m.cleanupChain(ctx, tool, table, parent, staging)
+		return fmt.Errorf("%s insert jump %s -> %s: %w", tool, parent, staging, err)
+	}
+	if err := m.cleanupChain(ctx, tool, table, parent, chain); err != nil {
+		return err
+	}
+	if _, err := m.runner.Run(ctx, tool, tableArgs(table, "-E", staging, chain)...); err != nil {
+		return fmt.Errorf("%s rename %s -> %s: %w", tool, staging, chain, err)
+	}
+	return nil
 }
 
 func (m *IPTablesManager) ensureChain(ctx context.Context, tool, table, chain string) error {
@@ -654,8 +858,14 @@ func (m *IPTablesManager) applyFirewalldAllows(ctx context.Context, rules []Port
 	if err := atomicWriteFile(path, []byte(xml), 0o644); err != nil {
 		return fmt.Errorf("write firewalld service %s: %w", path, err)
 	}
-	if _, err := m.runner.Run(ctx, "firewall-cmd", "--permanent", "--add-service="+firewalldServiceName); err != nil {
-		return fmt.Errorf("firewalld add service %s: %w", firewalldServiceName, err)
+	// 先 reload 让 firewalld 加载新写入的服务 XML，避免首次 --add-service 报 INVALID_SERVICE。
+	if _, err := m.runner.Run(ctx, "firewall-cmd", "--reload"); err != nil {
+		return fmt.Errorf("firewalld reload before add-service: %w", err)
+	}
+	if _, err := m.runner.Run(ctx, "firewall-cmd", "--permanent", "--query-service="+firewalldServiceName); err != nil {
+		if _, addErr := m.runner.Run(ctx, "firewall-cmd", "--permanent", "--add-service="+firewalldServiceName); addErr != nil {
+			return fmt.Errorf("firewalld add service %s: %w", firewalldServiceName, addErr)
+		}
 	}
 	if _, err := m.runner.Run(ctx, "firewall-cmd", "--reload"); err != nil {
 		return fmt.Errorf("firewalld reload: %w", err)
@@ -795,4 +1005,16 @@ func hasCmd(r Runner, name string) bool {
 func isNFTTableMissingError(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "no such file or directory") || strings.Contains(msg, "does not exist")
+}
+
+func isIPv6UnavailableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "can't initialize ip6tables table") ||
+		strings.Contains(msg, "unable to initialize table") ||
+		strings.Contains(msg, "address family not supported") ||
+		strings.Contains(msg, "protocol not supported") ||
+		strings.Contains(msg, "ipv6 is disabled")
 }

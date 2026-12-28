@@ -2,10 +2,11 @@ package cert
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -16,8 +17,6 @@ import (
 const (
 	SelfSignedRef = "self_signed"
 )
-
-var validTagPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 
 // Manager 统一编排自签证书、原生 provider 与托管证书的解析、校验、导入、增量同步与绑定保护。
 type Manager struct {
@@ -305,6 +304,7 @@ func (m *Manager) ImportLocal(st *state.State, opts ImportLocalOptions) (*CertIn
 	if st == nil {
 		return nil, app.ValidationError("state_nil", "状态对象不能为空", nil)
 	}
+	opts.Tag = strings.TrimSpace(opts.Tag)
 	if err := validateManagedTag(st, opts.Tag); err != nil {
 		return nil, err
 	}
@@ -390,6 +390,7 @@ func (m *Manager) ImportRemote(ctx context.Context, st *state.State, opts Import
 	if st == nil {
 		return nil, app.ValidationError("state_nil", "状态对象不能为空", nil)
 	}
+	opts.Tag = strings.TrimSpace(opts.Tag)
 	if err := validateManagedTag(st, opts.Tag); err != nil {
 		return nil, err
 	}
@@ -473,6 +474,7 @@ func (m *Manager) SyncOne(ctx context.Context, st *state.State, tag string, opts
 	if st == nil {
 		return nil, app.ValidationError("state_nil", "状态对象不能为空", nil)
 	}
+	tag = strings.TrimSpace(tag)
 	idx := findManagedCertIndex(st, tag)
 	if idx < 0 {
 		return nil, app.NotFoundError("cert_not_found", fmt.Sprintf("未找到托管证书 %q", tag), nil)
@@ -578,6 +580,9 @@ func (m *Manager) SyncOne(ctx context.Context, st *state.State, tag string, opts
 		if strings.TrimSpace(certPath) == "" || strings.TrimSpace(keyPath) == "" {
 			certPath, keyPath = m.managedCertPaths(entry.Tag)
 		}
+		if err := ensurePathsInsideDir(m.managedDir(), certPath, keyPath); err != nil {
+			return recordErr(err)
+		}
 		if err := writeCertPairAtomic(certPath, fetchRes.CertPEM, keyPath, fetchRes.KeyPEM); err != nil {
 			return recordErr(err)
 		}
@@ -659,6 +664,7 @@ func (m *Manager) Bind(st *state.State, target, tag string) error {
 	if st == nil {
 		return app.ValidationError("state_nil", "状态对象不能为空", nil)
 	}
+	tag = strings.TrimSpace(tag)
 	normalizedTarget := strings.ToLower(strings.TrimSpace(target))
 
 	resolved, err := m.ResolveCertRef(st, tag)
@@ -722,17 +728,47 @@ func (m *Manager) Remove(st *state.State, tag string, force bool) error {
 		return app.ValidationError("cert_in_use", fmt.Sprintf("证书 %q 仍被启用中的目标绑定（%s），请先解绑或使用 force 删除", tag, strings.Join(active, ", ")), nil)
 	}
 
+	var removedManaged *state.ManagedCert
 	if managedIdx >= 0 {
+		mc := st.Certificates.Managed[managedIdx]
+		removedManaged = &mc
 		st.Certificates.Managed = append(st.Certificates.Managed[:managedIdx], st.Certificates.Managed[managedIdx+1:]...)
 	}
 	if providerIdx >= 0 {
 		st.Certificates.Providers = append(st.Certificates.Providers[:providerIdx], st.Certificates.Providers[providerIdx+1:]...)
 	}
 
-	if force {
-		clearCertRef(st, tag)
+	// 无论是否 force，始终清理所有协议（含未启用协议）中指向已移除证书的悬空引用。
+	clearCertRef(st, tag)
+
+	// 仅清理 copy 模式且严格位于托管目录内的证书文件与空目录，绝不删除 reference 模式外部文件。
+	if removedManaged != nil && strings.ToLower(strings.TrimSpace(removedManaged.Mode)) != "reference" {
+		m.cleanupManagedCertFiles(*removedManaged)
 	}
 	return nil
+}
+
+func (m *Manager) cleanupManagedCertFiles(mc state.ManagedCert) {
+	managedDir := m.managedDir()
+	var dirs []string
+	for _, p := range []string{mc.CertPath, mc.KeyPath} {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		if err := ensurePathsInsideDir(managedDir, trimmed); err != nil {
+			continue
+		}
+		if err := os.Remove(trimmed); err == nil || errors.Is(err, os.ErrNotExist) {
+			dirs = append(dirs, filepath.Dir(trimmed))
+		}
+	}
+	for _, dir := range dirs {
+		if err := ensurePathsInsideDir(managedDir, dir); err != nil {
+			continue
+		}
+		_ = os.Remove(dir)
+	}
 }
 
 // EnabledBoundTargets 返回引用指定证书 tag 且当前处于启用状态的目标列表。
@@ -779,7 +815,12 @@ func (m *Manager) forbidEd25519Binding(st *state.State, resolved *ResolvedCert) 
 		return nil
 	}
 	if resolved.CertPath != "" && resolved.KeyPath != "" {
-		if info, _, _, err := ParseKeyPairFile(resolved.CertPath, resolved.KeyPath, m.now()); err == nil && IsEd25519(info) {
+		info, _, _, err := ParseKeyPairFile(resolved.CertPath, resolved.KeyPath, m.now())
+		if err != nil {
+			// 解析失败时 fail-closed，避免将损坏或不可读的 Ed25519 证书放行到 Hysteria-2。
+			return err
+		}
+		if IsEd25519(info) {
 			return app.ValidationError("cert_ed25519_forbidden", "Hysteria-2 严禁绑定 Ed25519 证书（sing-box 1.14 默认 Chrome QUIC 拟态握手会失败）", nil)
 		}
 	}
@@ -826,19 +867,69 @@ func resolveManagedDomain(certPEM []byte, dnsNames []string, isSelfSigned bool, 
 
 func validateManagedTag(st *state.State, tag string) error {
 	tag = strings.TrimSpace(tag)
-	if tag == "" {
-		return app.ValidationError("cert_tag_empty", "证书 tag 不能为空", nil)
-	}
-	if tag == SelfSignedRef {
-		return app.ValidationError("cert_tag_reserved", "self_signed 为保留名称，不能用作托管证书 tag", nil)
-	}
-	if strings.Contains(tag, "..") || !validTagPattern.MatchString(tag) {
-		return app.ValidationError("cert_tag_invalid", fmt.Sprintf("证书 tag %q 仅允许字母、数字、点、下划线与短横线，且不能包含 ..", tag), nil)
+	if err := state.ValidateCertTag(tag); err != nil {
+		if tag == "" {
+			return app.ValidationError("cert_tag_empty", "证书 tag 不能为空", err)
+		}
+		if strings.EqualFold(tag, SelfSignedRef) {
+			return app.ValidationError("cert_tag_reserved", "self_signed 为保留名称，不能用作托管证书 tag", err)
+		}
+		return app.ValidationError("cert_tag_invalid", err.Error(), err)
 	}
 	if findProviderIndex(st, tag) >= 0 {
 		return app.ValidationError("cert_tag_conflict", fmt.Sprintf("证书 tag %q 与现有原生 provider 冲突", tag), nil)
 	}
 	return nil
+}
+
+func ensurePathsInsideDir(baseDir string, paths ...string) error {
+	baseAbs, err := filepath.Abs(baseDir)
+	if err != nil {
+		return app.ValidationError("cert_path_outside_managed", fmt.Sprintf("解析托管目录失败: %v", err), err)
+	}
+	baseReal, err := evalExistingPath(baseAbs)
+	if err != nil {
+		return app.ValidationError("cert_path_outside_managed", fmt.Sprintf("解析托管目录真实路径失败: %v", err), err)
+	}
+	for _, p := range paths {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return app.ValidationError("cert_path_outside_managed", fmt.Sprintf("解析证书路径 %q 失败: %v", p, err), err)
+		}
+		realPath, err := evalExistingPath(abs)
+		if err != nil {
+			return app.ValidationError("cert_path_outside_managed", fmt.Sprintf("解析证书真实路径 %q 失败: %v", p, err), err)
+		}
+		rel, err := filepath.Rel(baseReal, realPath)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return app.ValidationError("cert_path_outside_managed", fmt.Sprintf("托管证书写入路径 %q 超出托管目录 %q", p, baseDir), nil)
+		}
+	}
+	return nil
+}
+
+func evalExistingPath(p string) (string, error) {
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return resolved, nil
+	}
+	// 目标尚不存在时向上查找最近存在的祖先目录做符号链接解析，再拼回后缀。
+	var suffix []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean, nil
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return resolved, nil
+		}
+	}
 }
 
 func findManagedCertIndex(st *state.State, tag string) int {

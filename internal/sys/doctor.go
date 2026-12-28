@@ -121,34 +121,34 @@ type DoctorReport struct {
 }
 
 // InspectKernelNetwork 严格只读地检查内核版本、拥塞控制、队列算法、缓冲上限以及 kTLS/tcp_brutal 能力。
-func InspectKernelNetwork(rootDir string, runner Runner) KernelNetworkInfo {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+func InspectKernelNetwork(ctx context.Context, rootDir string, runner Runner) KernelNetworkInfo {
+	inspectCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
 	root := normalizeRootDir(rootDir)
 	r := defaultRunner(runner)
 
 	info := KernelNetworkInfo{
-		KernelVersion:     readKernelVersion(ctx, root, r),
-		CongestionControl: readCongestionControl(ctx, root, r),
-		DefaultQdisc:      readSysctlValue(ctx, root, r, "proc/sys/net/core/default_qdisc", "net.core.default_qdisc"),
+		KernelVersion:     readKernelVersion(inspectCtx, root, r),
+		CongestionControl: readCongestionControl(inspectCtx, root, r),
+		DefaultQdisc:      readSysctlValue(inspectCtx, root, r, "proc/sys/net/core/default_qdisc", "net.core.default_qdisc"),
 	}
 	info.SupportsKTLS = SupportsKTLS(info.KernelVersion)
 	info.BBREnabled = strings.HasPrefix(strings.ToLower(info.CongestionControl), "bbr")
 	info.FQEnabled = strings.EqualFold(info.DefaultQdisc, "fq")
 
-	if raw := readSysctlValue(ctx, root, r, "proc/sys/net/core/rmem_max", "net.core.rmem_max"); raw != "" {
+	if raw := readSysctlValue(inspectCtx, root, r, "proc/sys/net/core/rmem_max", "net.core.rmem_max"); raw != "" {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
 			info.RmemMax = n
 		}
 	}
-	if raw := readSysctlValue(ctx, root, r, "proc/sys/net/core/wmem_max", "net.core.wmem_max"); raw != "" {
+	if raw := readSysctlValue(inspectCtx, root, r, "proc/sys/net/core/wmem_max", "net.core.wmem_max"); raw != "" {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
 			info.WmemMax = n
 		}
 	}
 
-	if raw := readSysctlValue(ctx, root, r, "proc/sys/net/ipv4/tcp_available_congestion_control", "net.ipv4.tcp_available_congestion_control"); raw != "" {
+	if raw := readSysctlValue(inspectCtx, root, r, "proc/sys/net/ipv4/tcp_available_congestion_control", "net.ipv4.tcp_available_congestion_control"); raw != "" {
 		info.AvailableCongestion = strings.Fields(raw)
 		for _, cc := range info.AvailableCongestion {
 			if strings.EqualFold(cc, "brutal") {
@@ -173,10 +173,23 @@ func InspectKernelNetwork(rootDir string, runner Runner) KernelNetworkInfo {
 		}
 	}
 
-	if !info.TLSModuleLoaded {
-		// 仅接受非空 modinfo 元数据，避免离线测试中无 handler 的 fakeRunner 空返回造成误判。
-		if out, err := r.Run(ctx, "modinfo", "tls"); err == nil && strings.TrimSpace(out) != "" {
-			info.TLSModuleLoaded = true
+	if !info.TLSModuleLoaded && isDir(filepath.Join(root, "sys/module/tls")) {
+		info.TLSModuleLoaded = true
+	}
+
+	if !info.TLSModuleLoaded && info.KernelVersion != "" {
+		builtinPath := filepath.Join(root, "lib/modules", info.KernelVersion, "modules.builtin")
+		if builtinData, err := os.ReadFile(builtinPath); err == nil {
+			for _, line := range strings.Split(string(builtinData), "\n") {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" {
+					continue
+				}
+				if filepath.Base(trimmed) == "tls.ko" {
+					info.TLSModuleLoaded = true
+					break
+				}
+			}
 		}
 	}
 
@@ -204,6 +217,10 @@ func probeICMPWithOS(ctx context.Context, runner Runner, goos string, target str
 		res.Error = "empty target"
 		return res
 	}
+	if strings.HasPrefix(trimmedTarget, "-") {
+		res.Error = fmt.Sprintf("invalid target %q: must not start with '-'", trimmedTarget)
+		return res
+	}
 	if err := ctx.Err(); err != nil {
 		res.Error = err.Error()
 		return res
@@ -220,9 +237,10 @@ func probeICMPWithOS(ctx context.Context, runner Runner, goos string, target str
 
 	cmdTimeout := max(5*time.Second, time.Duration(count)*2*time.Second+3*time.Second)
 	runCtx, cancel := context.WithTimeout(ctx, cmdTimeout)
-	defer cancel()
-
 	out, runErr := r.Run(runCtx, cmdName, args...)
+	runCtxErr := runCtx.Err()
+	cancel()
+
 	// 100% 丢包时 ping 会返回非零退出码，但 stdout 仍包含完整统计摘要，必须优先解析。
 	if parsed, ok := parsePingOutput(out); ok {
 		parsed.Target = trimmedTarget
@@ -231,8 +249,25 @@ func probeICMPWithOS(ctx context.Context, runner Runner, goos string, target str
 		return parsed
 	}
 
+	// BusyBox ping 默认不支持浮点 -i 0.2，检测到选项错误时去掉 -i 0.2 并放宽超时重试一次。
+	if runErr != nil && ctx.Err() == nil && isPingIntervalUnsupported(runErr, out) {
+		if retryArgs, removed := removeFlagWithValue(args, "-i"); removed {
+			cmdTimeout = max(10*time.Second, time.Duration(count)*2*time.Second+5*time.Second)
+			retryCtx, retryCancel := context.WithTimeout(ctx, cmdTimeout)
+			out, runErr = r.Run(retryCtx, cmdName, retryArgs...)
+			runCtxErr = retryCtx.Err()
+			retryCancel()
+			if parsed, ok := parsePingOutput(out); ok {
+				parsed.Target = trimmedTarget
+				parsed.Family = normFamily
+				parsed.Available = true
+				return parsed
+			}
+		}
+	}
+
 	if runErr != nil {
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		if errors.Is(runCtxErr, context.DeadlineExceeded) {
 			res.Error = fmt.Sprintf("%s timed out after %s", cmdName, cmdTimeout)
 		} else {
 			res.Error = classifyPingError(runErr, out)
@@ -242,6 +277,31 @@ func probeICMPWithOS(ctx context.Context, runner Runner, goos string, target str
 
 	res.Error = fmt.Sprintf("unable to parse %s output", cmdName)
 	return res
+}
+
+func isPingIntervalUnsupported(err error, out string) bool {
+	combined := strings.ToLower(err.Error() + " " + out)
+	return strings.Contains(combined, "invalid option") ||
+		strings.Contains(combined, "unrecognized option") ||
+		strings.Contains(combined, "illegal option") ||
+		strings.Contains(combined, "bad interval") ||
+		strings.Contains(combined, "invalid argument") ||
+		strings.Contains(combined, "busybox") ||
+		strings.Contains(combined, "usage: ping")
+}
+
+func removeFlagWithValue(args []string, flag string) ([]string, bool) {
+	out := make([]string, 0, len(args))
+	removed := false
+	for i := 0; i < len(args); i++ {
+		if args[i] == flag && i+1 < len(args) {
+			i++
+			removed = true
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out, removed
 }
 
 func selectPingCommand(runner Runner, goos, family, target string, count int) (string, []string, error) {
@@ -482,7 +542,7 @@ func RunNetworkDoctor(ctx context.Context, opts DoctorOptions) DoctorReport {
 	runner := defaultRunner(opts.Runner)
 
 	report := DoctorReport{
-		Kernel:   InspectKernelNetwork(opts.RootDir, runner),
+		Kernel:   InspectKernelNetwork(ctx, opts.RootDir, runner),
 		Peer:     strings.TrimSpace(opts.Peer),
 		PeerPort: peerPort,
 	}
@@ -610,7 +670,7 @@ func shouldWarnIPv6Unstable(v4, v6 *StackProbeSummary) bool {
 	if v6.ICMP.Available && v6.ICMP.Transmitted > 0 && v6.ICMP.LossPercent >= ipv6HighLossThresholdPercent {
 		return true
 	}
-	if v6.TCP.Available && v6.TCP.Attempts > 0 && v6.TCP.LossPercent >= ipv6HighLossThresholdPercent {
+	if v6.TCP.Attempts > 0 && v6.TCP.LossPercent >= ipv6HighLossThresholdPercent {
 		return true
 	}
 	if v4 != nil && v6TCPP90SignificantlyHigher(v6.TCP, v4.TCP) {
@@ -637,7 +697,7 @@ func ipv6UnstableReasons(v4, v6 *StackProbeSummary) []string {
 	if v6.ICMP.Available && v6.ICMP.Transmitted > 0 && v6.ICMP.LossPercent >= ipv6HighLossThresholdPercent {
 		reasons = append(reasons, fmt.Sprintf("ICMP 丢包 %.1f%%", v6.ICMP.LossPercent))
 	}
-	if v6.TCP.Available && v6.TCP.Attempts > 0 && v6.TCP.LossPercent >= ipv6HighLossThresholdPercent {
+	if v6.TCP.Attempts > 0 && v6.TCP.LossPercent >= ipv6HighLossThresholdPercent {
 		reasons = append(reasons, fmt.Sprintf("TCP 建连失败率 %.1f%%", v6.TCP.LossPercent))
 	}
 	if v4 != nil && v6TCPP90SignificantlyHigher(v6.TCP, v4.TCP) {

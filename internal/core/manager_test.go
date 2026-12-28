@@ -284,6 +284,16 @@ func TestManagerInstallChannelsAndChecksum(t *testing.T) {
 				},
 			}
 			_ = json.NewEncoder(w).Encode(rels)
+		case "/releases/tags/v1.14.11":
+			_ = json.NewEncoder(w).Encode(Release{
+				TagName:    "v1.14.11",
+				Prerelease: false,
+				Assets: []ReleaseAsset{
+					{Name: "sing-box-1.14.11-linux-amd64.tar.gz", BrowserDownloadURL: srv.URL + "/assets/stable-amd64.tar.gz"},
+					{Name: "sing-box-1.14.11-linux-amd64.tar.gz.sha256", BrowserDownloadURL: srv.URL + "/assets/stable-amd64.sha256"},
+					{Name: "sing-box-1.14.11-linux-arm64.tar.gz", BrowserDownloadURL: srv.URL + "/assets/stable-arm64.tar.gz"},
+				},
+			})
 		case "/assets/stable-amd64.tar.gz":
 			_, _ = w.Write(stableTar)
 		case "/assets/stable-amd64.sha256":
@@ -494,5 +504,70 @@ BBBB
 	mgr.Runner = &fakeRunner{stderr: []byte("boom"), err: errors.New("exit status 1")}
 	if _, _, err := mgr.GenerateECHKeypair(context.Background()); app.ExitCodeOf(err) != app.ExitSystem {
 		t.Fatalf("expected ExitSystem for runner failure, got %d (%v)", app.ExitCodeOf(err), err)
+	}
+
+	if _, _, err := mgr.GenerateECHKeypair(context.Background(), "-bad"); app.ExitCodeOf(err) != app.ExitValidation {
+		t.Fatalf("expected ExitValidation for leading dash server name, got %d (%v)", app.ExitCodeOf(err), err)
+	}
+	if _, _, err := mgr.GenerateECHKeypair(context.Background(), "bad name.com"); app.ExitCodeOf(err) != app.ExitValidation {
+		t.Fatalf("expected ExitValidation for whitespace server name, got %d (%v)", app.ExitCodeOf(err), err)
+	}
+}
+
+func TestListReleasesPaginationAndPreSwapBackup(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases":
+			if r.URL.Query().Get("page") == "2" {
+				_ = json.NewEncoder(w).Encode([]Release{{TagName: "v1.14.10"}})
+				return
+			}
+			if r.URL.Query().Get("per_page") != "100" {
+				http.Error(w, "missing per_page=100", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Link", `<`+srv.URL+`/releases?page=2>; rel="next"`)
+			_ = json.NewEncoder(w).Encode([]Release{{TagName: "v1.14.11"}})
+		case "/releases/tags/v1.14.12":
+			_ = json.NewEncoder(w).Encode(Release{
+				TagName: "v1.14.12",
+				Assets: []ReleaseAsset{
+					{Name: "sing-box-1.14.12-linux-amd64.tar.gz", BrowserDownloadURL: srv.URL + "/bad.tar.gz"},
+				},
+			})
+		case "/bad.tar.gz":
+			_, _ = w.Write(buildTestTarGz(t, "sing-box-1.14.12-linux-amd64/sing-box", []byte("#!/bin/sh\necho 1.14.99\n")))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(filepath.Join(t.TempDir(), "sing-box"))
+	mgr.HTTPClient = srv.Client()
+	mgr.ReleasesBaseURL = srv.URL + "/releases"
+	mgr.GOOS = "linux"
+	mgr.GOARCH = "amd64"
+
+	rels, err := mgr.ListReleases(context.Background())
+	if err != nil {
+		t.Fatalf("ListReleases: %v", err)
+	}
+	if len(rels) != 2 || rels[0].TagName != "v1.14.11" || rels[1].TagName != "v1.14.10" {
+		t.Fatalf("unexpected paginated releases: %+v", rels)
+	}
+
+	// Pre-swap verification fails on mismatched version without overwriting existing binary.
+	orig := []byte("original-binary")
+	if err := os.WriteFile(mgr.BinaryPath, orig, 0o755); err != nil {
+		t.Fatalf("write original: %v", err)
+	}
+	if _, err := mgr.Install(context.Background(), InstallOptions{Version: "1.14.12"}); err == nil {
+		t.Fatalf("expected error on version verification mismatch")
+	}
+	got, _ := os.ReadFile(mgr.BinaryPath)
+	if !bytes.Equal(got, orig) {
+		t.Fatalf("existing binary must not be overwritten on failed verify")
 	}
 }
