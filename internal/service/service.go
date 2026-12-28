@@ -1490,6 +1490,13 @@ func (s *Service) CertSelfSign(ctx context.Context, opts CertSelfSignOptions) (*
 					}
 				}
 			}
+			if st.Subscription.Server.Enabled && strings.EqualFold(strings.TrimSpace(st.Subscription.Server.TLSMode), "self_signed") {
+				if status, sErr := s.deps.ServiceManager.Status(rbCtx, sys.SubServerServiceName); sErr == nil && status.Active {
+					if restartErr := s.deps.ServiceManager.Restart(rbCtx, sys.SubServerServiceName); restartErr != nil {
+						rbErrs = append(rbErrs, fmt.Sprintf("重启 sub-server 恢复旧自签证书失败: %v", restartErr))
+					}
+				}
+			}
 			cancel()
 		}
 		if len(rbErrs) > 0 {
@@ -3061,11 +3068,10 @@ func (s *Service) applySubServerChange(ctx context.Context, st *state.State, svc
 				rbErrs = append(rbErrs, fmt.Sprintf("还原旧 state.json 失败: %v", err))
 			}
 		} else if !hadOldState && s.deps.Store != nil {
+			// 仅删除 state.json，保留空的 state.json.lock 避免并发进程出现 flock inode 分裂竞态。
 			statePath := s.deps.Store.Path()
-			for _, p := range []string{statePath, statePath + ".lock"} {
-				if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-					rbErrs = append(rbErrs, fmt.Sprintf("删除首次创建的 %s 失败: %v", p, err))
-				}
+			if err := os.Remove(statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				rbErrs = append(rbErrs, fmt.Sprintf("删除首次创建的 %s 失败: %v", statePath, err))
 			}
 		}
 		if res.FirewallSynced && hadOldState && s.deps.Firewall != nil {

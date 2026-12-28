@@ -189,10 +189,14 @@ func TestApplyFirstRunAndCancelledCtxRollback(t *testing.T) {
 		if err == nil || !res.RolledBack {
 			t.Fatalf("expected rollback on first-run probe failure, res=%+v err=%v", res, err)
 		}
-		for _, p := range []string{env.configPath, env.statePath, env.statePath + ".lock"} {
+		for _, p := range []string{env.configPath, env.statePath} {
 			if _, statErr := os.Stat(p); !errors.Is(statErr, os.ErrNotExist) {
 				t.Fatalf("expected %s removed on first-run rollback, statErr=%v", p, statErr)
 			}
+		}
+		// 保留空的 state.json.lock 避免并发进程出现 flock inode 分裂竞态。
+		if _, statErr := os.Stat(env.statePath + ".lock"); statErr != nil {
+			t.Fatalf("expected %s preserved on first-run rollback to avoid flock inode split, statErr=%v", env.statePath+".lock", statErr)
 		}
 		if fw.cleanCalls != 1 {
 			t.Fatalf("expected firewall cleanup called once on first-run rollback, got %d", fw.cleanCalls)

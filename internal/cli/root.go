@@ -289,7 +289,7 @@ func normalizeError(err error) *app.AppError {
 	}
 	var appErr *app.AppError
 	if errors.As(err, &appErr) {
-		return appErr
+		return app.AsAppError(err)
 	}
 	if errors.Is(err, state.ErrNotFound) {
 		return app.NotFoundError("state_not_found", err.Error(), err)

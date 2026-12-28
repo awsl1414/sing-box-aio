@@ -335,11 +335,10 @@ func (s *Service) rollbackApply(
 			rbErrs = append(rbErrs, fmt.Sprintf("还原旧 state.json 失败: %v", err))
 		}
 	} else if !hadOldState && stateSaved && s.deps.Store != nil {
+		// 仅删除 state.json，保留空的 state.json.lock 避免并发进程在旧 inode 上出现 flock 分裂竞态。
 		statePath := s.deps.Store.Path()
-		for _, p := range []string{statePath, statePath + ".lock"} {
-			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-				rbErrs = append(rbErrs, fmt.Sprintf("删除首次创建的 %s 失败: %v", p, err))
-			}
+		if err := os.Remove(statePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			rbErrs = append(rbErrs, fmt.Sprintf("删除首次创建的 %s 失败: %v", statePath, err))
 		}
 	}
 
