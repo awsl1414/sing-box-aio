@@ -111,19 +111,6 @@ func displaySubListenAddr(listen string) string {
 	return trimmed
 }
 
-func displayClientIPv6Mode(raw string) string {
-	switch state.NormalizeClientIPv6Mode(raw) {
-	case state.ClientIPv6Auto:
-		return "自适应 (auto)"
-	case state.ClientIPv6True:
-		return "开启 (true)"
-	case state.ClientIPv6False:
-		return "关闭 (false)"
-	default:
-		return orDash(raw)
-	}
-}
-
 func displayOutputIPMode(raw string) string {
 	switch state.NormalizeOutputIPMode(raw) {
 	case state.OutputIPModeAuto:
