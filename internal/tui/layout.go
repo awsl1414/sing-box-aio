@@ -119,11 +119,11 @@ func paneBodyMaxLines(title string, cardH int) int {
 	return max(cardH-chrome, 1)
 }
 
-// renderSplitPanes 是全应用统一的自适应分栏原语：
-// 宽屏（totalW >= wideBreakpoint）自动等高左右并排，targetH > 0 时严格锁定总高度并安全裁齐超出正文；
-// 窄屏自动上下堆叠。
-func renderSplitPanes(t uiTheme, totalW, targetH int, leftRatio float64, left, right paneSpec) string {
-	if totalW >= wideBreakpoint {
+// renderSplitPanesAt 是全应用统一的自适应分栏原语：
+// totalW >= breakpoint 时自动等高左右并排，targetH > 0 时严格锁定总高度并安全裁齐超出正文；
+// 否则自动上下堆叠。
+func renderSplitPanesAt(t uiTheme, totalW, targetH, breakpoint int, leftRatio float64, left, right paneSpec) string {
+	if totalW >= breakpoint {
 		leftW, rightW := splitWidths(totalW, leftRatio, 0, 0)
 		leftBody := left.body
 		rightBody := right.body
@@ -144,6 +144,16 @@ func renderSplitPanes(t uiTheme, totalW, targetH int, leftRatio float64, left, r
 	}
 	return t.renderCard(left.title, left.body, totalW, left.active) + "\n" +
 		t.renderCard(right.title, right.body, totalW, right.active)
+}
+
+// renderSplitPanes 使用 wideBreakpoint（112）在一级全幅页面进行自适应左右分栏。
+func renderSplitPanes(t uiTheme, totalW, targetH int, leftRatio float64, left, right paneSpec) string {
+	return renderSplitPanesAt(t, totalW, targetH, wideBreakpoint, leftRatio, left, right)
+}
+
+// renderWorkspaceSplitPanes 使用 workspaceWideBreakpoint（88）在侧边栏右侧主工作区进行自适应左右分栏。
+func renderWorkspaceSplitPanes(t uiTheme, totalW, targetH int, leftRatio float64, left, right paneSpec) string {
+	return renderSplitPanesAt(t, totalW, targetH, workspaceWideBreakpoint, leftRatio, left, right)
 }
 
 // sidebarSpec 描述二级导航工作区（宽屏左侧竖排侧边栏 / 窄屏顶部横排标签条）。

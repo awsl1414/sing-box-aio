@@ -1560,7 +1560,7 @@ func (m *Model) syncViewports() {
 	// 配置与维护页 JSON 覆写预览（窄屏复用精确卡片高度测量）。
 	ovW := viewportContentWidth(coreMetrics.mainW)
 	ovH := viewportBoxHeight(max(coreMetrics.mainH-m.measureCoreStateCardHeight(coreMetrics.mainW), cardChromeLines+1), 0)
-	if coreMetrics.mainW >= wideBreakpoint {
+	if coreMetrics.mainW >= workspaceWideBreakpoint {
 		_, rightW := splitWidths(coreMetrics.mainW, coreStateRatio, 0, 0)
 		ovW = viewportContentWidth(rightW)
 		ovH = viewportBoxHeight(coreMetrics.mainH, 0)

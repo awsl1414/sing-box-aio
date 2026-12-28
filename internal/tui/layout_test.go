@@ -338,9 +338,9 @@ func TestSubscriptionFullURLAndCenteredQR(t *testing.T) {
 			t.Fatalf("subscription @ %dx%d should embed QR code in left panel", sz.w, sz.h)
 		}
 
-		qrRaw, err := render.RenderQRCode(subURL)
+		qrRaw, err := render.RenderQRCodeWithVersion(subURL, m.subQRMinVersion())
 		if err != nil {
-			t.Fatalf("RenderQRCode failed: %v", err)
+			t.Fatalf("RenderQRCodeWithVersion failed: %v", err)
 		}
 		qrFirstLine := strings.Split(strings.TrimRight(qrRaw, "\n"), "\n")[0]
 		foundQR := false

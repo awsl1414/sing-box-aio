@@ -563,9 +563,10 @@ func (m Model) renderHelpOverlay(w int) string {
 		mutedStyle:        m.theme.muted,
 	})
 
+	fixedBodyH := min(parts.bodyBudget, 20)
 	sections := make([]string, 0, len(parts.header)+1+len(parts.footer))
 	sections = append(sections, parts.header...)
-	sections = append(sections, res.content)
+	sections = append(sections, padLinesHeight(res.content, fixedBodyH))
 	sections = append(sections, parts.footer...)
 
 	modalStyle := modalStyleForHeight(m.theme, parts.availH)
