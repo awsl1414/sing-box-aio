@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"unicode"
@@ -23,6 +24,119 @@ var subFormatLabels = [subFmtCount]string{
 	"分享 URI",
 	"Base64 订阅",
 	"终端 QR 二维码",
+}
+
+var subDeviceModeLabels = [subModeCount]string{
+	"默认",
+	"自适应",
+	"纯 IPv4",
+	"双栈",
+}
+
+var defaultGitLabArtifactPaths = []string{
+	"sing-box.json",
+	"mihomo.yaml",
+	"sub.txt",
+	"links.txt",
+	"sing-box-v4.json",
+	"mihomo-v4.yaml",
+	"sub-v4.txt",
+	"links-v4.txt",
+}
+
+func (m Model) subModeLabel() string {
+	if m.subMode >= 0 && m.subMode < subModeCount {
+		return subDeviceModeLabels[m.subMode]
+	}
+	return subDeviceModeLabels[subModeDefault]
+}
+
+func (m Model) subModeQuery() string {
+	switch m.subMode {
+	case subModeAuto:
+		return "?ipv6=auto&ip_mode=auto"
+	case subModeIPv4Only:
+		return "?ipv6=false&ip_mode=v4"
+	case subModeDualStack:
+		return "?ipv6=true&ip_mode=both"
+	default:
+		return ""
+	}
+}
+
+func (m Model) subRenderOptions() render.ClientRenderOptions {
+	opts := render.ClientRenderOptions{
+		PublicBaseURL: service.ResolveSubscriptionBaseURL(m.rawState),
+	}
+	switch m.subMode {
+	case subModeAuto:
+		opts.ClientIPv6 = nil
+		opts.OutputIPMode = state.OutputIPModeAuto
+	case subModeIPv4Only:
+		v := false
+		opts.ClientIPv6 = &v
+		opts.OutputIPMode = state.OutputIPModeV4
+	case subModeDualStack:
+		v := true
+		opts.ClientIPv6 = &v
+		opts.OutputIPMode = state.OutputIPModeBoth
+	default:
+		opts.ClientIPv6 = nil
+		opts.OutputIPMode = ""
+	}
+	return opts
+}
+
+func (m *Model) cycleSubDeviceMode() {
+	m.subMode = (m.subMode + 1) % subModeCount
+	m.gitlabShowQR = false
+	m.refreshSubPreview()
+}
+
+func (m Model) subCopyButtonLabel() string {
+	if m.subFmt == subFmtURI || m.subFmt == subFmtBase64 || strings.TrimSpace(m.subEndpointURL()) == "" {
+		return "复制当前内容 c"
+	}
+	return "复制订阅链接 c"
+}
+
+func displaySubListenAddr(listen string) string {
+	trimmed := strings.TrimSpace(listen)
+	if trimmed == "" {
+		return "-"
+	}
+	if host, port, err := net.SplitHostPort(trimmed); err == nil && strings.TrimSpace(host) == "" && strings.TrimSpace(port) != "" {
+		return fmt.Sprintf(":%s（双栈 IPv4/IPv6）", strings.TrimSpace(port))
+	}
+	return trimmed
+}
+
+func displayClientIPv6Mode(raw string) string {
+	switch state.NormalizeClientIPv6Mode(raw) {
+	case state.ClientIPv6Auto:
+		return "自适应 (auto)"
+	case state.ClientIPv6True:
+		return "开启 (true)"
+	case state.ClientIPv6False:
+		return "关闭 (false)"
+	default:
+		return orDash(raw)
+	}
+}
+
+func displayOutputIPMode(raw string) string {
+	switch state.NormalizeOutputIPMode(raw) {
+	case state.OutputIPModeAuto:
+		return "自适应 (auto)"
+	case state.OutputIPModeV4:
+		return "纯 IPv4 (v4)"
+	case state.OutputIPModeV6:
+		return "纯 IPv6 (v6)"
+	case state.OutputIPModeBoth:
+		return "双栈 (both)"
+	default:
+		return orDash(raw)
+	}
 }
 
 func (m Model) updateSubscription(kp tea.KeyPressMsg, key string) (tea.Model, tea.Cmd) {
@@ -50,6 +164,9 @@ func (m Model) updateSubscription(kp tea.KeyPressMsg, key string) (tea.Model, te
 			m.subRawMode = !m.subRawMode
 			m.applySubViewportContent()
 		}
+		return m, nil
+	case "v":
+		m.cycleSubDeviceMode()
 		return m, nil
 	case "z":
 		return m, m.openQRModal()
@@ -83,10 +200,7 @@ func (m *Model) pushSubscriptionFromSubView() tea.Cmd {
 				case "gitlab":
 					return m.runGitLabPushCmd()
 				case "telegram":
-					return m.runAction("正在推送至 Telegram...", "Telegram 订阅推送完成", false, func(ctx context.Context) error {
-						_, err := m.svc.SubTelegramPush(ctx, "")
-						return err
-					})
+					return m.openTelegramPushForm()
 				default:
 					return nil
 				}
@@ -97,10 +211,7 @@ func (m *Model) pushSubscriptionFromSubView() tea.Cmd {
 		return m.runGitLabPushCmd()
 	}
 	if tgOn {
-		return m.runAction("正在推送至 Telegram...", "Telegram 订阅推送完成", false, func(ctx context.Context) error {
-			_, err := m.svc.SubTelegramPush(ctx, "")
-			return err
-		})
+		return m.openTelegramPushForm()
 	}
 	m.setNotice(noticeWarn, "当前未启用 GitLab 或 Telegram 推送，请在「更多操作 a」中配置")
 	return m.clearNoticeLater()
@@ -123,7 +234,7 @@ func (m Model) subContext() string {
 			tgState = "开"
 		}
 	}
-	return fmt.Sprintf("当前监听: %s · TLS: %s · GitLab: %s · TG: %s", listen, tlsMode, glState, tgState)
+	return fmt.Sprintf("当前监听: %s · TLS: %s · GitLab: %s · TG: %s", displaySubListenAddr(listen), displayTLSMode(tlsMode), glState, tgState)
 }
 
 func (m *Model) openSubscriptionActionMenu() tea.Cmd {
@@ -144,15 +255,25 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 	if m.gitlabShowQR {
 		qrToggleLabel = "退出 GitLab 直链二维码预览"
 	}
+	subBaseURL := strings.TrimSpace(service.ResolveSubscriptionURL(m.rawState))
 	items := []actionItem{
 		{Group: "订阅服务", Label: "切换至终端二维码预览", Desc: "方便手机直接扫码导入", Value: "show_qr"},
-		{Group: "订阅服务", Label: "修改订阅服务端口", Desc: "自动同步防火墙并重启订阅服务", Value: "port"},
-		{Group: "订阅服务", Label: "配置订阅加密与公网地址", Desc: "支持自签 HTTPS、绑定证书或反向代理", Value: "tls"},
-		{Group: "远端推送", Label: "配置 GitLab 私有仓库推送", Desc: "自动备份并生成直链", Value: "gl_cfg"},
+		{Group: "订阅服务", Label: "切换设备模式", Desc: fmt.Sprintf("当前：%s（按 v 可循环切换）", m.subModeLabel()), Value: "cycle_mode"},
 	}
+	if subBaseURL != "" {
+		items = append(items,
+			actionItem{Group: "订阅服务", Label: "复制显式格式订阅链接", Desc: "复制 /singbox.json、/mihomo.yaml 等直链（含当前设备模式）", Value: "copy_explicit"},
+		)
+	}
+	items = append(items,
+		actionItem{Group: "订阅服务", Label: "修改订阅服务端口", Desc: "自动同步防火墙并重启订阅服务", Value: "port"},
+		actionItem{Group: "订阅服务", Label: "配置订阅加密与公网地址", Desc: "支持自签 HTTPS、绑定托管证书或反向代理", Value: "tls"},
+		actionItem{Group: "远端推送", Label: "配置 GitLab 私有仓库推送", Desc: "自动备份并生成直链", Value: "gl_cfg"},
+	)
 	if glEnabled {
 		items = append(items,
 			actionItem{Group: "远端推送", Label: "立即推送至 GitLab", Desc: "上传当前最新订阅文件", Value: "gl_push"},
+			actionItem{Group: "远端推送", Label: "复制 GitLab 直链", Desc: "复制 Raw 订阅直链（含 -v4 纯 IPv4 产物）", Value: "gl_copy"},
 			actionItem{Group: "远端推送", Label: tokenToggleLabel, Desc: "切换是否在直链中包含访问令牌", Value: "gl_token"},
 			actionItem{Group: "远端推送", Label: qrToggleLabel, Desc: "切换 GitLab 直链二维码显示", Value: "gl_qr"},
 		)
@@ -185,6 +306,11 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 				m.subFmt = subFmtQR
 				m.refreshSubPreview()
 				return nil
+			case "cycle_mode":
+				m.cycleSubDeviceMode()
+				return nil
+			case "copy_explicit":
+				return m.openExplicitFormatCopyMenu()
 			case "toggle_server":
 				if m.rawState == nil {
 					return nil
@@ -199,16 +325,22 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 						helpFormSubscription,
 						false,
 						func(m *Model) tea.Cmd {
-							return m.runAction("正在停止订阅服务...", "已停用内置订阅服务", true, func(ctx context.Context) error {
-								_, err := m.svc.SubServerDisable(ctx)
-								return err
+							return m.runActionWarnings("正在停止订阅服务...", "已停用内置订阅服务", true, func(ctx context.Context) ([]string, error) {
+								res, err := m.svc.SubServerDisable(ctx)
+								if err != nil || res == nil {
+									return nil, err
+								}
+								return res.Warnings, nil
 							})
 						},
 					)
 				}
-				return m.runAction("正在启动订阅服务...", "已启用并启动订阅服务", true, func(ctx context.Context) error {
-					_, err := m.svc.SubServerEnable(ctx)
-					return err
+				return m.runActionWarnings("正在启动订阅服务...", "已启用并启动订阅服务", true, func(ctx context.Context) ([]string, error) {
+					res, err := m.svc.SubServerEnable(ctx)
+					if err != nil || res == nil {
+						return nil, err
+					}
+					return res.Warnings, nil
 				})
 			case "port":
 				return m.openSubPortForm()
@@ -224,9 +356,12 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 					helpFormSubscription,
 					false,
 					func(m *Model) tea.Cmd {
-						return m.runAction("正在轮换订阅令牌...", "订阅令牌已轮换，请更新各客户端链接", true, func(ctx context.Context) error {
-							_, err := m.svc.SubServerRotateToken(ctx)
-							return err
+						return m.runActionWarnings("正在轮换订阅令牌...", "订阅令牌已轮换，请更新各客户端链接", true, func(ctx context.Context) ([]string, error) {
+							res, err := m.svc.SubServerRotateToken(ctx)
+							if err != nil || res == nil {
+								return nil, err
+							}
+							return res.Warnings, nil
 						})
 					},
 				)
@@ -234,6 +369,8 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 				return m.openGitLabForm()
 			case "gl_push":
 				return m.runGitLabPushCmd()
+			case "gl_copy":
+				return m.openGitLabCopyMenu()
 			case "gl_token":
 				return m.toggleGitLabTokenCmd()
 			case "gl_qr":
@@ -241,10 +378,7 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 			case "tg_cfg":
 				return m.openTelegramForm()
 			case "tg_push":
-				return m.runAction("正在推送至 Telegram...", "Telegram 订阅推送完成", false, func(ctx context.Context) error {
-					_, err := m.svc.SubTelegramPush(ctx, "")
-					return err
-				})
+				return m.openTelegramPushForm()
 			default:
 				return nil
 			}
@@ -333,11 +467,143 @@ func (m *Model) toggleGitLabQRCmd() tea.Cmd {
 	return work
 }
 
+func (m *Model) openExplicitFormatCopyMenu() tea.Cmd {
+	base := strings.TrimSpace(service.ResolveSubscriptionURL(m.rawState))
+	if base == "" {
+		m.setNotice(noticeWarn, "当前未启用订阅服务或无可用订阅地址")
+		return m.clearNoticeLater()
+	}
+	query := m.subModeQuery()
+	suffixNote := "默认"
+	if query != "" {
+		suffixNote = m.subModeLabel() + " (" + query + ")"
+	}
+	specs := []struct {
+		label string
+		path  string
+		what  string
+	}{
+		{"sing-box 配置 (/singbox.json)", "/singbox.json", "sing-box 订阅链接"},
+		{"Mihomo 配置 (/mihomo.yaml)", "/mihomo.yaml", "Mihomo 订阅链接"},
+		{"分享 URI 列表 (/links.txt)", "/links.txt", "分享 URI 订阅链接"},
+		{"Base64 订阅 (/base64.txt)", "/base64.txt", "Base64 订阅链接"},
+	}
+	items := make([]actionItem, 0, len(specs))
+	urlByVal := make(map[string]struct{ url, what string }, len(specs))
+	for _, sp := range specs {
+		full := base + sp.path + query
+		items = append(items, actionItem{Label: sp.label, Desc: full, Value: sp.path})
+		urlByVal[sp.path] = struct{ url, what string }{url: full, what: sp.what}
+	}
+	return m.openActionMenuWithContext(
+		"复制显式格式订阅链接",
+		"当前设备模式: "+suffixNote,
+		"选择要复制的显式格式端点链接（自动附带当前设备模式参数）",
+		helpSubscription,
+		items,
+		func(m *Model, choice string) tea.Cmd {
+			if target, ok := urlByVal[choice]; ok {
+				return m.copyToClipboard(target.url, target.what)
+			}
+			return nil
+		},
+	)
+}
+
+func (m *Model) openGitLabCopyMenu() tea.Cmd {
+	links := m.gitlabLinks
+	if len(links) == 0 && m.svc != nil {
+		paths := m.gitlabPaths
+		if len(paths) == 0 {
+			paths = defaultGitLabArtifactPaths
+		}
+		built, err := m.svc.BuildGitLabLinks(context.Background(), paths, m.gitlabWithToken, false)
+		if err != nil {
+			m.setNotice(noticeErr, formatTUIError("生成 GitLab 直链失败", err))
+			return m.clearNoticeLater()
+		}
+		links = built
+	}
+	if len(links) == 0 {
+		m.setNotice(noticeWarn, "当前暂无可复制的 GitLab 直链，请先完成 GitLab 配置或推送")
+		return m.clearNoticeLater()
+	}
+	items := make([]actionItem, 0, len(links))
+	byPath := make(map[string]string, len(links))
+	for _, l := range links {
+		if strings.TrimSpace(l.URL) == "" {
+			continue
+		}
+		group := "主产物"
+		if strings.Contains(l.Path, "-v4.") {
+			group = "纯 IPv4 产物"
+		}
+		items = append(items, actionItem{
+			Group: group,
+			Label: l.Path,
+			Desc:  l.URL,
+			Value: l.Path,
+		})
+		byPath[l.Path] = l.URL
+	}
+	if len(items) == 0 {
+		m.setNotice(noticeWarn, "当前暂无可复制的 GitLab 直链")
+		return m.clearNoticeLater()
+	}
+	ctxText := "无明文令牌链接"
+	if m.gitlabWithToken {
+		ctxText = "⚠ 含访问令牌链接，请注意保密"
+	}
+	return m.openActionMenuWithContext(
+		"复制 GitLab Raw 订阅直链",
+		ctxText,
+		"选择要复制的 GitLab 产物直链（含 -v4 纯 IPv4 版本）",
+		helpSubscription,
+		items,
+		func(m *Model, choice string) tea.Cmd {
+			if u, ok := byPath[choice]; ok {
+				return m.copyToClipboard(u, "GitLab 直链 ("+choice+")")
+			}
+			return nil
+		},
+	)
+}
+
+func (m *Model) openTelegramPushForm() tea.Cmd {
+	customMsg := ""
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:   "推送订阅至 Telegram",
+			context: m.subContext(),
+			hint:    "留空则发送全套订阅摘要、节点链接与 sing-box/Mihomo 配置文件；填写自定义附言时仅发送该文本消息",
+			helpID:  helpFormSubscription,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
+			onSubmit: func(m *Model) tea.Cmd {
+				msg := strings.TrimSpace(customMsg)
+				summary := "Telegram 订阅推送完成（已发送全套订阅摘要与配置文件）"
+				if msg != "" {
+					summary = "Telegram 自定义消息推送完成"
+				}
+				return m.runAction("正在推送至 Telegram...", summary, false, func(ctx context.Context) error {
+					_, err := m.svc.SubTelegramPush(ctx, msg)
+					return err
+				})
+			},
+		},
+		newFormGroup(
+			huh.NewText().Title("自定义附言（选填）").Placeholder("留空发送完整订阅摘要与配置文件；填写后仅发送这段文本").Value(&customMsg),
+		),
+	)
+	return m.openForm(af)
+}
+
 func (m *Model) openSubPortForm() tea.Cmd {
 	portStr := "39481"
 	if m.rawState != nil {
-		if idx := strings.LastIndex(m.rawState.Subscription.Server.Listen, ":"); idx >= 0 {
-			portStr = m.rawState.Subscription.Server.Listen[idx+1:]
+		listen := strings.TrimSpace(m.rawState.Subscription.Server.Listen)
+		if _, p, err := net.SplitHostPort(listen); err == nil && strings.TrimSpace(p) != "" {
+			portStr = strings.TrimSpace(p)
 		}
 	}
 	af := newActiveFormWithOptions(
@@ -350,15 +616,33 @@ func (m *Model) openSubPortForm() tea.Cmd {
 			isDark:  m.hasDarkBg,
 			onSubmit: func(m *Model) tea.Cmd {
 				port, _ := strconv.Atoi(strings.TrimSpace(portStr))
-				return m.runAction("正在更新订阅端口...", fmt.Sprintf("订阅端口已修改为 %d", port), true, func(ctx context.Context) error {
-					_, err := m.svc.SubServerSetPort(ctx, port)
-					return err
+				return m.runActionWarnings("正在更新订阅端口...", fmt.Sprintf("订阅端口已修改为 %d", port), true, func(ctx context.Context) ([]string, error) {
+					res, err := m.svc.SubServerSetPort(ctx, port)
+					if err != nil || res == nil {
+						return nil, err
+					}
+					return res.Warnings, nil
 				})
 			},
 		},
 		newFormGroup(huh.NewInput().Title("监听端口").Value(&portStr).Validate(validateRequiredPort)),
 	)
 	return m.openForm(af)
+}
+
+func (m *Model) managedCertOptionsForSub() []huh.Option[string] {
+	var opts []huh.Option[string]
+	for _, c := range m.certs {
+		if c.Kind != "managed" || strings.TrimSpace(c.Tag) == "" {
+			continue
+		}
+		label := c.Tag
+		if strings.TrimSpace(c.Domain) != "" {
+			label = fmt.Sprintf("%s（%s）", c.Tag, c.Domain)
+		}
+		opts = append(opts, huh.NewOption(label, c.Tag))
+	}
+	return opts
 }
 
 func (m *Model) openSubTLSForm() tea.Cmd {
@@ -372,18 +656,61 @@ func (m *Model) openSubTLSForm() tea.Cmd {
 		certRef = m.rawState.Subscription.Server.CertRef
 		publicURL = m.rawState.Subscription.Server.PublicURL
 	}
+	managedOpts := m.managedCertOptionsForSub()
+	var certRefGroup *huh.Group
+	if len(managedOpts) > 0 {
+		found := false
+		for _, o := range managedOpts {
+			if o.Value == certRef {
+				found = true
+				break
+			}
+		}
+		if !found {
+			certRef = managedOpts[0].Value
+		}
+		certRefGroup = newFormGroup(
+			huh.NewSelect[string]().
+				Title("选择要绑定的托管证书").
+				Description("仅列出托管证书；订阅服务不支持绑定原生 ACME / Origin CA Provider").
+				Options(managedOpts...).
+				Value(&certRef),
+		).WithHideFunc(func() bool {
+			return mode != "cert_ref"
+		})
+	} else {
+		certRefGroup = newFormGroup(
+			huh.NewNote().
+				Title("暂无可用托管证书").
+				Description("订阅服务不支持绑定原生 ACME / Origin CA Provider。请先在「3 证书中心」导入或签发托管证书后再选择 cert_ref。"),
+		).WithHideFunc(func() bool {
+			return mode != "cert_ref"
+		})
+	}
+
 	af := newActiveFormWithOptions(
 		activeFormOptions{
 			title:   "配置订阅加密与公网地址",
 			context: m.subContext(),
-			hint:    "支持自签 HTTPS、绑定已有证书或配合反向代理使用",
+			hint:    "支持自签 HTTPS、绑定托管证书或反向代理（订阅服务不支持绑定原生 Provider）",
 			helpID:  helpFormSubscription,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
 			onSubmit: func(m *Model) tea.Cmd {
-				return m.runAction("正在更新订阅加密方式...", "订阅加密模式已更新为 "+mode, true, func(ctx context.Context) error {
-					_, err := m.svc.SubServerSetTLS(ctx, mode, strings.TrimSpace(certRef), strings.TrimSpace(publicURL))
-					return err
+				if mode == "cert_ref" && len(managedOpts) == 0 {
+					m.setNotice(noticeWarn, "暂无可用托管证书，请先在「3 证书中心」导入或签发托管证书")
+					return m.clearNoticeLater()
+				}
+				selectedRef := strings.TrimSpace(certRef)
+				if mode != "cert_ref" {
+					selectedRef = ""
+				}
+				return m.runActionWarnings("正在更新订阅加密方式...", "订阅加密模式已更新为 "+displayTLSMode(mode), true, func(ctx context.Context) ([]string, error) {
+					res, err := m.svc.SubServerSetTLS(ctx, mode, selectedRef, strings.TrimSpace(publicURL))
+					if err != nil || res == nil {
+						return nil, err
+					}
+					return res.Warnings, nil
 				})
 			},
 		},
@@ -391,16 +718,12 @@ func (m *Model) openSubTLSForm() tea.Cmd {
 			huh.NewSelect[string]().Title("安全连接模式").Options(
 				huh.NewOption("明文 HTTP (none)", "none"),
 				huh.NewOption("内置安全证书 HTTPS (self_signed)", "self_signed"),
-				huh.NewOption("绑定已有证书 (cert_ref)", "cert_ref"),
+				huh.NewOption("绑定已有托管证书 (cert_ref)", "cert_ref"),
 				huh.NewOption("反向代理后运行 (behind_proxy)", "behind_proxy"),
 			).Value(&mode),
 			huh.NewInput().Title("对外公网地址（选填）").Placeholder("https://sub.example.com").Value(&publicURL),
 		),
-		newFormGroup(
-			huh.NewInput().Title("要绑定的证书标签").Placeholder("例如 acme-main 或托管证书标签").Value(&certRef),
-		).WithHideFunc(func() bool {
-			return mode != "cert_ref"
-		}),
+		certRefGroup,
 	)
 	return m.openForm(af)
 }
@@ -535,6 +858,25 @@ func (m *Model) cacheQRFor(target string) (string, error) {
 	return qr, err
 }
 
+// resolveSubQRTarget 统一解析订阅二维码目标：优先使用带设备模式参数的订阅 URL，
+// 当订阅服务未启用/无订阅地址时自动回退至首条节点分享 URI。
+func (m Model) resolveSubQRTarget() (target string, fallbackURI bool, err error) {
+	if subURL := strings.TrimSpace(m.subEndpointURL()); subURL != "" {
+		return subURL, false, nil
+	}
+	if m.rawState == nil {
+		return "", false, nil
+	}
+	links, lErr := render.RenderShareLinks(m.rawState, m.subRenderOptions())
+	if lErr != nil {
+		return "", false, lErr
+	}
+	if len(links) > 0 && strings.TrimSpace(links[0]) != "" {
+		return strings.TrimSpace(links[0]), true, nil
+	}
+	return "", false, nil
+}
+
 func (m *Model) refreshSubPreview() {
 	m.subErr = ""
 	if m.rawState == nil {
@@ -542,14 +884,12 @@ func (m *Model) refreshSubPreview() {
 		m.applySubViewportContent()
 		return
 	}
-	// 预先缓存当前订阅 URL 二维码，避免 View() 每帧重复编码。
-	if subURL := strings.TrimSpace(m.subEndpointURL()); subURL != "" {
-		_, _ = m.cacheQRFor(subURL)
+	opts := m.subRenderOptions()
+	qrTarget, _, qrTargetErr := m.resolveSubQRTarget()
+	if qrTargetErr == nil && qrTarget != "" {
+		_, _ = m.cacheQRFor(qrTarget)
 	}
 
-	opts := render.ClientRenderOptions{
-		PublicBaseURL: service.ResolveSubscriptionBaseURL(m.rawState),
-	}
 	var (
 		content string
 		err     error
@@ -574,23 +914,14 @@ func (m *Model) refreshSubPreview() {
 	case subFmtBase64:
 		content, err = render.RenderBase64Subscription(m.rawState, opts)
 	case subFmtQR:
-		target := m.subEndpointURL()
-		if target == "" {
-			links, lErr := render.RenderShareLinks(m.rawState, opts)
-			if lErr != nil {
-				err = lErr
-			} else if len(links) > 0 {
-				target = links[0]
-			}
-		}
-		if err == nil {
-			if target == "" {
-				content = "（暂无可用于生成二维码的订阅地址或分享链接）"
-			} else {
-				var qr string
-				qr, err = m.cacheQRFor(target)
-				content = target + "\n\n" + qr
-			}
+		if qrTargetErr != nil {
+			err = qrTargetErr
+		} else if qrTarget == "" {
+			content = "（暂无可用于生成二维码的订阅地址或分享链接）"
+		} else {
+			var qr string
+			qr, err = m.cacheQRFor(qrTarget)
+			content = qrTarget + "\n\n" + qr
 		}
 	}
 	if err != nil {
@@ -702,24 +1033,19 @@ func (m Model) qrModalTarget() (title, target, qr string, err error) {
 			return "GitLab 直链二维码 · " + l.Path, l.URL, strings.TrimRight(q, "\n"), err
 		}
 	}
-	target = strings.TrimSpace(m.subEndpointURL())
-	if target == "" && m.rawState != nil {
-		opts := render.ClientRenderOptions{
-			PublicBaseURL: service.ResolveSubscriptionBaseURL(m.rawState),
-		}
-		if links, lErr := render.RenderShareLinks(m.rawState, opts); lErr == nil && len(links) > 0 {
-			target = strings.TrimSpace(links[0])
-		} else if lErr != nil {
-			err = lErr
-		}
+	var fallbackURI bool
+	target, fallbackURI, err = m.resolveSubQRTarget()
+	title = "订阅二维码（全屏扫码）"
+	if fallbackURI {
+		title = "节点分享二维码（全屏扫码）"
 	}
 	if target == "" || err != nil {
-		return "订阅二维码（全屏扫码）", target, "", err
+		return title, target, "", err
 	}
 	if m.qrCacheKey == target {
-		return "订阅二维码（全屏扫码）", target, strings.TrimRight(m.qrCacheVal, "\n"), m.qrCacheErr
+		return title, target, strings.TrimRight(m.qrCacheVal, "\n"), m.qrCacheErr
 	}
-	return "订阅二维码（全屏扫码）", target, "", nil
+	return title, target, "", nil
 }
 
 func (m *Model) openQRModal() tea.Cmd {
@@ -739,17 +1065,10 @@ func (m *Model) openQRModal() tea.Cmd {
 			return nil
 		}
 	}
-	target := strings.TrimSpace(m.subEndpointURL())
-	if target == "" && m.rawState != nil {
-		opts := render.ClientRenderOptions{
-			PublicBaseURL: service.ResolveSubscriptionBaseURL(m.rawState),
-		}
-		if links, lErr := render.RenderShareLinks(m.rawState, opts); lErr == nil && len(links) > 0 {
-			target = strings.TrimSpace(links[0])
-		} else if lErr != nil {
-			m.setNotice(noticeErr, formatTUIError("生成二维码失败", lErr))
-			return m.clearNoticeLater()
-		}
+	target, _, lErr := m.resolveSubQRTarget()
+	if lErr != nil {
+		m.setNotice(noticeErr, formatTUIError("生成二维码失败", lErr))
+		return m.clearNoticeLater()
 	}
 	if target == "" {
 		m.setNotice(noticeWarn, "当前暂无可用于生成二维码的订阅链接或分享链接")
@@ -933,7 +1252,11 @@ func (m *Model) setGitLabQRPreview() {
 }
 
 func (m Model) subEndpointURL() string {
-	return service.ResolveSubscriptionURL(m.rawState)
+	base := strings.TrimSpace(service.ResolveSubscriptionURL(m.rawState))
+	if base == "" {
+		return ""
+	}
+	return base + m.subModeQuery()
 }
 
 func (m Model) subTopCardLines(leftW int) []string {
@@ -941,6 +1264,12 @@ func (m Model) subTopCardLines(leftW int) []string {
 	subURL := orDash(m.subEndpointURL())
 	var leftLines []string
 	pushEnabled := false
+	modeDisplay := m.subModeLabel()
+	if q := m.subModeQuery(); q != "" {
+		modeDisplay += "（" + q + "）"
+	} else {
+		modeDisplay += "（跟随全局）"
+	}
 	if m.status != nil {
 		sub := m.status.Subscription
 		pushEnabled = sub.GitLabEnabled || sub.TelegramEnabled
@@ -962,21 +1291,33 @@ func (m Model) subTopCardLines(leftW int) []string {
 		leftLines = append(leftLines,
 			m.theme.accent.Render(wrapTextVisual(subURL, leftInnerW)),
 			"",
-			m.theme.kv("服务状态", svcBadge),
+			m.theme.kv("服务状态", fmt.Sprintf("%s · 模式 %s", svcBadge, m.theme.accent.Render(modeDisplay))),
 			m.theme.kv("分流档位", m.theme.accent.Render(tierText)),
-			m.theme.kv("监听地址", orDash(sub.Listen)),
-			m.theme.kv("安全模式", displayTLSMode(sub.TLSMode)),
-			m.theme.kv("远端推送", fmt.Sprintf("GitLab %s · Telegram %s",
-				boolText(m.theme, sub.GitLabEnabled, "已启用", "已禁用"),
-				boolText(m.theme, sub.TelegramEnabled, "已启用", "已禁用"),
+			m.theme.kv("监听地址", displaySubListenAddr(sub.Listen)),
+			m.theme.kv("安全模式", fmt.Sprintf("%s · GL %s · TG %s",
+				displayTLSMode(sub.TLSMode),
+				boolText(m.theme, sub.GitLabEnabled, "开", "关"),
+				boolText(m.theme, sub.TelegramEnabled, "开", "关"),
 			)),
 		)
+		if m.rawState != nil {
+			leftLines = append(leftLines,
+				m.theme.kv("全局 IP", fmt.Sprintf("v6 %s · 输出 %s",
+					displayClientIPv6Mode(m.rawState.Server.ClientIPv6),
+					displayOutputIPMode(m.rawState.Server.OutputIPMode),
+				)),
+			)
+		}
 	} else {
-		leftLines = append(leftLines, m.theme.muted.Render("未加载订阅状态"))
+		leftLines = append(leftLines,
+			m.theme.muted.Render("未加载订阅状态"),
+			m.theme.kv("设备模式", m.theme.accent.Render(modeDisplay)),
+		)
 	}
 
 	btns := []string{
-		m.zones.mark("sub:copy", m.theme.btnPrimary("复制订阅链接 c")),
+		m.zones.mark("sub:copy", m.theme.btnPrimary(m.subCopyButtonLabel())),
+		m.zones.mark("sub:mode", m.theme.btnSecondary("模式:"+m.subModeLabel()+" v")),
 		m.zones.mark("sub:qr-zoom", m.theme.btnSecondary("放大二维码 z")),
 		m.zones.mark("sub:preset", m.theme.btnSecondary("切换分流档位")),
 	}
@@ -1018,31 +1359,36 @@ func (m Model) renderSubscription(w int) string {
 	leftInnerW := viewportContentWidth(leftW)
 	rightInnerW := viewportContentWidth(rightW)
 
-	subURL := orDash(m.subEndpointURL())
 	leftLines := m.subTopCardLines(leftW)
+	qrTarget, qrFallback, qrErr := m.resolveSubQRTarget()
+	qrHeading := "手机扫码导入"
+	if qrFallback {
+		qrHeading = "节点分享二维码"
+	}
 
 	// 宽屏下若右侧已是终端 QR 子页，左栏改为展示扫码指引，杜绝双栏重复渲染相同二维码。
-	if isSplit && subURL != "-" {
+	if isSplit && qrErr == nil && qrTarget != "" {
 		if m.subFmt == subFmtQR && !m.gitlabShowQR {
 			guideLines := []string{
 				m.theme.renderDivider(max(leftInnerW, 18)),
 				m.theme.tableHead.Render("手机扫码导入指引"),
 				wrapTextVisual("• 支持客户端：sing-box、Clash Verge / Mihomo、Shadowrocket、v2rayN 等", leftInnerW),
-				wrapTextVisual("• 右侧已展示完整订阅二维码，可直接用相机或客户端扫码导入", leftInnerW),
+				wrapTextVisual("• 右侧已展示完整"+qrHeading+"，可直接用相机或客户端扫码导入", leftInnerW),
 				wrapTextVisual("• 按 z 或 Enter 可打开全屏居中二维码，扫码更清晰", leftInnerW),
-				wrapTextVisual("• 按 c 可一键复制原始完整订阅链接", leftInnerW),
+				wrapTextVisual("• 按 v 可切换设备模式（默认 / 自适应 / 纯 IPv4 / 双栈）", leftInnerW),
+				wrapTextVisual("• 按 c 可一键复制原始完整订阅链接或当前内容", leftInnerW),
 			}
 			leftLines = append(leftLines, "", strings.Join(guideLines, "\n"))
 		} else {
 			headerUsed := lipgloss.Height(strings.Join(leftLines, "\n")) + 2 + cardChromeLines // 空行 + 分割线 + 卡片边框标题
 			qrAreaH := max(availH-headerUsed, 0)
-			if m.qrCacheKey == subURL && m.qrCacheErr == nil && strings.TrimSpace(m.qrCacheVal) != "" {
+			if m.qrCacheKey == qrTarget && m.qrCacheErr == nil && strings.TrimSpace(m.qrCacheVal) != "" {
 				qrTrim := strings.TrimRight(m.qrCacheVal, "\n")
-				qrBlock := lipgloss.JoinVertical(lipgloss.Center, m.theme.tableHead.Render("手机扫码导入"), qrTrim)
+				qrBlock := lipgloss.JoinVertical(lipgloss.Center, m.theme.tableHead.Render(qrHeading), qrTrim)
 				if qrAreaH >= lipgloss.Height(qrBlock) && leftInnerW >= lipgloss.Width(qrBlock) {
 					leftLines = append(leftLines, "", m.theme.renderDivider(max(leftInnerW, 18)), centerBlock(qrBlock, leftInnerW, qrAreaH))
 				} else {
-					leftLines = append(leftLines, "", m.theme.muted.Render(wrapTextVisual("提示：当前空间较紧，按 z 放大二维码或切换右侧「终端 QR 二维码」查看。", leftInnerW)))
+					leftLines = append(leftLines, "", m.theme.muted.Render(wrapTextVisual("提示：当前空间较紧，按 z 放大「"+qrHeading+"」或切换右侧「终端 QR 二维码」查看。", leftInnerW)))
 				}
 			}
 		}
