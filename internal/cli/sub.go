@@ -38,12 +38,19 @@ func newSubShowCommand(opts *Options) *cobra.Command {
 		format     string
 		protos     []string
 		publicURL  string
-		clientIPv6 bool
+		clientIPv6 string
+		ipMode     string
 	)
 	cmd := &cobra.Command{
 		Use:   "show",
 		Short: "本地渲染订阅内容（uri / sbox[sing-box] / mihomo[clash] / base64 / qr）",
-		Args:  exactArgs(0),
+		Long: "本地渲染订阅内容（支持 uri / sbox[sing-box] / mihomo[clash] / base64 / qr）。\n\n" +
+			"在线订阅服务默认采用双栈监听（:<port>）与自适应模式（auto），\n" +
+			"也支持通过查询参数按设备覆写：?ipv6=auto|true|false、?ip_mode=auto|v4|v6|both、?proto=<协议列表>。",
+		Example: "  sbaio sub show --format mihomo --ipv6 auto --ip-mode auto\n" +
+			"  sbaio sub show --format sbox --ipv6 false --ip-mode v4\n" +
+			"  sbaio sub show --format uri --proto vless_reality,hysteria2",
+		Args: exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			st, err := opts.store().Load()
 			if err != nil {
@@ -54,8 +61,28 @@ func newSubShowCommand(opts *Options) *cobra.Command {
 				PublicBaseURL: strings.TrimSpace(publicURL),
 			}
 			if cmd.Flags().Changed("ipv6") {
-				v := clientIPv6
-				renderOpts.ClientIPv6 = &v
+				norm := state.NormalizeClientIPv6Mode(clientIPv6)
+				if strings.TrimSpace(clientIPv6) == "" || norm == "" {
+					return app.UsageError("invalid_ipv6", fmt.Sprintf("无效的 --ipv6 值 %q（可选: auto / true / false）", clientIPv6), nil)
+				}
+				switch norm {
+				case state.ClientIPv6True:
+					v := true
+					renderOpts.ClientIPv6 = &v
+				case state.ClientIPv6False:
+					v := false
+					renderOpts.ClientIPv6 = &v
+				case state.ClientIPv6Auto:
+					v := strings.TrimSpace(st.Server.IPv6) != ""
+					renderOpts.ClientIPv6 = &v
+				}
+			}
+			if cmd.Flags().Changed("ip-mode") {
+				norm := state.NormalizeOutputIPMode(ipMode)
+				if norm == "" {
+					return app.UsageError("invalid_ip_mode", fmt.Sprintf("无效的 --ip-mode 值 %q（可选: auto / v4 / v6 / both）", ipMode), nil)
+				}
+				renderOpts.OutputIPMode = norm
 			}
 			if renderOpts.PublicBaseURL == "" {
 				renderOpts.PublicBaseURL = service.ResolveSubscriptionBaseURL(st)
@@ -174,7 +201,8 @@ func newSubShowCommand(opts *Options) *cobra.Command {
 	cmd.Flags().StringVar(&format, "format", "uri", "输出格式（uri / sbox[sing-box] / mihomo[clash] / base64 / qr）")
 	cmd.Flags().StringSliceVar(&protos, "proto", nil, "仅输出指定协议（可重复或逗号分隔）")
 	cmd.Flags().StringVar(&publicURL, "public-url", "", "覆盖 self-hosted 规则集对外基础 URL")
-	cmd.Flags().BoolVar(&clientIPv6, "ipv6", true, "覆盖本次输出的客户端 TUN/DNS IPv6 开关（未指定时沿用状态配置）")
+	cmd.Flags().StringVar(&clientIPv6, "ipv6", "", "覆盖本次输出的客户端 TUN/DNS IPv6 模式（auto / true / false；未指定时沿用状态配置）")
+	cmd.Flags().StringVar(&ipMode, "ip-mode", "", "覆盖本次输出的节点 IP 输出模式（auto / v4 / v6 / both；未指定时沿用状态配置）")
 	return cmd
 }
 

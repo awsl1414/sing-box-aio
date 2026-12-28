@@ -171,7 +171,7 @@ func TestInitHumanLoopAndExplicitPortConflict(t *testing.T) {
 	if stCustom.Protocols.VLESSReality.Port != 14443 ||
 		stCustom.Protocols.Hysteria2.Port != 18444 ||
 		stCustom.Protocols.AnyTLS.Port != 28444 ||
-		stCustom.Subscription.Server.Listen != "0.0.0.0:40124" {
+		stCustom.Subscription.Server.Listen != ":40124" {
 		t.Fatalf("unexpected custom ports: vless=%d hy2=%d anytls=%d sub=%s",
 			stCustom.Protocols.VLESSReality.Port, stCustom.Protocols.Hysteria2.Port, stCustom.Protocols.AnyTLS.Port, stCustom.Subscription.Server.Listen)
 	}

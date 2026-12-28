@@ -111,7 +111,7 @@ func hasRejectRule(rules []routing.RuleSpec) bool {
 
 // ClientRenderOptions 控制客户端订阅渲染（Sing-box 1.14+ JSON、Mihomo YAML、分享 URI / Base64 / QR）。
 type ClientRenderOptions struct {
-	// ServerAddress 显式覆盖节点连接地址；留空时按 state.Server.OutputIPMode 从 IPv4/IPv6 选择。
+	// ServerAddress 显式覆盖节点连接地址；留空时按 OutputIPMode 从 IPv4/IPv6 选择。
 	ServerAddress string
 	// PublicBaseURL 为 sub-server 对外可达基础 URL（如 https://sub.example.com），用于 mirror == "self-hosted"。
 	PublicBaseURL string
@@ -121,8 +121,10 @@ type ClientRenderOptions struct {
 	NodePrefix string
 	// RuleSetOverrides 可选覆盖指定逻辑规则集的下载 URL。
 	RuleSetOverrides map[string]string
-	// ClientIPv6 可选按本次渲染覆写客户端 TUN/DNS IPv6 开关；留空时回退至 state.Server.ClientIPv6（默认 true）。
+	// ClientIPv6 可选按本次渲染覆写客户端 TUN/DNS IPv6 开关；nil 时回退至 state.Server.ClientIPv6（auto 按宿主机 IPv6 存在性解析）。
 	ClientIPv6 *bool
+	// OutputIPMode 可选按本次渲染覆写节点 IP 输出模式；留空时回退至协议级 IPMode 与 state.Server.OutputIPMode（auto 按宿主机公网 IP 解析）。
+	OutputIPMode string
 }
 
 func validateClientState(st *state.State) error {
@@ -152,33 +154,74 @@ type clientNodeMeta struct {
 	isCDN bool
 }
 
-func isClientIPv6Enabled(st *state.State, opts ClientRenderOptions) bool {
+// ResolveClientIPv6 解析本次渲染最终生效的客户端 TUN/DNS IPv6 开关。
+// 静态渲染下 "auto"（或空值）按宿主机是否具备公网 IPv6 确定性判定。
+func ResolveClientIPv6(st *state.State, opts ClientRenderOptions) bool {
 	if opts.ClientIPv6 != nil {
 		return *opts.ClientIPv6
 	}
-	if st == nil || st.Server.ClientIPv6 == nil {
-		return true
+	if st == nil {
+		return false
 	}
-	return *st.Server.ClientIPv6
+	switch state.NormalizeClientIPv6Mode(st.Server.ClientIPv6) {
+	case state.ClientIPv6True:
+		return true
+	case state.ClientIPv6False:
+		return false
+	default:
+		return strings.TrimSpace(st.Server.IPv6) != ""
+	}
+}
+
+// ResolveEffectiveOutputIPMode 解析静态渲染下的节点 IP 输出模式（返回 "v4" / "v6" / "both"）。
+// "auto" 或空值在双栈宿主机上返回 "both"，纯 IPv6 返回 "v6"，其余返回 "v4"。
+func ResolveEffectiveOutputIPMode(st *state.State, override string) string {
+	mode := state.NormalizeOutputIPMode(override)
+	if mode == "" && st != nil {
+		mode = state.NormalizeOutputIPMode(st.Server.OutputIPMode)
+	}
+	if mode != "" && mode != state.OutputIPModeAuto {
+		return mode
+	}
+	var v4, v6 string
+	if st != nil {
+		v4 = strings.TrimSpace(st.Server.IPv4)
+		v6 = strings.TrimSpace(st.Server.IPv6)
+	}
+	switch {
+	case v4 != "" && v6 != "":
+		return state.OutputIPModeBoth
+	case v6 != "":
+		return state.OutputIPModeV6
+	default:
+		return state.OutputIPModeV4
+	}
+}
+
+func isClientIPv6Enabled(st *state.State, opts ClientRenderOptions) bool {
+	return ResolveClientIPv6(st, opts)
 }
 
 func resolveClientStackTargets(st *state.State, opts ClientRenderOptions, protoIPMode string) []stackTarget {
 	if addr := strings.TrimSpace(opts.ServerAddress); addr != "" {
 		return []stackTarget{{suffix: "", addr: addr}}
 	}
-	mode := strings.ToLower(strings.TrimSpace(protoIPMode))
+	mode := state.NormalizeOutputIPMode(opts.OutputIPMode)
 	if mode == "" {
-		mode = strings.ToLower(strings.TrimSpace(st.Server.OutputIPMode))
+		mode = strings.ToLower(strings.TrimSpace(protoIPMode))
 	}
 	if mode == "" {
-		mode = "v4"
+		mode = state.NormalizeOutputIPMode(st.Server.OutputIPMode)
+	}
+	if mode == "" || mode == state.OutputIPModeAuto {
+		mode = ResolveEffectiveOutputIPMode(st, "")
 	}
 
 	v4 := strings.TrimSpace(st.Server.IPv4)
 	v6 := strings.TrimSpace(st.Server.IPv6)
 
 	switch mode {
-	case "both":
+	case state.OutputIPModeBoth:
 		if v4 != "" && v6 != "" {
 			return []stackTarget{
 				{suffix: "-v4", addr: v4, stack: "v4"},
@@ -192,7 +235,7 @@ func resolveClientStackTargets(st *state.State, opts ClientRenderOptions, protoI
 			return []stackTarget{{suffix: "", addr: v6, stack: "v6"}}
 		}
 		return []stackTarget{{suffix: "", addr: "127.0.0.1", stack: "v4"}}
-	case "v6":
+	case state.OutputIPModeV6:
 		if v6 != "" {
 			return []stackTarget{{suffix: "", addr: v6, stack: "v6"}}
 		}
@@ -376,28 +419,29 @@ func resolveHopIntervals(hopIntervalMax string) (interval, maxInterval string) {
 	return "30s", maxStr
 }
 
-func normalizeProtoName(name string) string {
+// NormalizeProtoName 将协议名或受支持别名归一化为唯一规范名称；未知协议返回 ok=false。
+func NormalizeProtoName(name string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "vless_reality", "vless-reality", "reality":
-		return "vless_reality"
+		return "vless_reality", true
 	case "hysteria2", "hy2", "hysteria-2":
-		return "hysteria2"
+		return "hysteria2", true
 	case "anytls":
-		return "anytls"
+		return "anytls", true
 	case "tuic_v5", "tuic-v5", "tuic":
-		return "tuic_v5"
+		return "tuic_v5", true
 	case "vmess_ws", "vmess-ws", "vmess":
-		return "vmess_ws"
+		return "vmess_ws", true
 	case "naive", "naiveproxy":
-		return "naive"
+		return "naive", true
 	case "shadowtls_ss2022", "shadowtls-ss2022", "shadowtls", "ss2022", "ss":
-		return "shadowtls_ss2022"
+		return "shadowtls_ss2022", true
 	case "vless_httpupgrade_ech", "vless-httpupgrade-ech", "httpupgrade", "ech":
-		return "vless_httpupgrade_ech"
+		return "vless_httpupgrade_ech", true
 	case "cloudflared", "cf", "tunnel":
-		return "cloudflared"
+		return "cloudflared", true
 	default:
-		return strings.ToLower(strings.TrimSpace(name))
+		return "", false
 	}
 }
 
@@ -407,8 +451,10 @@ func buildProtocolFilter(opts ClientRenderOptions) map[string]bool {
 	}
 	filter := make(map[string]bool, len(opts.Protocols))
 	for _, p := range opts.Protocols {
-		if norm := normalizeProtoName(p); norm != "" {
+		if norm, ok := NormalizeProtoName(p); ok {
 			filter[norm] = true
+		} else if trimmed := strings.ToLower(strings.TrimSpace(p)); trimmed != "" {
+			filter[trimmed] = true
 		}
 	}
 	if len(filter) == 0 {

@@ -145,8 +145,16 @@ func TestPoorNetCLICommandsAndDetourCycle(t *testing.T) {
 	code, out, errOut = env.exec("route", "client-opt", "set", "--output-ip-mode=both", "--client-ipv6=false", "--json")
 	mustOK(t, code, out, errOut, "route client-opt set dual-stack")
 	st, _ = store.Load()
-	if st.Server.OutputIPMode != "both" || st.Server.ClientIPv6 == nil || *st.Server.ClientIPv6 {
+	if st.Server.OutputIPMode != state.OutputIPModeBoth || st.Server.ClientIPv6 != state.ClientIPv6False {
 		t.Fatalf("unexpected server network state: %+v", st.Server)
+	}
+
+	// 三态/四态 auto 模式设置
+	code, out, errOut = env.exec("route", "client-opt", "set", "--output-ip-mode=auto", "--client-ipv6=auto", "--json")
+	mustOK(t, code, out, errOut, "route client-opt set auto")
+	st, _ = store.Load()
+	if st.Server.OutputIPMode != state.OutputIPModeAuto || st.Server.ClientIPv6 != state.ClientIPv6Auto {
+		t.Fatalf("unexpected auto server network state: %+v", st.Server)
 	}
 
 	// Hysteria2 Brutal 带宽与 ip-mode（人类输出必须打印警告）

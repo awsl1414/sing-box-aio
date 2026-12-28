@@ -19,6 +19,31 @@ func TestDefaultStateValidAndSchemaComplete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DefaultState() returned unexpected error: %v", err)
 	}
+	if st.Server.OutputIPMode != OutputIPModeAuto {
+		t.Fatalf("DefaultState OutputIPMode = %q, want %q", st.Server.OutputIPMode, OutputIPModeAuto)
+	}
+	if st.Server.ClientIPv6 != ClientIPv6Auto {
+		t.Fatalf("DefaultState ClientIPv6 = %q, want %q", st.Server.ClientIPv6, ClientIPv6Auto)
+	}
+	if !strings.HasPrefix(st.Subscription.Server.Listen, ":") {
+		t.Fatalf("DefaultState Subscription.Server.Listen = %q, want dual-stack \":<port>\"", st.Subscription.Server.Listen)
+	}
+	if NormalizeOutputIPMode("AUTO") != OutputIPModeAuto ||
+		NormalizeOutputIPMode("v4") != OutputIPModeV4 ||
+		NormalizeOutputIPMode("v6") != OutputIPModeV6 ||
+		NormalizeOutputIPMode("both") != OutputIPModeBoth ||
+		NormalizeOutputIPMode("") != "" ||
+		NormalizeOutputIPMode("dual") != "" {
+		t.Fatalf("unexpected NormalizeOutputIPMode behavior")
+	}
+	if NormalizeClientIPv6Mode("") != ClientIPv6Auto ||
+		NormalizeClientIPv6Mode("AUTO") != ClientIPv6Auto ||
+		NormalizeClientIPv6Mode("true") != ClientIPv6True ||
+		NormalizeClientIPv6Mode("false") != ClientIPv6False ||
+		NormalizeClientIPv6Mode("1") != "" ||
+		NormalizeClientIPv6Mode("on") != "" {
+		t.Fatalf("unexpected NormalizeClientIPv6Mode behavior")
+	}
 	if err := st.Validate(); err != nil {
 		t.Fatalf("DefaultState().Validate() failed: %v", err)
 	}
@@ -391,10 +416,47 @@ func TestValidateBoundaries(t *testing.T) {
 			errSub:  "output_ip_mode",
 		},
 		{
+			name:    "auto output_ip_mode accepted",
+			mutate:  func(s *State) { s.Server.OutputIPMode = OutputIPModeAuto },
+			wantErr: false,
+		},
+		{
 			name:    "invalid output_ip_mode",
 			mutate:  func(s *State) { s.Server.OutputIPMode = "dual" },
 			wantErr: true,
 			errSub:  "output_ip_mode",
+		},
+		{
+			name:    "empty client_ipv6 accepted as auto",
+			mutate:  func(s *State) { s.Server.ClientIPv6 = "" },
+			wantErr: false,
+		},
+		{
+			name:    "auto client_ipv6 accepted",
+			mutate:  func(s *State) { s.Server.ClientIPv6 = ClientIPv6Auto },
+			wantErr: false,
+		},
+		{
+			name:    "true client_ipv6 accepted",
+			mutate:  func(s *State) { s.Server.ClientIPv6 = ClientIPv6True },
+			wantErr: false,
+		},
+		{
+			name:    "false client_ipv6 accepted",
+			mutate:  func(s *State) { s.Server.ClientIPv6 = ClientIPv6False },
+			wantErr: false,
+		},
+		{
+			name:    "invalid client_ipv6 numeric rejected",
+			mutate:  func(s *State) { s.Server.ClientIPv6 = "1" },
+			wantErr: true,
+			errSub:  "client_ipv6",
+		},
+		{
+			name:    "invalid client_ipv6 word rejected",
+			mutate:  func(s *State) { s.Server.ClientIPv6 = "maybe" },
+			wantErr: true,
+			errSub:  "client_ipv6",
 		},
 		{
 			name: "ed25519 cert provider forbidden",

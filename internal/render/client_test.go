@@ -934,8 +934,11 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 	for _, tc := range presetCases {
 		t.Run(tc.preset+"_"+tc.mirror, func(t *testing.T) {
 			st := makeFullClientTestState(t)
-			v6 := tc.clientIPv6
-			st.Server.ClientIPv6 = &v6
+			if tc.clientIPv6 {
+				st.Server.ClientIPv6 = state.ClientIPv6True
+			} else {
+				st.Server.ClientIPv6 = state.ClientIPv6False
+			}
 			st.Routing.ClientProfile.Preset = tc.preset
 			st.Routing.ClientProfile.BlockAds = true
 			st.Routing.ClientProfile.FinalPolicy = "direct"
@@ -1479,8 +1482,7 @@ func TestRenderClientIPv6SwitchAndHy2Brutal(t *testing.T) {
 	}
 	st.Server.IPv4 = "198.51.100.7"
 	st.Server.IPv6 = "2001:db8::7"
-	ipv6False := false
-	st.Server.ClientIPv6 = &ipv6False
+	st.Server.ClientIPv6 = state.ClientIPv6False
 	st.Protocols.Hysteria2.IPMode = "both"
 	st.Protocols.Hysteria2.UpMbps = 60
 	st.Protocols.Hysteria2.DownMbps = 250
@@ -2412,7 +2414,7 @@ func TestRenderClientMihomoFakeIPRangeSnifferAndPerRenderIPv6(t *testing.T) {
 	ipv6False := false
 
 	// 1. 默认状态（client_ipv6=true）：校验 Mihomo fake-ip-range 为合法主机地址 198.18.0.1/16，且启用零 MMDB sniffer。
-	st.Server.ClientIPv6 = &ipv6True
+	st.Server.ClientIPv6 = state.ClientIPv6True
 	mhDefaultRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
 	if err != nil {
 		t.Fatalf("RenderClientMihomo default: %v", err)
@@ -2478,7 +2480,7 @@ func TestRenderClientMihomoFakeIPRangeSnifferAndPerRenderIPv6(t *testing.T) {
 	if mhOff["ipv6"] != false || mhOff["dns"].(map[string]any)["ipv6"] != false {
 		t.Errorf("mihomo ClientIPv6=false override failed: ipv6=%v dns.ipv6=%v", mhOff["ipv6"], mhOff["dns"].(map[string]any)["ipv6"])
 	}
-	if st.Server.ClientIPv6 == nil || !*st.Server.ClientIPv6 {
+	if st.Server.ClientIPv6 != state.ClientIPv6True {
 		t.Errorf("ClientRenderOptions.ClientIPv6 must not mutate state.Server.ClientIPv6")
 	}
 
@@ -2524,7 +2526,7 @@ func TestRenderClientMihomoFakeIPRangeSnifferAndPerRenderIPv6(t *testing.T) {
 	}
 
 	// 4. 反向覆写：state.Server.ClientIPv6=false 时通过 opts.ClientIPv6=true 恢复双栈，且不再输出 AAAA 阻断规则。
-	st.Server.ClientIPv6 = &ipv6False
+	st.Server.ClientIPv6 = state.ClientIPv6False
 	sbOnRaw, err := RenderClientSingBox(st, ClientRenderOptions{ClientIPv6: &ipv6True})
 	if err != nil {
 		t.Fatalf("RenderClientSingBox override on: %v", err)
@@ -2572,8 +2574,7 @@ func TestClientRemediationFixes(t *testing.T) {
 	// default_domain_resolver strategy ipv4_only, CustomRule.Domains in DNS, CDN omits pin & falls back to CDNHost,
 	// naive omits pin.
 	st := makeFullClientTestState(t)
-	v6Off := false
-	st.Server.ClientIPv6 = &v6Off
+	st.Server.ClientIPv6 = state.ClientIPv6False
 	st.Server.IPv4 = "203.0.113.10"
 	st.Server.IPv6 = "2001:db8::10"
 	st.Server.OutputIPMode = "both"
@@ -2778,6 +2779,81 @@ func TestClientRemediationFixes(t *testing.T) {
 	}
 	if len(naiveLinks) != 1 || !strings.Contains(naiveLinks[0], "@198.51.100.99:") {
 		t.Errorf("naive must respect opts.ServerAddress, got %v", naiveLinks)
+	}
+}
+
+func TestRenderClientAutoAndOutputIPModeOverride(t *testing.T) {
+	// 1. 纯 IPv4 宿主机 + auto 默认模式：ClientIPv6 自动解析为 false，OutputIPMode 解析为 v4。
+	stV4 := makeFullClientTestState(t)
+	stV4.Server.IPv4 = "203.0.113.10"
+	stV4.Server.IPv6 = ""
+	stV4.Server.OutputIPMode = state.OutputIPModeAuto
+	stV4.Server.ClientIPv6 = state.ClientIPv6Auto
+	if ResolveClientIPv6(stV4, ClientRenderOptions{}) {
+		t.Fatalf("expected auto ClientIPv6=false on v4-only host")
+	}
+	if got := ResolveEffectiveOutputIPMode(stV4, ""); got != state.OutputIPModeV4 {
+		t.Fatalf("expected auto OutputIPMode=v4 on v4-only host, got %q", got)
+	}
+
+	// 2. 双栈宿主机 + auto 默认模式：ClientIPv6 自动解析为 true，OutputIPMode 解析为 both。
+	stDual := makeFullClientTestState(t)
+	stDual.Server.IPv4 = "203.0.113.10"
+	stDual.Server.IPv6 = "2001:db8::10"
+	stDual.Server.OutputIPMode = state.OutputIPModeAuto
+	stDual.Server.ClientIPv6 = state.ClientIPv6Auto
+	stDual.Protocols.Hysteria2.IPMode = "both"
+	if !ResolveClientIPv6(stDual, ClientRenderOptions{}) {
+		t.Fatalf("expected auto ClientIPv6=true on dual-stack host")
+	}
+	if got := ResolveEffectiveOutputIPMode(stDual, ""); got != state.OutputIPModeBoth {
+		t.Fatalf("expected auto OutputIPMode=both on dual-stack host, got %q", got)
+	}
+
+	// 3. opts.OutputIPMode="v4" 覆写所有 4 种渲染器（即使协议级 IPMode="both"）。
+	ipv6Off := false
+	v4Opts := ClientRenderOptions{
+		OutputIPMode: state.OutputIPModeV4,
+		ClientIPv6:   &ipv6Off,
+		Protocols:    []string{"vless_reality", "hysteria2"},
+	}
+	sbRaw, err := RenderClientSingBox(stDual, v4Opts)
+	if err != nil {
+		t.Fatalf("RenderClientSingBox v4 override: %v", err)
+	}
+	if strings.Contains(string(sbRaw), "2001:db8::10") || !strings.Contains(string(sbRaw), "203.0.113.10") {
+		t.Fatalf("sing-box OutputIPMode=v4 override leaked IPv6 or dropped IPv4")
+	}
+	mhRaw, err := RenderClientMihomo(stDual, v4Opts)
+	if err != nil {
+		t.Fatalf("RenderClientMihomo v4 override: %v", err)
+	}
+	if strings.Contains(string(mhRaw), "2001:db8::10") || !strings.Contains(string(mhRaw), "ipv6: false") {
+		t.Fatalf("mihomo OutputIPMode=v4 override failed")
+	}
+	links, err := RenderShareLinks(stDual, v4Opts)
+	if err != nil {
+		t.Fatalf("RenderShareLinks v4 override: %v", err)
+	}
+	if len(links) == 0 || strings.Contains(strings.Join(links, "\n"), "2001:db8::10") {
+		t.Fatalf("share links OutputIPMode=v4 override leaked IPv6: %v", links)
+	}
+	b64, err := RenderBase64Subscription(stDual, v4Opts)
+	if err != nil {
+		t.Fatalf("RenderBase64Subscription v4 override: %v", err)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || strings.Contains(string(decoded), "2001:db8::10") || !strings.Contains(string(decoded), "203.0.113.10") {
+		t.Fatalf("base64 OutputIPMode=v4 override failed: %v %s", err, string(decoded))
+	}
+
+	// 4. opts.OutputIPMode="v6" 覆写仅输出 IPv6 地址。
+	v6Links, err := RenderShareLinks(stDual, ClientRenderOptions{
+		OutputIPMode: state.OutputIPModeV6,
+		Protocols:    []string{"vless_reality"},
+	})
+	if err != nil || len(v6Links) != 1 || !strings.Contains(v6Links[0], "2001:db8::10") {
+		t.Fatalf("share links OutputIPMode=v6 override failed: %v %v", err, v6Links)
 	}
 }
 

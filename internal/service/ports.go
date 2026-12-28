@@ -193,7 +193,7 @@ func applyInitPortOptions(st *state.State, opts InitOptions) error {
 }
 
 func replaceListenPort(listen string, port int) string {
-	host := "0.0.0.0"
+	host := ""
 	if h, _, err := net.SplitHostPort(strings.TrimSpace(listen)); err == nil && strings.TrimSpace(h) != "" {
 		host = h
 	}
@@ -588,56 +588,113 @@ func stateUDPPortRangeOwner(st *state.State, excludeProto string, from, to int, 
 	return "", false
 }
 
+// ProtoPortConflictError 描述启用协议时检测到的端口冲突明细与建议空闲端口。
+type ProtoPortConflictError struct {
+	Protocol      string
+	Network       string
+	Port          int
+	Owner         string
+	SuggestedPort int
+	Err           *app.AppError
+}
+
+// Error 返回简洁的中文端口冲突摘要。
+func (e *ProtoPortConflictError) Error() string {
+	if e == nil {
+		return "协议端口冲突"
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	if e.Owner != "" {
+		return fmt.Sprintf("端口 %d/%s 已被 %s 占用", e.Port, e.Network, e.Owner)
+	}
+	return fmt.Sprintf("端口 %d/%s 已被占用", e.Port, e.Network)
+}
+
+// Unwrap 暴露底层 *app.AppError，确保 app.AsAppError(err).Code == "port_in_use" 等契约继续成立。
+func (e *ProtoPortConflictError) Unwrap() error {
+	if e == nil || e.Err == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // checkPortConflict 同时检查 state.json 同传输层冲突与宿主机实时端口占用；
 // 当 exemptHostSelf 为 true 时仅跳过宿主机占用检测（用于已启用协议维持自身原端口）。
 func (s *Service) checkPortConflict(st *state.State, proto string, port int, force, exemptHostSelf bool) error {
-	return s.checkPortConflictWithFlag(st, proto, port, force, exemptHostSelf, "--random")
+	conflict, err := s.detectPortConflictWithFlag(st, proto, port, force, exemptHostSelf, "--random")
+	if err != nil {
+		return err
+	}
+	if conflict != nil {
+		return conflict.Err
+	}
+	return nil
 }
 
-func (s *Service) checkPortConflictWithFlag(st *state.State, proto string, port int, force, exemptHostSelf bool, randomFlag string) error {
+func (s *Service) detectPortConflictWithFlag(st *state.State, proto string, port int, force, exemptHostSelf bool, randomFlag string) (*ProtoPortConflictError, error) {
 	if strings.TrimSpace(randomFlag) == "" {
 		randomFlag = "--random"
 	}
 	if err := validateTCPUDPPort(port); err != nil {
-		return err
+		return nil, err
 	}
 	nets, ok := protocolNetworks(st, proto)
 	if !ok {
-		return app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", proto), nil)
+		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", proto), nil)
 	}
 	used := stateUsedPortsByNetwork(st, proto)
 	for _, netName := range nets {
 		if owner, exists := used[netName][port]; exists {
-			return app.ValidationError(
-				"port_in_use",
-				fmt.Sprintf("端口 %d/%s 已被 %s 占用，请更换端口或使用 %s 分配空闲端口", port, netName, owner, randomFlag),
-				nil,
-			)
+			return &ProtoPortConflictError{
+				Protocol: proto,
+				Network:  netName,
+				Port:     port,
+				Owner:    owner,
+				Err: app.ValidationError(
+					"port_in_use",
+					fmt.Sprintf("端口 %d/%s 已被 %s 占用，请更换端口或使用 %s 分配空闲端口", port, netName, owner, randomFlag),
+					nil,
+				),
+			}, nil
 		}
 		if netName == "udp" {
 			if owner, conflict := stateUDPPortRangeOwner(st, proto, port, port, ""); conflict {
-				return app.ValidationError(
-					"port_in_use",
-					fmt.Sprintf("端口 %d/udp 已被 %s 占用，请更换端口或使用 %s 分配空闲端口", port, owner, randomFlag),
-					nil,
-				)
+				return &ProtoPortConflictError{
+					Protocol: proto,
+					Network:  netName,
+					Port:     port,
+					Owner:    owner,
+					Err: app.ValidationError(
+						"port_in_use",
+						fmt.Sprintf("端口 %d/udp 已被 %s 占用，请更换端口或使用 %s 分配空闲端口", port, owner, randomFlag),
+						nil,
+					),
+				}, nil
 			}
 		}
 	}
 	if force || exemptHostSelf {
-		return nil
+		return nil, nil
 	}
 	availFn := s.portAvailableFunc(nil)
 	for _, netName := range nets {
 		if !availFn(netName, port) {
-			return app.ValidationError(
-				"port_in_use",
-				fmt.Sprintf("宿主机端口 %d/%s 当前已被其他进程占用（可使用 %s 自动分配或 --force 跳过检测）", port, netName, randomFlag),
-				nil,
-			)
+			return &ProtoPortConflictError{
+				Protocol: proto,
+				Network:  netName,
+				Port:     port,
+				Owner:    "宿主机其他进程",
+				Err: app.ValidationError(
+					"port_in_use",
+					fmt.Sprintf("宿主机端口 %d/%s 当前已被其他进程占用（可使用 %s 自动分配或 --force 跳过检测）", port, netName, randomFlag),
+					nil,
+				),
+			}, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func cdnRecommendedPorts(st *state.State, proto string) ([]int, bool) {
@@ -887,9 +944,23 @@ func (s *Service) ProtoEnable(ctx context.Context, name string, opts ProtoEnable
 	}
 
 	var extraWarnings []string
-	if checkErr := s.checkPortConflictWithFlag(st, proto, curPort, opts.Force, wasEnabled, "--random-port"); checkErr != nil {
+	conflict, checkErr := s.detectPortConflictWithFlag(st, proto, curPort, opts.Force, wasEnabled, "--random-port")
+	if checkErr != nil {
+		return nil, checkErr
+	}
+	if conflict != nil {
 		if !opts.RandomPort {
-			return nil, checkErr
+			if suggested, allocErr := s.allocateRandomPortForState(st, proto, opts.PreferCDN); allocErr == nil && suggested > 0 {
+				conflict.SuggestedPort = suggested
+				if conflict.Err != nil {
+					conflict.Err = app.ValidationError(
+						conflict.Err.Code,
+						fmt.Sprintf("%s（建议空闲端口 %d）", conflict.Err.Message, suggested),
+						conflict.Err.Unwrap(),
+					)
+				}
+			}
+			return nil, conflict
 		}
 		newPort, allocErr := s.allocateRandomPortForState(st, proto, opts.PreferCDN)
 		if allocErr != nil {
