@@ -103,7 +103,7 @@ func NewGitLabClient(cfg state.GitLabConfig, opts ...GitLabOption) (*GitLabClien
 		projectID:  projectID,
 		branch:     branch,
 		token:      token,
-		httpClient: &http.Client{Timeout: defaultHTTPTimeout},
+		httpClient: newDefaultHTTPClient(),
 	}
 	for _, opt := range opts {
 		if opt != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -65,6 +66,15 @@ func containsWhitespaceOrControl(s string) bool {
 	return false
 }
 
+func newDefaultHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: defaultHTTPTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 func validateHTTPBaseURL(raw, fieldName string) (string, error) {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if trimmed == "" {
@@ -79,6 +89,15 @@ func validateHTTPBaseURL(raw, fieldName string) (string, error) {
 	}
 	if u.Host == "" {
 		return "", app.ValidationError("invalid_url", fmt.Sprintf("%s 缺少主机地址", fieldName), nil)
+	}
+	if u.User != nil {
+		return "", app.ValidationError("invalid_url", fmt.Sprintf("%s 不允许包含用户信息凭据", fieldName), nil)
+	}
+	if u.ForceQuery || u.RawQuery != "" {
+		return "", app.ValidationError("invalid_url", fmt.Sprintf("%s 不允许包含查询参数", fieldName), nil)
+	}
+	if u.RawFragment != "" || u.Fragment != "" || strings.Contains(trimmed, "#") {
+		return "", app.ValidationError("invalid_url", fmt.Sprintf("%s 不允许包含片段标识", fieldName), nil)
 	}
 	return trimmed, nil
 }

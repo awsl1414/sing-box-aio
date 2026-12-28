@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -72,7 +73,7 @@ func NewTelegramClient(cfg state.TelegramConfig, opts ...TelegramOption) (*Teleg
 		rawBaseURL: DefaultTelegramAPIBaseURL,
 		botToken:   botToken,
 		chatID:     chatID,
-		httpClient: &http.Client{Timeout: defaultHTTPTimeout},
+		httpClient: newDefaultHTTPClient(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -257,6 +258,9 @@ func utf16Len(s string) int {
 }
 
 func splitTelegramMessage(text string, maxUnits int) []string {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
 	if maxUnits <= 0 || utf16Len(text) <= maxUnits {
 		return []string{text}
 	}
@@ -264,8 +268,12 @@ func splitTelegramMessage(text string, maxUnits int) []string {
 	var chunks []string
 	rem := text
 	for rem != "" {
+		rem = strings.TrimLeftFunc(rem, unicode.IsSpace)
+		if rem == "" {
+			break
+		}
 		if utf16Len(rem) <= maxUnits {
-			chunks = append(chunks, rem)
+			chunks = append(chunks, strings.TrimRightFunc(rem, unicode.IsSpace))
 			break
 		}
 
@@ -291,22 +299,31 @@ func splitTelegramMessage(text string, maxUnits int) []string {
 		if cut == 0 {
 			_, size := utf8.DecodeRuneInString(rem)
 			cut = size
-			chunks = append(chunks, rem[:cut])
+			if chunk := strings.TrimRightFunc(rem[:cut], unicode.IsSpace); chunk != "" {
+				chunks = append(chunks, chunk)
+			}
 			rem = rem[cut:]
 			continue
 		}
 
+		var chunk string
+		var next string
 		switch {
-		case lastNewline > 0:
-			chunks = append(chunks, rem[:lastNewline])
-			rem = rem[lastNewline+1:]
-		case lastSpace > 0:
-			chunks = append(chunks, rem[:lastSpace])
-			rem = rem[lastSpace+1:]
+		case lastNewline > 0 && strings.TrimSpace(rem[:lastNewline]) != "":
+			chunk = rem[:lastNewline]
+			next = rem[lastNewline+1:]
+		case lastSpace > 0 && strings.TrimSpace(rem[:lastSpace]) != "":
+			chunk = rem[:lastSpace]
+			next = rem[lastSpace+1:]
 		default:
-			chunks = append(chunks, rem[:cut])
-			rem = rem[cut:]
+			chunk = rem[:cut]
+			next = rem[cut:]
 		}
+
+		if trimmed := strings.TrimRightFunc(chunk, unicode.IsSpace); trimmed != "" {
+			chunks = append(chunks, trimmed)
+		}
+		rem = next
 	}
 	return chunks
 }

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
@@ -473,6 +474,87 @@ func TestGitLabPushFilesScenarios(t *testing.T) {
 		assertNoSecretLeak(t, err, token)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("expected context.DeadlineExceeded sentinel, got %v", err)
+		}
+	})
+
+	t.Run("default http client refuses redirect without leaking PRIVATE-TOKEN", func(t *testing.T) {
+		var targetHits atomic.Int32
+		var leakedToken atomic.Value
+		targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			targetHits.Add(1)
+			if tok := r.Header.Get("PRIVATE-TOKEN"); tok != "" {
+				leakedToken.Store(tok)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer targetSrv.Close()
+
+		originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, targetSrv.URL+"/stolen", http.StatusFound)
+		}))
+		defer originSrv.Close()
+
+		client, err := NewGitLabClient(state.GitLabConfig{
+			BaseURL:   originSrv.URL,
+			ProjectID: "42",
+			Token:     token,
+		})
+		if err != nil {
+			t.Fatalf("NewGitLabClient: %v", err)
+		}
+		if client.httpClient == nil || client.httpClient.CheckRedirect == nil {
+			t.Fatal("expected default httpClient with CheckRedirect")
+		}
+		if err := client.httpClient.CheckRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
+			t.Fatalf("CheckRedirect returned %v, want http.ErrUseLastResponse", err)
+		}
+
+		_, err = client.PushFiles(context.Background(), []GitLabFile{{Path: "links.txt", Content: "x"}}, "msg")
+		if err == nil {
+			t.Fatal("expected error on 302 redirect, got nil")
+		}
+		if !strings.Contains(err.Error(), "HTTP 302") {
+			t.Errorf("expected HTTP 302 error, got %v", err)
+		}
+		if hits := targetHits.Load(); hits != 0 {
+			t.Fatalf("redirect target was hit %d times (PRIVATE-TOKEN=%v), want 0", hits, leakedToken.Load())
+		}
+	})
+
+	t.Run("default http client refuses commit redirect without leaking PRIVATE-TOKEN", func(t *testing.T) {
+		var targetHits atomic.Int32
+		targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			targetHits.Add(1)
+			w.WriteHeader(http.StatusCreated)
+		}))
+		defer targetSrv.Close()
+
+		originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			http.Redirect(w, r, targetSrv.URL+"/stolen-commit", http.StatusTemporaryRedirect)
+		}))
+		defer originSrv.Close()
+
+		client, err := NewGitLabClient(state.GitLabConfig{
+			BaseURL:   originSrv.URL,
+			ProjectID: "42",
+			Token:     token,
+		})
+		if err != nil {
+			t.Fatalf("NewGitLabClient: %v", err)
+		}
+		_, err = client.PushFiles(context.Background(), []GitLabFile{{Path: "links.txt", Content: "x"}}, "msg")
+		if err == nil {
+			t.Fatal("expected error on 307 redirect, got nil")
+		}
+		if !strings.Contains(err.Error(), "HTTP 307") {
+			t.Errorf("expected HTTP 307 error, got %v", err)
+		}
+		if hits := targetHits.Load(); hits != 0 {
+			t.Fatalf("redirect target was hit %d times, want 0", hits)
 		}
 	})
 }
@@ -1044,4 +1126,184 @@ func TestAlertFormatters(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestValidateHTTPBaseURLRejectsUserQueryFragment(t *testing.T) {
+	cases := []struct {
+		name   string
+		raw    string
+		secret string
+	}{
+		{name: "userinfo user and password", raw: "https://alice:s3cret@git.example.com", secret: "s3cret"},
+		{name: "userinfo user only", raw: "https://glpat-in-url@git.example.com", secret: "glpat-in-url"},
+		{name: "query string", raw: "https://git.example.com?private_token=qsecret", secret: "qsecret"},
+		{name: "empty trailing query", raw: "https://git.example.com?"},
+		{name: "fragment", raw: "https://git.example.com#fsecret", secret: "fsecret"},
+		{name: "empty trailing fragment", raw: "https://git.example.com#"},
+		{name: "subpath with query", raw: "https://git.example.com/gitlab?foo=bar"},
+		{name: "subpath with fragment", raw: "https://git.example.com/gitlab#section"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := validateHTTPBaseURL(tc.raw, "base_url"); err == nil {
+				t.Fatalf("validateHTTPBaseURL(%q) succeeded, want error", tc.raw)
+			} else {
+				if app.ExitCodeOf(err) != app.ExitValidation {
+					t.Fatalf("exit code = %d, want %d (%v)", app.ExitCodeOf(err), app.ExitValidation, err)
+				}
+				if tc.secret != "" {
+					assertNoSecretLeak(t, err, tc.secret)
+				}
+			}
+
+			if _, err := NewGitLabClient(state.GitLabConfig{BaseURL: tc.raw, ProjectID: "42", Token: "glpat-ok"}); err == nil {
+				t.Fatalf("NewGitLabClient accepted %q", tc.raw)
+			} else if tc.secret != "" {
+				assertNoSecretLeak(t, err, tc.secret)
+			}
+
+			if _, err := BuildGitLabRawURL(state.GitLabConfig{BaseURL: tc.raw, ProjectID: "42"}, "links.txt", false); err == nil {
+				t.Fatalf("BuildGitLabRawURL accepted %q", tc.raw)
+			} else if tc.secret != "" {
+				assertNoSecretLeak(t, err, tc.secret)
+			}
+
+			if _, err := NewTelegramClient(state.TelegramConfig{BotToken: "123:abc", ChatID: "1"}, WithTelegramAPIBaseURL(tc.raw)); err == nil {
+				t.Fatalf("NewTelegramClient accepted %q", tc.raw)
+			} else if tc.secret != "" {
+				assertNoSecretLeak(t, err, tc.secret)
+			}
+		})
+	}
+}
+
+func TestTelegramDefaultClientRefusesRedirect(t *testing.T) {
+	const botToken = "123456:AAHredirectSecret"
+	var targetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		_ = json.NewEncoder(w).Encode(telegramAPIResponse{OK: true})
+	}))
+	defer targetSrv.Close()
+
+	originSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer originSrv.Close()
+
+	client, err := NewTelegramClient(
+		state.TelegramConfig{BotToken: botToken, ChatID: "123"},
+		WithTelegramAPIBaseURL(originSrv.URL),
+	)
+	if err != nil {
+		t.Fatalf("NewTelegramClient: %v", err)
+	}
+	if client.httpClient == nil || client.httpClient.CheckRedirect == nil {
+		t.Fatal("expected default httpClient with CheckRedirect")
+	}
+	if err := client.httpClient.CheckRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Fatalf("CheckRedirect returned %v, want http.ErrUseLastResponse", err)
+	}
+	err = client.SendMessage(context.Background(), "hello", "")
+	if err == nil {
+		t.Fatal("expected error on 302 redirect, got nil")
+	}
+	assertNoSecretLeak(t, err, botToken)
+	if !strings.Contains(err.Error(), "HTTP 302") {
+		t.Errorf("expected HTTP 302 error, got %v", err)
+	}
+	if hits := targetHits.Load(); hits != 0 {
+		t.Fatalf("redirect target hit %d times, want 0", hits)
+	}
+}
+
+func TestSplitTelegramMessageWhitespace(t *testing.T) {
+	cases := []struct {
+		name     string
+		text     string
+		maxUnits int
+		wantNil  bool
+		wantAll  []string
+	}{
+		{
+			name:     "empty string",
+			text:     "",
+			maxUnits: 10,
+			wantNil:  true,
+		},
+		{
+			name:     "only spaces and newlines",
+			text:     "   \n\n\t\n   ",
+			maxUnits: 4,
+			wantNil:  true,
+		},
+		{
+			name:     "leading blank lines exceeding maxUnits",
+			text:     strings.Repeat("\n\n", 10) + "hello world",
+			maxUnits: 6,
+			wantAll:  []string{"hello", "world"},
+		},
+		{
+			name:     "leading spaces exceeding maxUnits",
+			text:     strings.Repeat(" ", 50) + "abc",
+			maxUnits: 10,
+			wantAll:  []string{"abc"},
+		},
+		{
+			name:     "repeated blank lines between paragraphs",
+			text:     "para1\n\n\n\n\n\npara2\n\n\n\npara3\n\n   ",
+			maxUnits: 8,
+			wantAll:  []string{"para1", "para2", "para3"},
+		},
+		{
+			name:     "spaces between words with tight limit",
+			text:     "  aa     bb     cc   ",
+			maxUnits: 5,
+			wantAll:  []string{"aa", "bb", "cc"},
+		},
+		{
+			name:     "emoji at boundary after whitespace",
+			text:     "\n\n  🚀🚀🚀",
+			maxUnits: 2,
+			wantAll:  []string{"🚀", "🚀", "🚀"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			chunks := splitTelegramMessage(tc.text, tc.maxUnits)
+			if tc.wantNil {
+				if len(chunks) != 0 {
+					t.Fatalf("expected no chunks, got %q", chunks)
+				}
+				return
+			}
+			if len(chunks) == 0 {
+				t.Fatalf("expected chunks, got empty")
+			}
+			for i, c := range chunks {
+				if strings.TrimSpace(c) == "" {
+					t.Errorf("chunk %d is empty or whitespace-only: %q", i, c)
+				}
+				if tc.maxUnits > 0 && utf16Len(c) > tc.maxUnits {
+					t.Errorf("chunk %d UTF-16 length %d > %d: %q", i, utf16Len(c), tc.maxUnits, c)
+				}
+			}
+			if len(tc.wantAll) > 0 {
+				for _, token := range tc.wantAll {
+					found := false
+					for _, c := range chunks {
+						if strings.Contains(c, token) {
+							found = true
+							break
+						}
+					}
+					if !found {
+						t.Errorf("token %q missing from chunks %q", token, chunks)
+					}
+				}
+			}
+		})
+	}
 }
