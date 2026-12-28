@@ -221,50 +221,25 @@ func (a *activeForm) modalChromeButtons(theme uiTheme, zones *hitRegistry) strin
 	return confirmBtn + "  " + cancelBtn
 }
 
-func (a *activeForm) viewActionMenu(theme uiTheme, zones *hitRegistry, innerWidth, availH int) string {
-	compact := availH <= modalCompactThreshold
-	vis := menuMaxVisibleForAvailHeight(availH, a)
+func (a *activeForm) buildActionMenuVisualLines(theme uiTheme, zones *hitRegistry, innerWidth int) (visLines []string, itemLineIdx []int, itemHeaderIdx []int) {
 	total := len(a.menuItems)
-	cursor := safeIndex(a.menuCursor, total)
-	start := a.menuOffset
-	if cursor < start {
-		start = cursor
-	}
-	if cursor >= start+vis {
-		start = cursor - vis + 1
-	}
-	maxOffset := max(total-vis, 0)
-	if start > maxOffset {
-		start = maxOffset
-	}
-	if start < 0 {
-		start = 0
-	}
-	end := min(start+vis, total)
-	lines := make([]string, 0, len(a.menuItems)+6)
-	if desc := strings.TrimSpace(a.menuDesc); desc != "" {
-		lines = append(lines, theme.muted.Render(truncateVisual(desc, innerWidth)))
-		if !compact {
-			lines = append(lines, "")
-		}
-	}
-
-	// 按全部菜单项标签最大视觉列宽统一补齐，与帮助页共用对齐原语。
-	labels := make([]string, len(a.menuItems))
+	labels := make([]string, total)
 	for i, it := range a.menuItems {
 		labels[i] = it.Label
 	}
 	labelColW := measureLabelColWidth(labels, 0, max(innerWidth/2, 16))
 
-	if start > 0 {
-		lines = append(lines, theme.muted.Render(fmt.Sprintf("  ↑ 上方还有 %d 项（滚轮或 ↑ 查看）", start)))
-	}
+	visLines = make([]string, 0, total+countMenuGroupHeaders(a.menuItems))
+	itemLineIdx = make([]int, total)
+	itemHeaderIdx = make([]int, total)
+
 	twoDigitNum := total > 9
 	prevGroup := ""
-	for idx := start; idx < end; idx++ {
-		it := a.menuItems[idx]
-		if g := strings.TrimSpace(it.Group); g != "" && (idx == start || g != prevGroup) {
-			lines = append(lines, theme.tableHead.Render("  "+g))
+	for idx, it := range a.menuItems {
+		headerIdx := -1
+		if g := strings.TrimSpace(it.Group); g != "" && (idx == 0 || g != prevGroup) {
+			headerIdx = len(visLines)
+			visLines = append(visLines, theme.tableHead.Render("  "+g))
 		}
 		prevGroup = strings.TrimSpace(it.Group)
 
@@ -300,10 +275,104 @@ func (a *activeForm) viewActionMenu(theme uiTheme, zones *hitRegistry, innerWidt
 		default:
 			styled = theme.rowIdle.Render(rowText)
 		}
-		lines = append(lines, zones.mark(fmt.Sprintf("modal:menu:%d", idx), styled))
+		itemHeaderIdx[idx] = headerIdx
+		itemLineIdx[idx] = len(visLines)
+		visLines = append(visLines, zones.mark(fmt.Sprintf("modal:menu:%d", idx), styled))
 	}
-	if end < total {
-		lines = append(lines, theme.muted.Render(fmt.Sprintf("  ↓ 下方还有 %d 项（滚轮或 ↓ 查看）", total-end)))
+	return visLines, itemLineIdx, itemHeaderIdx
+}
+
+func (a *activeForm) viewActionMenu(theme uiTheme, zones *hitRegistry, innerWidth, availH int) string {
+	compact := availH <= modalCompactThreshold
+	fixed := a.menuFixedChromeLines(availH)
+	bodyBudget := modalMaxBodyLines(availH, fixed)
+	total := len(a.menuItems)
+
+	lines := make([]string, 0, bodyBudget+6)
+	if desc := strings.TrimSpace(a.menuDesc); desc != "" {
+		lines = append(lines, theme.muted.Render(truncateVisual(desc, innerWidth)))
+		if !compact {
+			lines = append(lines, "")
+		}
+	}
+
+	visLines, itemLineIdx, itemHeaderIdx := a.buildActionMenuVisualLines(theme, zones, innerWidth)
+	if len(visLines) <= bodyBudget {
+		lines = append(lines, visLines...)
+	} else {
+		// 溢出时固定预留顶部与底部指示位，避免分组标题与指示行动态增删导致弹窗跳变。
+		indLines := 2
+		if bodyBudget <= 2 {
+			indLines = max(bodyBudget-1, 0)
+		}
+		listH := max(bodyBudget-indLines, 1)
+		maxStart := max(len(visLines)-listH, 0)
+
+		cursor := safeIndex(a.menuCursor, total)
+		focusBot := itemLineIdx[cursor]
+		focusTop := focusBot
+		if itemHeaderIdx[cursor] >= 0 {
+			focusTop = itemHeaderIdx[cursor]
+		}
+
+		start := 0
+		if a.menuOffset > 0 && a.menuOffset < total {
+			start = itemLineIdx[a.menuOffset]
+			if itemHeaderIdx[a.menuOffset] >= 0 {
+				start = itemHeaderIdx[a.menuOffset]
+			}
+		}
+		if listH >= 2 && focusTop < start {
+			start = focusTop
+		} else if focusBot < start {
+			start = focusBot
+		}
+		if focusBot >= start+listH {
+			start = focusBot - listH + 1
+		}
+		start = min(max(start, 0), maxStart)
+		end := min(start+listH, len(visLines))
+
+		aboveItems := 0
+		belowItems := 0
+		for _, li := range itemLineIdx {
+			if li < start {
+				aboveItems++
+			} else if li >= end {
+				belowItems++
+			}
+		}
+
+		topHint := ""
+		if start > 0 {
+			if aboveItems > 0 {
+				topHint = theme.muted.Render(truncateVisual(fmt.Sprintf("  ↑ 上方还有 %d 项（滚轮或 ↑ 查看）", aboveItems), innerWidth))
+			} else {
+				topHint = theme.muted.Render(truncateVisual("  ↑ 上方还有分组标题（↑ 查看）", innerWidth))
+			}
+		}
+		botHint := ""
+		if end < len(visLines) {
+			if belowItems > 0 {
+				botHint = theme.muted.Render(truncateVisual(fmt.Sprintf("  ↓ 下方还有 %d 项（滚轮或 ↓ 查看）", belowItems), innerWidth))
+			} else {
+				botHint = theme.muted.Render(truncateVisual("  ↓ 下方还有内容（↓ 查看）", innerWidth))
+			}
+		}
+
+		if indLines >= 2 {
+			lines = append(lines, topHint)
+		}
+		lines = append(lines, visLines[start:end]...)
+		if indLines >= 1 {
+			if end < len(visLines) {
+				lines = append(lines, botHint)
+			} else if start > 0 && indLines == 1 {
+				lines = append(lines, topHint)
+			} else {
+				lines = append(lines, "")
+			}
+		}
 	}
 
 	if !compact {

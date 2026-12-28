@@ -261,6 +261,17 @@ func (t uiTheme) renderCardSized(title, body string, width, minHeight int, activ
 	return s.Render(clampLinesWidth(content.String(), innerWidth))
 }
 
+func centerPadLabel(label string, minLabelW int) string {
+	w := lipgloss.Width(label)
+	if w >= minLabelW {
+		return label
+	}
+	pad := minLabelW - w
+	left := pad / 2
+	right := pad - left
+	return strings.Repeat(" ", left) + label + strings.Repeat(" ", right)
+}
+
 func (t uiTheme) btnPrimary(label string) string {
 	return lipgloss.NewStyle().
 		Foreground(t.accentFg).
@@ -270,12 +281,20 @@ func (t uiTheme) btnPrimary(label string) string {
 		Render(label)
 }
 
+func (t uiTheme) btnPrimaryWidth(label string, minLabelW int) string {
+	return t.btnPrimary(centerPadLabel(label, minLabelW))
+}
+
 func (t uiTheme) btnSecondary(label string) string {
 	return lipgloss.NewStyle().
 		Foreground(t.fgColor).
 		Background(t.surfaceColor).
 		Padding(0, 1).
 		Render(label)
+}
+
+func (t uiTheme) btnSecondaryWidth(label string, minLabelW int) string {
+	return t.btnSecondary(centerPadLabel(label, minLabelW))
 }
 
 func (t uiTheme) renderSubTabBar(tabs []string, activeIdx int, rightAction string, width int) string {
@@ -311,16 +330,16 @@ func (t uiTheme) hint(k, desc string) string {
 	return t.keyHint.Render(k) + " " + t.keyDesc.Render(desc)
 }
 
-// formatVersionLabel 避免 v0.1.0-rc.1 等已带 v 前缀的版本号重复拼接成 vv0.1.0-rc.1。
+// formatVersionLabel 仅在版本号首字符为 ASCII 数字时补前缀 "v"，避免 dev-202d28c 或已带 v 前缀时重复拼接。
 func formatVersionLabel(ver string) string {
 	v := strings.TrimSpace(ver)
 	if v == "" || v == "-" || strings.EqualFold(v, "dev") {
 		return "dev"
 	}
-	if strings.HasPrefix(v, "v") || strings.HasPrefix(v, "V") {
-		return v
+	if v[0] >= '0' && v[0] <= '9' {
+		return "v" + v
 	}
-	return "v" + v
+	return v
 }
 
 // padVisualRight 按终端显示列宽右侧补齐空格，修正 CJK 中文字符在 %-Ns 中的对齐错位。

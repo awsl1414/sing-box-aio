@@ -356,6 +356,33 @@ func RenderBase64Subscription(st *state.State, opts ClientRenderOptions) (string
 	return base64.StdEncoding.EncodeToString([]byte(strings.Join(links, "\n"))), nil
 }
 
+// QRVersionForContent 使用较低纠错等级（qrcode.Low，适合屏幕扫码）计算内容所需的最小 QR 版本号。
+func QRVersionForContent(content string) (int, error) {
+	if strings.TrimSpace(content) == "" {
+		return 0, fmt.Errorf("qr content must not be empty")
+	}
+	qr, err := qrcode.New(content, qrcode.Low)
+	if err != nil {
+		return 0, fmt.Errorf("encode qr code: %w", err)
+	}
+	return qr.VersionNumber, nil
+}
+
+// RenderQRCodeWithVersion 使用 qrcode.Low 与指定最小版本号渲染终端二维码，
+// 使同组长度相近的链接产出完全相同的字符宽高（零跳变）。
+func RenderQRCodeWithVersion(content string, minVersion int) (string, error) {
+	natVer, err := QRVersionForContent(content)
+	if err != nil {
+		return "", err
+	}
+	ver := max(natVer, minVersion)
+	qr, err := qrcode.NewWithForcedVersion(content, ver, qrcode.Low)
+	if err != nil {
+		return "", fmt.Errorf("encode qr code with version %d: %w", ver, err)
+	}
+	return renderQRMatrix(qr)
+}
+
 // RenderQRCode 使用 UTF-8 半块字符（▀/▄/█/空格）将内容渲染为紧凑的终端二维码字符串。
 func RenderQRCode(content string) (string, error) {
 	if strings.TrimSpace(content) == "" {
@@ -365,6 +392,10 @@ func RenderQRCode(content string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("encode qr code: %w", err)
 	}
+	return renderQRMatrix(qr)
+}
+
+func renderQRMatrix(qr *qrcode.QRCode) (string, error) {
 	qr.DisableBorder = true
 	matrix := qr.Bitmap()
 	if len(matrix) == 0 {

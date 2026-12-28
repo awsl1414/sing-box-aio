@@ -120,7 +120,7 @@ func TestFullViewportFlushAndEqualHeightSplits(t *testing.T) {
 				t.Errorf("%s @ %dx%d: header divider width = %d, want %d", name, sz.w, sz.h, divW, sz.w)
 			}
 
-			// 首行工作区边框紧接主标签栏（第 3 行），底边框紧贴底栏分割线（倒数第 3 行），
+			// 首行工作区边框紧接主标签栏（第 3 行），底边框紧贴底栏通知/分割线槽位（倒数第 3 行），
 			// 且左右边缘无缝齐平（无 35 列左右大空白断层）。
 			topLine := lines[3]
 			botLine := lines[sz.h-3]
@@ -619,6 +619,185 @@ func TestFeatureHierarchyVisibilityAndNarrowWrap(t *testing.T) {
 		last := lines[len(lines)-1]
 		if !strings.Contains(last, "F1") || !strings.Contains(last, "F2") || !strings.Contains(last, "^T") {
 			t.Errorf("%s @ 80x24: footer missing compact key hints: %q", tc.name, last)
+		}
+	}
+}
+
+func TestUIStabilizationPrimitives(t *testing.T) {
+	// G-2: formatVersionLabel 仅对 ASCII 数字开头补 v，避免 vdev-...。
+	verCases := []struct {
+		in, want string
+	}{
+		{"dev", "dev"},
+		{"dev-202d28c", "dev-202d28c"},
+		{"v0.3.0", "v0.3.0"},
+		{"V1.2.3", "V1.2.3"},
+		{"0.3.0", "v0.3.0"},
+		{" 0.3.1-rc.1 ", "v0.3.1-rc.1"},
+	}
+	for _, tc := range verCases {
+		if got := formatVersionLabel(tc.in); got != tc.want {
+			t.Errorf("formatVersionLabel(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// G-6: 等宽按钮原语保证动态状态文案视觉宽度一致，且超长标签不被截断。
+	th := newTheme(true)
+	p1 := th.btnPrimaryWidth("启用", 14)
+	p2 := th.btnPrimaryWidth("配置并启用", 14)
+	if lipgloss.Width(p1) != lipgloss.Width(p2) || lipgloss.Width(p1) != 16 {
+		t.Errorf("btnPrimaryWidth mismatch: %d vs %d (want 16)", lipgloss.Width(p1), lipgloss.Width(p2))
+	}
+	s1 := th.btnSecondaryWidth("默认", 12)
+	s2 := th.btnSecondaryWidth("仅 IPv4 模式", 12)
+	if lipgloss.Width(s1) != lipgloss.Width(s2) || lipgloss.Width(s1) != 14 {
+		t.Errorf("btnSecondaryWidth mismatch: %d vs %d (want 14)", lipgloss.Width(s1), lipgloss.Width(s2))
+	}
+	if !strings.Contains(stripDesignANSI(th.btnPrimaryWidth("非常长的按钮文案测试", 6)), "非常长的按钮文案测试") {
+		t.Errorf("btnPrimaryWidth must not truncate label wider than minLabelW")
+	}
+
+	// G-5: 标准 120 列终端扣除侧边栏后满足 workspaceWideBreakpoint。
+	if workspaceWideBreakpoint != 88 {
+		t.Errorf("workspaceWideBreakpoint = %d, want 88", workspaceWideBreakpoint)
+	}
+	if mainW := 120 - sidebarWidth - paneGap; mainW < workspaceWideBreakpoint {
+		t.Errorf("120-col mainW=%d < workspaceWideBreakpoint=%d", mainW, workspaceWideBreakpoint)
+	}
+
+	// G-4: renderSplitPanes 在 targetH > 0 时严格锁定高度并裁齐右侧超长正文。
+	longRight := buildOversizedPayload("detail", 40)
+	split := renderSplitPanes(th, 120, 12, 0.45,
+		paneSpec{title: "左栏", body: "短内容"},
+		paneSpec{title: "右栏", body: longRight, active: true},
+	)
+	if h := lipgloss.Height(split); h != 12 {
+		t.Errorf("renderSplitPanes locked height = %d, want 12", h)
+	}
+	// targetH == 0 时仍按自然高度并排。
+	natSplit := renderSplitPanes(th, 120, 0, 0.45,
+		paneSpec{title: "左栏", body: "短内容"},
+		paneSpec{title: "右栏", body: "行1\n行2\n行3\n行4\n行5"},
+	)
+	if h := lipgloss.Height(natSplit); h != 8 {
+		t.Errorf("renderSplitPanes natural height = %d, want 8", h)
+	}
+
+	// padLinesHeight 补齐与裁齐。
+	if got := len(strings.Split(padLinesHeight("a\nb", 5), "\n")); got != 5 {
+		t.Errorf("padLinesHeight pad lines = %d, want 5", got)
+	}
+	if got := len(strings.Split(padLinesHeight("1\n2\n3\n4\n5", 3), "\n")); got != 3 {
+		t.Errorf("padLinesHeight clamp lines = %d, want 3", got)
+	}
+	if got := padLinesHeight("a", 0); got != "" {
+		t.Errorf("padLinesHeight(0) = %q, want empty", got)
+	}
+
+	// G-3: F2 鼠标模式胶囊在开/关切换时保持完全等宽（宽屏与窄屏）。
+	statePath, svc, _, _ := newTestFixture(t, true)
+	m := NewModel(Options{StatePath: statePath, Service: svc})
+	for _, w := range []int{80, 120} {
+		m.mouseEnabled = true
+		onCap := m.renderFooterCapsules(w)
+		m.mouseEnabled = false
+		offCap := m.renderFooterCapsules(w)
+		if lipgloss.Width(onCap) != lipgloss.Width(offCap) {
+			t.Errorf("footer capsules width jump at w=%d: on=%d (%q) off=%d (%q)",
+				w, lipgloss.Width(onCap), stripDesignANSI(onCap), lipgloss.Width(offCap), stripDesignANSI(offCap))
+		}
+	}
+
+	// T5-6: Tab 5 五个格式子页底栏提示等宽。
+	m.activeTab = viewSubscription
+	m.subFmt = subFmtSingBox
+	wantHintW := lipgloss.Width(m.contextHints())
+	for f := range subFmtCount {
+		m.subFmt = f
+		if gotW := lipgloss.Width(m.contextHints()); gotW != wantHintW {
+			t.Errorf("Tab 5 subFmt=%d contextHints width=%d, want %d", f, gotW, wantHintW)
+		}
+	}
+}
+
+func TestActionMenuScrollConstantHeight(t *testing.T) {
+	statePath, svc, _, _ := newTestFixture(t, true)
+	items := make([]actionItem, 0, 16)
+	for i := range 16 {
+		grp := "第一组：日常"
+		if i >= 5 && i < 11 {
+			grp = "第二组：进阶"
+		} else if i >= 11 {
+			grp = "第三组：高危"
+		}
+		items = append(items, actionItem{
+			Group:  grp,
+			Label:  fmt.Sprintf("菜单项 %d", i+1),
+			Desc:   "测试固定高度滚动",
+			Value:  fmt.Sprintf("v%d", i+1),
+			Danger: i >= 11,
+		})
+	}
+
+	for _, sz := range []struct{ w, h int }{{80, 24}, {100, 26}} {
+		m := NewModel(Options{StatePath: statePath, Service: svc})
+		m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		m = loadSnapshot(t, m)
+		m.openActionMenu("分组滚动测试", "检查弹窗高度与按钮位置零跳变", helpCore, items, nil)
+
+		wantBoxH := -1
+		wantBtnY := -1
+		for step := range len(items) {
+			if step > 0 {
+				m.form.moveMenuCursor(1)
+			}
+			clean := stripDesignANSI(m.View().Content)
+			lines := strings.Split(clean, "\n")
+			topY, botY, btnY := -1, -1, -1
+			for y, line := range lines {
+				if topY < 0 && strings.Contains(line, "╭") {
+					topY = y
+				}
+				if strings.Contains(line, "╰") {
+					botY = y
+				}
+				if strings.Contains(line, "确认 Enter") && strings.Contains(line, "取消 Esc") {
+					btnY = y
+				}
+			}
+			if topY < 0 || botY < topY || btnY < 0 {
+				t.Fatalf("@ %dx%d cursor=%d: modal border or buttons missing:\n%s", sz.w, sz.h, step, clean)
+			}
+			boxH := botY - topY + 1
+			if step == 0 {
+				wantBoxH = boxH
+				wantBtnY = btnY
+			} else if boxH != wantBoxH || btnY != wantBtnY {
+				t.Fatalf("@ %dx%d cursor=%d: height/button jumped! boxH=%d (want %d) btnY=%d (want %d)\n%s",
+					sz.w, sz.h, step, boxH, wantBoxH, btnY, wantBtnY, clean)
+			}
+		}
+		// 反向滚回顶部同样保持完全等高。
+		for step := len(items) - 2; step >= 0; step-- {
+			m.form.moveMenuCursor(-1)
+			clean := stripDesignANSI(m.View().Content)
+			lines := strings.Split(clean, "\n")
+			topY, botY, btnY := -1, -1, -1
+			for y, line := range lines {
+				if topY < 0 && strings.Contains(line, "╭") {
+					topY = y
+				}
+				if strings.Contains(line, "╰") {
+					botY = y
+				}
+				if strings.Contains(line, "确认 Enter") && strings.Contains(line, "取消 Esc") {
+					btnY = y
+				}
+			}
+			if boxH := botY - topY + 1; boxH != wantBoxH || btnY != wantBtnY {
+				t.Fatalf("@ %dx%d reverse cursor=%d: height/button jumped! boxH=%d (want %d) btnY=%d (want %d)",
+					sz.w, sz.h, step, boxH, wantBoxH, btnY, wantBtnY)
+			}
 		}
 	}
 }

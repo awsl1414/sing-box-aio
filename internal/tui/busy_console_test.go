@@ -238,10 +238,8 @@ func TestBusyConsoleFullViewportFlushSizes(t *testing.T) {
 			if absInt(headerDivW-sz.w) > 2 {
 				t.Errorf("%s: header divider width=%d, want ~%d", name, headerDivW, sz.w)
 			}
+			// 通知条复用底栏上方分割线槽位，1 行通知不顶动主体起始行（恒为第 3 行）。
 			bodyStart := 3
-			if withNotice {
-				bodyStart = 4
-			}
 			if bodyStart < len(lines) {
 				topCardW := lipgloss.Width(lines[bodyStart])
 				if absInt(topCardW-sz.w) > 2 {
