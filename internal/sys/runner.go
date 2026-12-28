@@ -13,6 +13,7 @@ import (
 type Runner interface {
 	Run(ctx context.Context, name string, args ...string) (string, error)
 	RunWithStdin(ctx context.Context, stdin io.Reader, name string, args ...string) (string, error)
+	RunStream(ctx context.Context, stdout, stderr io.Writer, name string, args ...string) error
 	LookPath(name string) (string, error)
 }
 
@@ -39,6 +40,17 @@ func (ExecRunner) RunWithStdin(ctx context.Context, stdin io.Reader, name string
 		return stdout.String(), fmt.Errorf("exec %s %s: %w", name, strings.Join(args, " "), err)
 	}
 	return stdout.String(), nil
+}
+
+// RunStream 执行命令并将 stdout/stderr 直接流式绑定到调用方 Writer，不做内存缓冲。
+func (ExecRunner) RunStream(ctx context.Context, stdout, stderr io.Writer, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("exec %s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return nil
 }
 
 func (ExecRunner) LookPath(name string) (string, error) {

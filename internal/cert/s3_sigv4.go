@@ -66,13 +66,13 @@ func BuildS3ObjectURL(cfg S3Config, key string) (string, error) {
 		return "", app.ValidationError("s3_key_empty", "S3 object key 不能为空", nil)
 	}
 
-	usePathStyle := cfg.PathStyle || shouldUsePathStyle(u.Hostname())
+	usePathStyle := cfg.PathStyle || shouldUsePathStyle(u.Hostname()) || (strings.Contains(bucket, ".") && strings.EqualFold(u.Scheme, "https"))
 	basePath := strings.TrimRight(u.Path, "/")
 	if usePathStyle {
 		u.Path = basePath + "/" + bucket + "/" + objKey
 	} else {
 		host := u.Hostname()
-		if !strings.HasPrefix(strings.ToLower(host), strings.ToLower(bucket)+".") {
+		if !isBucketAlreadyInHost(host, bucket) {
 			host = bucket + "." + host
 		}
 		if port := u.Port(); port != "" {
@@ -122,7 +122,9 @@ func SignS3Request(req *http.Request, cfg S3Config, now time.Time) error {
 	if method != http.MethodGet && method != http.MethodHead {
 		return app.ValidationError("s3_method_unsupported", fmt.Sprintf("S3 Signature V4 仅支持 GET 或 HEAD，当前为 %q", req.Method), nil)
 	}
-	if strings.TrimSpace(cfg.AccessKey) == "" || strings.TrimSpace(cfg.SecretKey) == "" {
+	accessKey := strings.TrimSpace(cfg.AccessKey)
+	secretKey := strings.TrimSpace(cfg.SecretKey)
+	if accessKey == "" || secretKey == "" {
 		return app.ValidationError("s3_credentials_missing", "S3 access_key 与 secret_key 不能为空", nil)
 	}
 
@@ -196,11 +198,11 @@ func SignS3Request(req *http.Request, cfg S3Config, now time.Time) error {
 		sha256Hex([]byte(canonicalRequest)),
 	}, "\n")
 
-	signingKey := deriveS3SigningKey(cfg.SecretKey, dateStamp, region)
+	signingKey := deriveS3SigningKey(secretKey, dateStamp, region)
 	signature := hex.EncodeToString(hmacSHA256(signingKey, stringToSign))
 
 	authHeader := fmt.Sprintf("%s Credential=%s/%s, SignedHeaders=%s, Signature=%s",
-		s3SigV4Algorithm, cfg.AccessKey, credentialScope, signedHeaders, signature)
+		s3SigV4Algorithm, accessKey, credentialScope, signedHeaders, signature)
 	req.Header.Set("Authorization", authHeader)
 	return nil
 }
@@ -212,6 +214,25 @@ var s3VirtualHostSuffixes = []string{
 	".aliyuncs.com",
 	".myqcloud.com",
 	".myhuaweicloud.com",
+}
+
+func isBucketAlreadyInHost(host, bucket string) bool {
+	lh := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	prefix := strings.ToLower(bucket) + "."
+	if !strings.HasPrefix(lh, prefix) {
+		return false
+	}
+	remainder := strings.TrimPrefix(lh, prefix)
+	// 仅当剩余主机名本身仍是公有云 S3/OSS/COS/OBS 服务端点时，才判定桶名已前置，
+	// 避免 bucket="s3" 或 "cos" 与 s3.<region>.amazonaws.com / cos.<region>.myqcloud.com 碰撞。
+	if shouldUsePathStyle(remainder) {
+		return false
+	}
+	return strings.HasPrefix(remainder, "s3.") ||
+		strings.HasPrefix(remainder, "s3-") ||
+		strings.HasPrefix(remainder, "oss-") ||
+		strings.HasPrefix(remainder, "cos.") ||
+		strings.HasPrefix(remainder, "obs.")
 }
 
 func shouldUsePathStyle(host string) bool {

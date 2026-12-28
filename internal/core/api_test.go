@@ -105,3 +105,24 @@ func TestAPIClientContextTimeout(t *testing.T) {
 		t.Fatalf("expected timeout error, got nil")
 	}
 }
+
+func TestAPIClientWildcardAndNoProxy(t *testing.T) {
+	cases := map[string]string{
+		":9090":               "http://127.0.0.1:9090",
+		"0.0.0.0:9090":        "http://127.0.0.1:9090",
+		"[::]:9090":           "http://[::1]:9090",
+		":::9090":             "http://[::1]:9090",
+		"http://0.0.0.0:9090": "http://127.0.0.1:9090",
+		"http://[::]:9090":    "http://[::1]:9090",
+	}
+	for in, want := range cases {
+		c := NewAPIClient(in, "secret", time.Second)
+		if c.BaseURL != want {
+			t.Errorf("NewAPIClient(%q).BaseURL = %q, want %q", in, c.BaseURL, want)
+		}
+		tr, ok := c.HTTPClient.Transport.(*http.Transport)
+		if !ok || tr.Proxy != nil {
+			t.Errorf("NewAPIClient(%q) must disable HTTP proxy via Proxy: nil", in)
+		}
+	}
+}

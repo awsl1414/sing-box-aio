@@ -2,6 +2,7 @@ package cert
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,8 @@ const (
 
 	// DefaultMaxCertBytes 限制单次拉取证书/私钥文件的最大体积，防止异常响应耗尽内存。
 	DefaultMaxCertBytes = 4 << 20
+	maxHTTPRedirects    = 10
+	maxS3Redirects      = 3
 )
 
 type FetchRequest struct {
@@ -177,7 +180,28 @@ func (f *httpFetcher) Fetch(ctx context.Context, req FetchRequest) (*FetchResult
 		return httpReq, nil
 	}
 
-	return fetchObjectPair(ctx, f.client, certURL.String(), keyURL.String(), req.ExistingETag, req.Force, buildReq)
+	client := clientWithRedirectPolicy(f.client, allowInsecure)
+	return fetchObjectPair(ctx, client, certURL.String(), keyURL.String(), req.ExistingETag, req.Force, buildReq)
+}
+
+func clientWithRedirectPolicy(base *http.Client, allowInsecure bool) *http.Client {
+	cp := *base
+	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxHTTPRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxHTTPRedirects)
+		}
+		if len(via) > 0 {
+			prev := via[len(via)-1]
+			if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return app.ValidationError("cert_insecure_redirect", "拒绝 HTTPS -> HTTP 降级重定向", nil)
+			}
+			if !strings.EqualFold(req.URL.Host, prev.URL.Host) || !strings.EqualFold(req.URL.Scheme, prev.URL.Scheme) {
+				req.Header.Del("Authorization")
+			}
+		}
+		return enforceHTTPS(req.URL, allowInsecure)
+	}
+	return &cp
 }
 
 type s3Fetcher struct {
@@ -238,7 +262,88 @@ func (f *s3Fetcher) Fetch(ctx context.Context, req FetchRequest) (*FetchResult, 
 		return httpReq, nil
 	}
 
-	return fetchObjectPair(ctx, f.client, certURLStr, keyURLStr, req.ExistingETag, req.Force, buildReq)
+	client := s3ClientWithRedirects(f.client, cfg, f.now, allowInsecure)
+	return fetchObjectPair(ctx, client, certURLStr, keyURLStr, req.ExistingETag, req.Force, buildReq)
+}
+
+func s3ClientWithRedirects(base *http.Client, cfg S3Config, nowFn func() time.Time, allowInsecure bool) *http.Client {
+	cp := *base
+	baseRT := base.Transport
+	if baseRT == nil {
+		baseRT = http.DefaultTransport
+	}
+	cp.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	cp.Transport = &s3RedirectRoundTripper{
+		base:          baseRT,
+		cfg:           cfg,
+		now:           nowFn,
+		allowInsecure: allowInsecure,
+	}
+	return &cp
+}
+
+type s3RedirectRoundTripper struct {
+	base          http.RoundTripper
+	cfg           S3Config
+	now           func() time.Time
+	allowInsecure bool
+}
+
+func (rt *s3RedirectRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	curr := req
+	cfg := rt.cfg
+	for hops := 0; ; hops++ {
+		resp, err := rt.base.RoundTrip(curr)
+		if err != nil {
+			return nil, err
+		}
+		switch resp.StatusCode {
+		case http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		default:
+			return resp, nil
+		}
+
+		loc := strings.TrimSpace(resp.Header.Get("Location"))
+		if loc == "" {
+			return resp, nil
+		}
+		_ = resp.Body.Close()
+
+		if hops >= maxS3Redirects {
+			return nil, app.SystemError("s3_too_many_redirects", fmt.Sprintf("S3 重定向次数超过上限 (%d)", maxS3Redirects), nil)
+		}
+
+		locURL, parseErr := url.Parse(loc)
+		if parseErr != nil {
+			return nil, app.ValidationError("s3_redirect_invalid", fmt.Sprintf("无效的 S3 重定向地址 %q", loc), parseErr)
+		}
+		nextURL := curr.URL.ResolveReference(locURL)
+		if strings.EqualFold(curr.URL.Scheme, "https") && !strings.EqualFold(nextURL.Scheme, "https") {
+			return nil, app.ValidationError("cert_insecure_redirect", "拒绝 S3 HTTPS -> HTTP 降级重定向", nil)
+		}
+		if err := enforceHTTPS(nextURL, rt.allowInsecure); err != nil {
+			return nil, err
+		}
+
+		if bucketRegion := strings.TrimSpace(resp.Header.Get("x-amz-bucket-region")); bucketRegion != "" {
+			cfg.Region = bucketRegion
+		}
+
+		nextReq, buildErr := http.NewRequestWithContext(curr.Context(), curr.Method, nextURL.String(), nil)
+		if buildErr != nil {
+			return nil, app.SystemError("s3_request_build_failed", "构造 S3 重定向请求失败", buildErr)
+		}
+		if inm := curr.Header.Get("If-None-Match"); inm != "" {
+			nextReq.Header.Set("If-None-Match", inm)
+		}
+		nextReq.Host = ""
+		if signErr := SignS3Request(nextReq, cfg, rt.now()); signErr != nil {
+			return nil, signErr
+		}
+		curr = nextReq
+	}
 }
 
 type requestBuilder func(ctx context.Context, method, targetURL string, extraHeaders map[string]string) (*http.Request, error)
@@ -332,6 +437,10 @@ func headUnchanged(ctx context.Context, client *http.Client, targetURL, prevETag
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		var appErr *app.AppError
+		if errors.As(err, &appErr) {
+			return false, appErr
+		}
 		return false, app.SystemError("cert_fetch_failed", fmt.Sprintf("远端 HEAD 请求失败: %v", err), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -359,6 +468,10 @@ func getObject(ctx context.Context, client *http.Client, targetURL, ifNoneMatch 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		var appErr *app.AppError
+		if errors.As(err, &appErr) {
+			return nil, appErr
+		}
 		return nil, app.SystemError("cert_fetch_failed", fmt.Sprintf("拉取远端 %s 文件失败: %v", role, err), err)
 	}
 	defer func() { _ = resp.Body.Close() }()

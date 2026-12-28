@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -26,9 +27,10 @@ type recordedCall struct {
 }
 
 type fakeRunner struct {
-	bins    map[string]bool
-	calls   []recordedCall
-	handler func(name string, args []string, stdin string) (string, error)
+	bins          map[string]bool
+	calls         []recordedCall
+	handler       func(name string, args []string, stdin string) (string, error)
+	streamHandler func(ctx context.Context, stdout, stderr io.Writer, name string, args []string) error
 }
 
 func newFakeRunner(bins ...string) *fakeRunner {
@@ -55,6 +57,15 @@ func (f *fakeRunner) RunWithStdin(_ context.Context, stdin io.Reader, name strin
 		return f.handler(name, cp, in)
 	}
 	return "", nil
+}
+
+func (f *fakeRunner) RunStream(ctx context.Context, stdout, stderr io.Writer, name string, args ...string) error {
+	cp := append([]string(nil), args...)
+	f.calls = append(f.calls, recordedCall{name: name, args: cp})
+	if f.streamHandler != nil {
+		return f.streamHandler(ctx, stdout, stderr, name, cp)
+	}
+	return nil
 }
 
 func (f *fakeRunner) LookPath(name string) (string, error) {
@@ -354,11 +365,11 @@ func TestSystemdServiceAndSchedule(t *testing.T) {
 		t.Fatalf("systemd unit missing %q:\n%s", wantPre, renderedUnit)
 	}
 	renderedOpenRC := renderOpenRCScript(preSpec)
-	if !strings.Contains(renderedOpenRC, `directory="/var/lib/sing-box-aio"`) {
+	if !strings.Contains(renderedOpenRC, `directory='/var/lib/sing-box-aio'`) {
 		t.Fatalf("openrc script missing working directory:\n%s", renderedOpenRC)
 	}
-	if !strings.Contains(renderedOpenRC, "start_pre() {\n\t/usr/local/bin/sing-box-aio --state /etc/sing-box-aio/state.json core sync-firewall || true\n}") {
-		t.Fatalf("openrc script missing non-fatal start_pre():\n%s", renderedOpenRC)
+	if !strings.Contains(renderedOpenRC, "start_pre() {\n\t'/usr/local/bin/sing-box-aio' '--state' '/etc/sing-box-aio/state.json' 'core' 'sync-firewall' || true\n}") {
+		t.Fatalf("openrc script missing safe POSIX-quoted non-fatal start_pre():\n%s", renderedOpenRC)
 	}
 
 	subUnit, err := os.ReadFile(filepath.Join(root, "etc/systemd/system/sing-box-aio-sub.service"))
@@ -393,7 +404,7 @@ func TestSystemdServiceAndSchedule(t *testing.T) {
 	if !st.Active || !st.Enabled || st.PID != 4242 || st.State != "active" {
 		t.Fatalf("unexpected status: %+v", st)
 	}
-	logs, err := mgr.Logs(ctx, SingBoxServiceName, 50, false)
+	logs, err := mgr.Logs(ctx, SingBoxServiceName, 50)
 	if err != nil || !strings.Contains(logs, "line1") {
 		t.Fatalf("Logs = %q, err = %v", logs, err)
 	}
@@ -512,7 +523,7 @@ func TestOpenRCServiceAndCronIsolation(t *testing.T) {
 	if !st.Active || !st.Enabled || st.PID != 9001 {
 		t.Fatalf("unexpected openrc status: %+v", st)
 	}
-	logs, err := mgr.Logs(ctx, SingBoxServiceName, 2, false)
+	logs, err := mgr.Logs(ctx, SingBoxServiceName, 2)
 	if err != nil || logs != "l2\nl3\n" {
 		t.Fatalf("Logs = %q, err = %v", logs, err)
 	}
@@ -816,6 +827,30 @@ func (s *fakeIPTablesState) handle(name string, args []string, _ string) (string
 			return "", errors.New("chain not empty")
 		}
 		delete(s.chains, key(chain))
+		return "", nil
+	case "-E":
+		oldChain, newChain := rest[1], rest[2]
+		rules, ok := s.chains[key(oldChain)]
+		if !ok {
+			return "", errors.New("no source chain")
+		}
+		if _, exists := s.chains[key(newChain)]; exists {
+			return "", errors.New("target chain exists")
+		}
+		delete(s.chains, key(oldChain))
+		s.chains[key(newChain)] = rules
+		prefix := name + ":" + table + ":"
+		oldJump, newJump := "-j "+oldChain, "-j "+newChain
+		for k, chainRules := range s.chains {
+			if !strings.HasPrefix(k, prefix) {
+				continue
+			}
+			for i, r := range chainRules {
+				if r == oldJump {
+					chainRules[i] = newJump
+				}
+			}
+		}
 		return "", nil
 	case "-A":
 		chain := rest[1]
@@ -1221,4 +1256,321 @@ func TestDetectPublicGeo(t *testing.T) {
 		t.Fatalf("expected empty geo on failure, got %+v", info.Geo)
 	}
 	_ = ipapiHits
+}
+
+func TestWorkingDirStateDirAndStreamLogs(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	r := newFakeRunner("systemctl", "journalctl", "rc-service", "rc-update", "tail")
+	r.streamHandler = func(_ context.Context, stdout, stderr io.Writer, name string, args []string) error {
+		_, _ = io.WriteString(stdout, "stream:"+name+":"+strings.Join(args, " "))
+		return nil
+	}
+
+	sd := NewSystemdManager(ManagerOptions{Runner: r, RootDir: root})
+	spec := DefaultSingBoxServiceSpec("/usr/local/bin/sing-box", "/etc/sing-box/config.json")
+	if err := sd.Install(ctx, spec); err != nil {
+		t.Fatalf("systemd Install: %v", err)
+	}
+	workDir := filepath.Join(root, DefaultSingBoxWorkingDir)
+	if !isDir(workDir) {
+		t.Fatalf("expected WorkingDirectory %s created on systemd Install", workDir)
+	}
+	unit, _ := os.ReadFile(filepath.Join(root, "etc/systemd/system/sing-box.service"))
+	if !strings.Contains(string(unit), "StateDirectory=sing-box-aio\n") {
+		t.Fatalf("expected StateDirectory=sing-box-aio in unit:\n%s", unit)
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	if err := sd.StreamLogs(ctx, SingBoxServiceName, 25, &outBuf, &errBuf); err != nil {
+		t.Fatalf("systemd StreamLogs: %v", err)
+	}
+	if !strings.Contains(outBuf.String(), "journalctl:-u sing-box.service --no-pager -n 25 -f") {
+		t.Fatalf("unexpected systemd StreamLogs output: %q", outBuf.String())
+	}
+
+	// Cancel context during streaming returns nil cleanly.
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	r.streamHandler = func(ctx context.Context, _, _ io.Writer, _ string, _ []string) error {
+		return ctx.Err()
+	}
+	if err := sd.StreamLogs(cancelCtx, SingBoxServiceName, 10, &outBuf, &errBuf); err != nil {
+		t.Fatalf("expected nil on cancelled systemd StreamLogs, got %v", err)
+	}
+
+	// OpenRC WorkingDirectory + StreamLogs + newline rejection
+	orcRoot := t.TempDir()
+	orc := NewOpenRCManager(ManagerOptions{Runner: r, RootDir: orcRoot})
+	if err := orc.Install(ctx, spec); err != nil {
+		t.Fatalf("openrc Install: %v", err)
+	}
+	if !isDir(filepath.Join(orcRoot, DefaultSingBoxWorkingDir)) {
+		t.Fatalf("expected WorkingDirectory created on openrc Install")
+	}
+
+	r.streamHandler = func(_ context.Context, stdout, _ io.Writer, name string, args []string) error {
+		_, _ = io.WriteString(stdout, name+" "+strings.Join(args, " "))
+		return nil
+	}
+	outBuf.Reset()
+	if err := orc.StreamLogs(ctx, SingBoxServiceName, 15, &outBuf, &errBuf); err != nil {
+		t.Fatalf("openrc StreamLogs: %v", err)
+	}
+	wantLogPath := filepath.Join(orcRoot, "var/log/sing-box.log")
+	if outBuf.String() != "tail -n 15 -f "+wantLogPath {
+		t.Fatalf("unexpected openrc StreamLogs output: %q", outBuf.String())
+	}
+	if err := orc.StreamLogs(cancelCtx, SingBoxServiceName, 15, &outBuf, &errBuf); err != nil {
+		t.Fatalf("expected nil on cancelled openrc StreamLogs, got %v", err)
+	}
+
+	// Newline injection rejected in ServiceSpec and SetSchedule.
+	badSpec := spec
+	badSpec.Description = "ok\nExecStart=/bin/evil"
+	if err := sd.Install(ctx, badSpec); err == nil {
+		t.Fatalf("expected newline rejection in systemd Install")
+	}
+	if err := orc.Install(ctx, badSpec); err == nil {
+		t.Fatalf("expected newline rejection in openrc Install")
+	}
+	if err := sd.SetSchedule(ctx, CertSyncScheduleName, time.Hour, "/bin/true\nExecStart=/bin/evil"); err == nil {
+		t.Fatalf("expected newline rejection in systemd SetSchedule")
+	}
+	if err := orc.SetSchedule(ctx, CertSyncScheduleName, time.Hour, "/bin/true\n* * * * * /bin/evil"); err == nil {
+		t.Fatalf("expected newline rejection in openrc SetSchedule")
+	}
+}
+
+func TestOpenRCBusyBoxCrontabAndSuperviseDaemonQuoting(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "etc/alpine-release"), "3.21.0\n")
+	crontabPath := filepath.Join(root, "var/spool/cron/crontabs/root")
+	writeTestFile(t, crontabPath, "0 3 * * * /usr/bin/host-backup\n")
+
+	r := newFakeRunner("rc-service", "rc-update")
+	mgr := NewOpenRCManager(ManagerOptions{Runner: r, RootDir: root})
+
+	spec := ServiceSpec{
+		Name:             SingBoxServiceName,
+		Description:      "demo $HOME `id` 'quoted'",
+		ExecStart:        "/usr/local/bin/sing-box run -c /etc/sing-box/config.json",
+		ExecStartPre:     []string{"-/bin/echo $HOME `id`"},
+		WorkingDirectory: DefaultSingBoxWorkingDir,
+		Environment:      []string{"API_TOKEN=sec'ret$1`x`", "PLAIN=val"},
+	}
+	if err := mgr.Install(ctx, spec); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	scriptBytes, err := os.ReadFile(filepath.Join(root, "etc/init.d/sing-box"))
+	if err != nil {
+		t.Fatalf("read init script: %v", err)
+	}
+	script := string(scriptBytes)
+	if !strings.Contains(script, `supervisor="supervise-daemon"`) ||
+		!strings.Contains(script, "respawn_delay=3") ||
+		!strings.Contains(script, "respawn_max=5") {
+		t.Fatalf("expected supervise-daemon config in script:\n%s", script)
+	}
+	if strings.Contains(script, "command_background=true") {
+		t.Fatalf("must not emit bare command_background=true:\n%s", script)
+	}
+	if !strings.Contains(script, `description='demo $HOME `+"`id`"+` '\''quoted'\'''`) {
+		t.Fatalf("description not POSIX single-quoted safely:\n%s", script)
+	}
+	if !strings.Contains(script, `export API_TOKEN='sec'\''ret$1`+"`x`"+`'`) || !strings.Contains(script, "export PLAIN='val'") {
+		t.Fatalf("Environment exports missing or unsafe:\n%s", script)
+	}
+	if !strings.Contains(script, `'/bin/echo' '$HOME' '`+"`id`"+`' || true`) {
+		t.Fatalf("start_pre not POSIX single-quoted safely:\n%s", script)
+	}
+
+	// BusyBox crontab writes 0600 without root column and preserves host lines.
+	if err := mgr.SetSchedule(ctx, CertSyncScheduleName, 12*time.Hour, "/usr/local/bin/sing-box-aio cert sync"); err != nil {
+		t.Fatalf("SetSchedule: %v", err)
+	}
+	info, err := os.Stat(crontabPath)
+	if err != nil {
+		t.Fatalf("stat crontab: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("crontab perm = %o, want 0600", info.Mode().Perm())
+	}
+	raw, _ := os.ReadFile(crontabPath)
+	content := string(raw)
+	if !strings.Contains(content, "0 3 * * * /usr/bin/host-backup\n") {
+		t.Fatalf("host crontab line lost:\n%s", content)
+	}
+	if !strings.Contains(content, "# BEGIN sing-box-aio:sing-box-aio-cert-sync\n0 */12 * * * /usr/local/bin/sing-box-aio cert sync\n# END sing-box-aio:sing-box-aio-cert-sync\n") {
+		t.Fatalf("unexpected busybox crontab block:\n%s", content)
+	}
+	if strings.Contains(content, " root /usr/local/bin/sing-box-aio") {
+		t.Fatalf("busybox crontab must not include root user column:\n%s", content)
+	}
+
+	// Idempotent update + clean removal preserves host line.
+	if err := mgr.SetSchedule(ctx, CertSyncScheduleName, 6*time.Hour, "/usr/local/bin/sing-box-aio cert sync"); err != nil {
+		t.Fatalf("SetSchedule update: %v", err)
+	}
+	raw, _ = os.ReadFile(crontabPath)
+	if strings.Count(string(raw), "# BEGIN sing-box-aio:sing-box-aio-cert-sync") != 1 || !strings.Contains(string(raw), "0 */6 * * * /usr/local/bin/sing-box-aio cert sync") {
+		t.Fatalf("expected single updated block:\n%s", raw)
+	}
+	if err := mgr.DisableSchedule(ctx, CertSyncScheduleName); err != nil {
+		t.Fatalf("DisableSchedule: %v", err)
+	}
+	raw, _ = os.ReadFile(crontabPath)
+	if string(raw) != "0 3 * * * /usr/bin/host-backup\n" {
+		t.Fatalf("expected host crontab preserved verbatim, got %q", string(raw))
+	}
+
+	// OpenRC Logs reads only the tail of large files.
+	var big strings.Builder
+	for i := 1; i <= 5000; i++ {
+		fmt.Fprintf(&big, "log-line-%04d\n", i)
+	}
+	writeTestFile(t, filepath.Join(root, "var/log/sing-box.log"), big.String())
+	tail, err := mgr.Logs(ctx, SingBoxServiceName, 3)
+	if err != nil || tail != "log-line-4998\nlog-line-4999\nlog-line-5000\n" {
+		t.Fatalf("unexpected tail logs: %q err=%v", tail, err)
+	}
+}
+
+func TestFirewallEnhancements(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("DetectNFTDropChains filters external input drop chains", func(t *testing.T) {
+		r := newFakeRunner("nft")
+		r.handler = func(name string, args []string, _ string) (string, error) {
+			if name == "nft" && slices.Equal(args, []string{"-j", "list", "ruleset"}) {
+				return `{"nftables":[
+					{"chain":{"family":"inet","table":"filter","name":"input","hook":"input","policy":"drop"}},
+					{"chain":{"family":"ip","table":"custom","name":"in","hook":"input","policy":"accept"}},
+					{"chain":{"family":"inet","table":"sing_box_aio","name":"input","hook":"input","policy":"drop"}},
+					{"chain":{"family":"inet","table":"filter","name":"forward","hook":"forward","policy":"drop"}}
+				]}`, nil
+			}
+			return "", errors.New("unexpected")
+		}
+		chains, err := DetectNFTDropChains(ctx, r)
+		if err != nil {
+			t.Fatalf("DetectNFTDropChains: %v", err)
+		}
+		if !slices.Equal(chains, []string{"inet filter input"}) {
+			t.Fatalf("got chains %v, want [inet filter input]", chains)
+		}
+	})
+
+	t.Run("firewalld reloads before query/add-service and after", func(t *testing.T) {
+		root := t.TempDir()
+		r := newFakeRunner("firewall-cmd", "iptables")
+		var fwCalls []string
+		r.handler = func(name string, args []string, _ string) (string, error) {
+			if name == "firewall-cmd" {
+				joined := strings.Join(args, " ")
+				fwCalls = append(fwCalls, joined)
+				if joined == "--permanent --query-service=sing-box-aio" {
+					return "no", errors.New("exit 1")
+				}
+				return "success", nil
+			}
+			return "", nil
+		}
+		mgr := NewIPTablesManager(r, WithFirewallFrontEnd(FirewallFirewalld), WithFirewallRootDir(root))
+		if err := mgr.Apply(ctx, FirewallPlan{AllowRules: []PortRule{{Proto: "tcp", From: 443, To: 443}}}); err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		want := []string{
+			"--reload",
+			"--permanent --query-service=sing-box-aio",
+			"--permanent --add-service=sing-box-aio",
+			"--reload",
+		}
+		if !slices.Equal(fwCalls, want) {
+			t.Fatalf("firewall-cmd order = %v, want %v", fwCalls, want)
+		}
+	})
+
+	t.Run("pure nftables DNAT fallback when ufw has nft but no iptables", func(t *testing.T) {
+		r := newFakeRunner("ufw", "nft")
+		var appliedNFT string
+		r.handler = func(name string, args []string, stdin string) (string, error) {
+			if name == "nft" && slices.Equal(args, []string{"-f", "-"}) {
+				appliedNFT = stdin
+			}
+			return "", nil
+		}
+		mgr := NewIPTablesManager(r, WithFirewallFrontEnd(FirewallUFW))
+		if err := mgr.Apply(ctx, FirewallPlan{
+			AllowRules: []PortRule{{Proto: "tcp", From: 443, To: 443}},
+			UDPHops:    []UDPHopRule{{From: 20000, To: 20010, TargetPort: 8443}},
+		}); err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		if !strings.Contains(appliedNFT, "table inet "+NFTNatTableName) || !strings.Contains(appliedNFT, "redirect to :8443") {
+			t.Fatalf("expected isolated nft NAT fallback script, got:\n%s", appliedNFT)
+		}
+		if strings.Contains(appliedNFT, "chain input") {
+			t.Fatalf("NAT fallback table must not contain filter input chain:\n%s", appliedNFT)
+		}
+		if err := mgr.Cleanup(ctx); err != nil {
+			t.Fatalf("Cleanup: %v", err)
+		}
+		if !r.hasCall("nft", "delete", "table", "inet", NFTNatTableName) {
+			t.Fatalf("expected cleanup of %s table, calls=%+v", NFTNatTableName, r.calls)
+		}
+	})
+
+	t.Run("ACME HTTP-01 adds TCP 80 only when referenced by enabled protocol", func(t *testing.T) {
+		st, err := state.DefaultState()
+		if err != nil {
+			t.Fatalf("DefaultState: %v", err)
+		}
+		st.Certificates.Providers = []state.CertProvider{{Tag: "le", Type: "acme", Challenge: ""}}
+		st.Protocols.AnyTLS.Enabled = true
+		st.Protocols.AnyTLS.Port = 8443
+		st.Protocols.AnyTLS.CertRef = "le"
+		plan := BuildFirewallPlan(st)
+		has80 := false
+		for _, r := range plan.AllowRules {
+			if r.Proto == "tcp" && r.From <= 80 && r.To >= 80 {
+				has80 = true
+			}
+		}
+		if !has80 {
+			t.Fatalf("expected TCP 80 for enabled ACME HTTP-01 protocol, got %+v", plan.AllowRules)
+		}
+
+		st.Certificates.Providers[0].Challenge = "dns01"
+		plan = BuildFirewallPlan(st)
+		for _, r := range plan.AllowRules {
+			if r.Proto == "tcp" && r.From <= 80 && r.To >= 80 {
+				t.Fatalf("dns01 provider must not open TCP 80, got %+v", plan.AllowRules)
+			}
+		}
+	})
+
+	t.Run("ip6tables unavailability tolerated and iptables-restore --noflush used atomically", func(t *testing.T) {
+		r := newFakeRunner("iptables", "iptables-restore", "ip6tables", "ip6tables-restore")
+		var sawV4Restore string
+		r.handler = func(name string, args []string, stdin string) (string, error) {
+			switch name {
+			case "iptables-restore":
+				sawV4Restore = stdin
+				return "", nil
+			case "ip6tables-restore":
+				return "", errors.New("ip6tables-restore: can't initialize ip6tables table 'filter': Address family not supported by protocol")
+			default:
+				return "", nil
+			}
+		}
+		mgr := NewIPTablesManager(r)
+		if err := mgr.Apply(ctx, FirewallPlan{AllowRules: []PortRule{{Proto: "tcp", From: 443, To: 443}}}); err != nil {
+			t.Fatalf("expected IPv4-only Apply to succeed, got %v", err)
+		}
+		if !r.hasCall("iptables-restore", "--noflush") || !strings.Contains(sawV4Restore, "-A "+IPTablesInChain+" -p tcp --dport 443 -j ACCEPT") {
+			t.Fatalf("expected atomic iptables-restore --noflush, got %q", sawV4Restore)
+		}
+	})
 }

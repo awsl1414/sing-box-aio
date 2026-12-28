@@ -1786,3 +1786,306 @@ func TestSyncOneNotAfterBackfillAndDomainGuard(t *testing.T) {
 		t.Fatalf("unexpected managed cert after v2 sync: %+v", mc)
 	}
 }
+
+func TestCertSecurityAndLifecycleRemediation(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+
+	t.Run("ValidateCert rejects future-dated NotBefore beyond 5m skew", func(t *testing.T) {
+		future := &CertInfo{
+			NotBefore:    now.Add(10 * time.Minute),
+			NotAfter:     now.Add(24 * time.Hour),
+			KeyAlgorithm: "ECDSA-P256",
+		}
+		assertAppErrorCode(t, ValidateCert(future, ValidateOptions{Now: now}), "cert_not_yet_valid")
+
+		withinSkew := &CertInfo{
+			NotBefore:    now.Add(3 * time.Minute),
+			NotAfter:     now.Add(24 * time.Hour),
+			KeyAlgorithm: "ECDSA-P256",
+		}
+		if err := ValidateCert(withinSkew, ValidateOptions{Now: now}); err != nil {
+			t.Fatalf("expected 3m skew allowed, got %v", err)
+		}
+	})
+
+	t.Run("forbidEd25519Binding fails closed on unreadable cert", func(t *testing.T) {
+		mgr := NewManager()
+		mgr.Now = func() time.Time { return now }
+		st, err := state.DefaultState()
+		if err != nil {
+			t.Fatalf("DefaultState: %v", err)
+		}
+		st.Certificates.Managed = []state.ManagedCert{{
+			Tag:      "broken",
+			Mode:     "reference",
+			CertPath: filepath.Join(t.TempDir(), "missing.pem"),
+			KeyPath:  filepath.Join(t.TempDir(), "missing.key"),
+		}}
+		if err := mgr.Bind(st, "hysteria2", "broken"); err == nil {
+			t.Fatalf("expected fail-closed error when binding unreadable cert to hysteria2")
+		}
+	})
+
+	t.Run("SyncOne rejects copy-mode paths escaping managedDir", func(t *testing.T) {
+		managedDir := filepath.Join(t.TempDir(), "managed")
+		outsideDir := t.TempDir()
+		srcCert := filepath.Join(outsideDir, "src.pem")
+		srcKey := filepath.Join(outsideDir, "src.key")
+		pair, err := GenerateSelfSignedPEM("example.com", 30, now)
+		if err != nil {
+			t.Fatalf("gen cert: %v", err)
+		}
+		if err := writeCertPairAtomic(srcCert, pair.CertPEM, srcKey, pair.KeyPEM); err != nil {
+			t.Fatalf("write src: %v", err)
+		}
+
+		mgr := NewManager()
+		mgr.ManagedDir = managedDir
+		mgr.Now = func() time.Time { return now }
+		st, err := state.DefaultState()
+		if err != nil {
+			t.Fatalf("DefaultState: %v", err)
+		}
+		st.Certificates.Managed = []state.ManagedCert{{
+			Tag:        "evil",
+			SourceType: "local",
+			Mode:       "copy",
+			CertPath:   filepath.Join(outsideDir, "escape.pem"),
+			KeyPath:    filepath.Join(outsideDir, "escape.key"),
+			Remote:     &state.ManagedCertRemote{CertKey: srcCert, KeyKey: srcKey},
+		}}
+		_, err = mgr.SyncOne(context.Background(), st, "evil", SyncOptions{Force: true})
+		assertAppErrorCode(t, err, "cert_path_outside_managed")
+	})
+
+	t.Run("Remove clears disabled protocol refs and deletes copy files but keeps reference files", func(t *testing.T) {
+		managedDir := filepath.Join(t.TempDir(), "managed")
+		extDir := t.TempDir()
+		pair, err := GenerateSelfSignedPEM("example.com", 30, now)
+		if err != nil {
+			t.Fatalf("gen cert: %v", err)
+		}
+		extCert := filepath.Join(extDir, "ext.pem")
+		extKey := filepath.Join(extDir, "ext.key")
+		if err := writeCertPairAtomic(extCert, pair.CertPEM, extKey, pair.KeyPEM); err != nil {
+			t.Fatalf("write ext: %v", err)
+		}
+
+		mgr := NewManager()
+		mgr.ManagedDir = managedDir
+		mgr.Now = func() time.Time { return now }
+		st, err := state.DefaultState()
+		if err != nil {
+			t.Fatalf("DefaultState: %v", err)
+		}
+
+		if _, err := mgr.ImportLocal(st, ImportLocalOptions{
+			Tag:      "  copied  ",
+			CertPath: extCert,
+			KeyPath:  extKey,
+			Mode:     "copy",
+		}); err != nil {
+			t.Fatalf("ImportLocal copy: %v", err)
+		}
+		copiedCert := st.Certificates.Managed[0].CertPath
+		copiedKey := st.Certificates.Managed[0].KeyPath
+		st.Protocols.AnyTLS.Enabled = false
+		st.Protocols.AnyTLS.CertRef = "copied"
+
+		if err := mgr.Remove(st, " copied ", false); err != nil {
+			t.Fatalf("Remove copy: %v", err)
+		}
+		if st.Protocols.AnyTLS.CertRef != "" {
+			t.Fatalf("expected disabled protocol CertRef cleared, got %q", st.Protocols.AnyTLS.CertRef)
+		}
+		if _, err := os.Stat(copiedCert); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected managed cert removed, err=%v", err)
+		}
+		if _, err := os.Stat(copiedKey); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected managed key removed, err=%v", err)
+		}
+
+		if _, err := mgr.ImportLocal(st, ImportLocalOptions{
+			Tag:      "refcert",
+			CertPath: extCert,
+			KeyPath:  extKey,
+			Mode:     "reference",
+		}); err != nil {
+			t.Fatalf("ImportLocal reference: %v", err)
+		}
+		if err := mgr.Remove(st, "refcert", false); err != nil {
+			t.Fatalf("Remove reference: %v", err)
+		}
+		if _, err := os.Stat(extCert); err != nil {
+			t.Fatalf("reference mode external cert must NOT be deleted: %v", err)
+		}
+	})
+
+	t.Run("S3 bucket prefix collision, dotted bucket HTTPS path style, and trimmed keys", func(t *testing.T) {
+		gotS3, err := BuildS3ObjectURL(S3Config{
+			Endpoint: "https://s3.us-east-1.amazonaws.com",
+			Bucket:   "s3",
+		}, "cert.pem")
+		if err != nil {
+			t.Fatalf("BuildS3ObjectURL s3: %v", err)
+		}
+		if gotS3 != "https://s3.s3.us-east-1.amazonaws.com/cert.pem" {
+			t.Fatalf("bucket=s3 collision URL = %q", gotS3)
+		}
+
+		gotCOS, err := BuildS3ObjectURL(S3Config{
+			Endpoint: "https://cos.ap-guangzhou.myqcloud.com",
+			Bucket:   "cos",
+		}, "cert.pem")
+		if err != nil {
+			t.Fatalf("BuildS3ObjectURL cos: %v", err)
+		}
+		if gotCOS != "https://cos.cos.ap-guangzhou.myqcloud.com/cert.pem" {
+			t.Fatalf("bucket=cos collision URL = %q", gotCOS)
+		}
+
+		gotDotted, err := BuildS3ObjectURL(S3Config{
+			Endpoint: "https://s3.us-east-1.amazonaws.com",
+			Bucket:   "my.dotted.bucket",
+		}, "cert.pem")
+		if err != nil {
+			t.Fatalf("BuildS3ObjectURL dotted: %v", err)
+		}
+		if gotDotted != "https://s3.us-east-1.amazonaws.com/my.dotted.bucket/cert.pem" {
+			t.Fatalf("dotted bucket HTTPS must force path-style, got %q", gotDotted)
+		}
+
+		req, err := NewS3Request(context.Background(), http.MethodGet, S3Config{
+			Endpoint:  "https://s3.us-east-1.amazonaws.com",
+			Bucket:    "my-certs",
+			AccessKey: "  AKID  ",
+			SecretKey: "  SECRET  ",
+		}, "cert.pem", now, nil)
+		if err != nil {
+			t.Fatalf("NewS3Request: %v", err)
+		}
+		if !strings.Contains(req.Header.Get("Authorization"), "Credential=AKID/") {
+			t.Fatalf("expected trimmed access key in Authorization, got %q", req.Header.Get("Authorization"))
+		}
+	})
+
+	t.Run("httpFetcher blocks https->http downgrade and strips Authorization cross-host", func(t *testing.T) {
+		var sawAuthOnOther string
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.String() {
+			case "https://origin.example/cert.pem":
+				resp := &http.Response{StatusCode: http.StatusFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}
+				resp.Header.Set("Location", "http://origin.example/cert.pem")
+				return resp, nil
+			case "https://cross.example/cert.pem":
+				resp := &http.Response{StatusCode: http.StatusFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}
+				resp.Header.Set("Location", "https://cdn.example/cert.pem")
+				return resp, nil
+			case "https://cdn.example/cert.pem":
+				sawAuthOnOther = r.Header.Get("Authorization")
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("CERT"))}, nil
+			case "https://cross.example/key.pem":
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("KEY"))}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+		})
+		fetcher, err := NewFetcher("http", FetchOptions{HTTPClient: &http.Client{Transport: rt}})
+		if err != nil {
+			t.Fatalf("NewFetcher: %v", err)
+		}
+
+		// Downgrade rejected even when allow_insecure is false.
+		_, err = fetcher.Fetch(context.Background(), FetchRequest{
+			Force: true,
+			Cert: state.ManagedCert{Remote: &state.ManagedCertRemote{
+				Endpoint:  "https://origin.example",
+				CertKey:   "cert.pem",
+				KeyKey:    "key.pem",
+				SecretKey: "tok",
+			}},
+		})
+		if err == nil || !strings.Contains(err.Error(), "HTTPS") {
+			t.Fatalf("expected https->http downgrade rejection, got %v", err)
+		}
+
+		// Cross-host redirect strips Authorization.
+		if _, err := fetcher.Fetch(context.Background(), FetchRequest{
+			Force: true,
+			Cert: state.ManagedCert{Remote: &state.ManagedCertRemote{
+				Endpoint:  "https://cross.example",
+				CertKey:   "cert.pem",
+				KeyKey:    "key.pem",
+				SecretKey: "tok",
+			}},
+		}); err != nil {
+			t.Fatalf("cross-host fetch: %v", err)
+		}
+		if sawAuthOnOther != "" {
+			t.Fatalf("Authorization leaked to cross-host redirect: %q", sawAuthOnOther)
+		}
+	})
+
+	t.Run("s3Fetcher re-signs 307 redirects and rejects https->http and >3 hops", func(t *testing.T) {
+		var auths []string
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			auths = append(auths, r.URL.Host+":"+r.Header.Get("Authorization"))
+			switch r.URL.String() {
+			case "https://my-certs.s3.us-east-1.amazonaws.com/cert.pem":
+				resp := &http.Response{StatusCode: http.StatusTemporaryRedirect, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}
+				resp.Header.Set("Location", "https://my-certs.s3.us-west-2.amazonaws.com/cert.pem")
+				resp.Header.Set("x-amz-bucket-region", "us-west-2")
+				return resp, nil
+			case "https://my-certs.s3.us-west-2.amazonaws.com/cert.pem":
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("CERT"))}, nil
+			case "https://my-certs.s3.us-east-1.amazonaws.com/key.pem":
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("KEY"))}, nil
+			case "https://my-certs.s3.us-east-1.amazonaws.com/loop.pem":
+				resp := &http.Response{StatusCode: http.StatusTemporaryRedirect, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}
+				resp.Header.Set("Location", "https://my-certs.s3.us-east-1.amazonaws.com/loop.pem")
+				return resp, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+		})
+		fetcher, err := NewFetcher("s3", FetchOptions{
+			HTTPClient: &http.Client{Transport: rt},
+			Now:        func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("NewFetcher s3: %v", err)
+		}
+		if _, err := fetcher.Fetch(context.Background(), FetchRequest{
+			Force: true,
+			Cert: state.ManagedCert{Remote: &state.ManagedCertRemote{
+				Endpoint:  "https://s3.us-east-1.amazonaws.com",
+				Bucket:    "my-certs",
+				Region:    "us-east-1",
+				AccessKey: "AK",
+				SecretKey: "SK",
+				CertKey:   "cert.pem",
+				KeyKey:    "key.pem",
+			}},
+		}); err != nil {
+			t.Fatalf("s3 redirect fetch: %v", err)
+		}
+		if len(auths) < 2 || !strings.Contains(auths[1], "my-certs.s3.us-west-2.amazonaws.com:") || !strings.Contains(auths[1], "/us-west-2/s3/aws4_request") {
+			t.Fatalf("expected re-signed redirect with updated region, got %v", auths)
+		}
+
+		// Redirect loop capped at 3 hops.
+		_, err = fetcher.Fetch(context.Background(), FetchRequest{
+			Force: true,
+			Cert: state.ManagedCert{Remote: &state.ManagedCertRemote{
+				Endpoint:  "https://s3.us-east-1.amazonaws.com",
+				Bucket:    "my-certs",
+				Region:    "us-east-1",
+				AccessKey: "AK",
+				SecretKey: "SK",
+				CertKey:   "loop.pem",
+				KeyKey:    "key.pem",
+			}},
+		})
+		assertAppErrorCode(t, err, "s3_too_many_redirects")
+	})
+}

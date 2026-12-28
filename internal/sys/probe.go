@@ -285,9 +285,11 @@ func DetectPublicIPs(ctx context.Context, opts ProbeOptions) (ipv4, ipv6, prefer
 	v6Client := opts.HTTPClient
 	if v4Client == nil {
 		v4Client = newStackHTTPClient("tcp4", defaultProbeTimeout)
+		defer v4Client.CloseIdleConnections()
 	}
 	if v6Client == nil {
 		v6Client = newStackHTTPClient("tcp6", defaultProbeTimeout)
+		defer v6Client.CloseIdleConnections()
 	}
 
 	var wg sync.WaitGroup

@@ -237,6 +237,15 @@ func ValidateCert(info *CertInfo, opts ValidateOptions) error {
 		)
 	}
 
+	// 允许 5 分钟时钟偏差，拒绝明显尚未生效的未来证书。
+	if info.NotBefore.After(now.Add(5 * time.Minute)) {
+		return app.ValidationError(
+			"cert_not_yet_valid",
+			fmt.Sprintf("证书尚未生效（not_before=%s, now=%s）", info.NotBefore.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339)),
+			nil,
+		)
+	}
+
 	// 仅在现用证书仍有效时拦截更早到期的降级覆盖；现用证书已过期则允许任意有效新证替换。
 	if !opts.Force && !opts.ExistingNotAfter.IsZero() && opts.ExistingNotAfter.After(now) && info.NotAfter.Before(opts.ExistingNotAfter) {
 		return app.ValidationError(

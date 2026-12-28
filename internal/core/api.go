@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -22,20 +24,63 @@ type APIClient struct {
 	HTTPClient *http.Client
 }
 
-// NewAPIClient 构造带 Bearer 鉴权的 Control API 客户端；缺少协议前缀时默认补全 http://，非正超时回退至 DefaultAPITimeout。
+// NewAPIClient 构造带 Bearer 鉴权的 Control API 客户端；
+// 自动将通配监听地址归一化为本地回环（0.0.0.0/: -> 127.0.0.1，[::]/:: -> [::1]），并禁用代理防止泄露 Secret。
 func NewAPIClient(listenOrURL, secret string, timeout time.Duration) *APIClient {
-	base := strings.TrimSpace(listenOrURL)
-	if base != "" && !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
-		base = "http://" + base
-	}
-	base = strings.TrimRight(base, "/")
+	base := normalizeControlAPIBaseURL(listenOrURL)
 	if timeout <= 0 {
 		timeout = DefaultAPITimeout
 	}
 	return &APIClient{
 		BaseURL:    base,
 		Secret:     secret,
-		HTTPClient: &http.Client{Timeout: timeout},
+		HTTPClient: newLoopbackHTTPClient(timeout),
+	}
+}
+
+func normalizeControlAPIBaseURL(listenOrURL string) string {
+	base := strings.TrimSpace(listenOrURL)
+	if base == "" {
+		return ""
+	}
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		if strings.HasPrefix(base, ":::") {
+			base = "[::]:" + strings.TrimPrefix(base, ":::")
+		}
+		base = "http://" + base
+	} else if idx := strings.Index(base, "://:::"); idx >= 0 {
+		base = base[:idx+3] + "[::]:" + base[idx+6:]
+	}
+	u, err := url.Parse(base)
+	if err == nil && u.Host != "" {
+		host := u.Hostname()
+		port := u.Port()
+		switch host {
+		case "", "0.0.0.0":
+			if port != "" {
+				u.Host = net.JoinHostPort("127.0.0.1", port)
+			} else {
+				u.Host = "127.0.0.1"
+			}
+		case "::":
+			if port != "" {
+				u.Host = net.JoinHostPort("::1", port)
+			} else {
+				u.Host = "[::1]"
+			}
+		}
+		base = u.String()
+	}
+	return strings.TrimRight(base, "/")
+}
+
+func newLoopbackHTTPClient(timeout time.Duration) *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	// 禁用 HTTP_PROXY/HTTPS_PROXY 环境变量，避免 Bearer Secret 泄露给外部代理。
+	tr.Proxy = nil
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
 	}
 }
 
@@ -107,7 +152,7 @@ func (c *APIClient) Proxies(ctx context.Context) (*ProxiesSnapshot, error) {
 
 func (c *APIClient) httpClient() *http.Client {
 	if c.HTTPClient == nil {
-		return &http.Client{Timeout: DefaultAPITimeout}
+		return newLoopbackHTTPClient(DefaultAPITimeout)
 	}
 	return c.HTTPClient
 }
