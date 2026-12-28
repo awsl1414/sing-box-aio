@@ -147,6 +147,17 @@ func formatCLIProgressLine(ev service.ProgressEvent) string {
 }
 
 func renderInitHumanSummary(w io.Writer, fallbackStatePath string, res *service.InitResult) error {
+	statePath := strings.TrimSpace(res.StatePath)
+	if statePath == "" {
+		statePath = strings.TrimSpace(fallbackStatePath)
+	}
+	var st *state.State
+	if statePath != "" {
+		if loaded, err := state.NewStore(statePath).Load(); err == nil {
+			st = loaded
+		}
+	}
+
 	_, _ = fmt.Fprintln(w, "✓ 初始化完成")
 	if addr := formatPublicAddressSummary(res.Host.PublicIPv4, res.Host.PublicIPv6); addr != "" {
 		_, _ = fmt.Fprintf(w, "  公网地址:   %s\n", addr)
@@ -155,7 +166,11 @@ func renderInitHumanSummary(w io.Writer, fallbackStatePath string, res *service.
 		_, _ = fmt.Fprintf(w, "  公网归属地: %s\n", geo)
 	}
 	if res.Host.IPv6Only {
-		_, _ = fmt.Fprintln(w, "  网络栈:     纯 IPv6（已自动开启 NAT64 兼容）")
+		if st != nil && !st.Server.NAT64Enabled {
+			_, _ = fmt.Fprintln(w, "  网络栈:     纯 IPv6（已关闭 NAT64 兼容）")
+		} else {
+			_, _ = fmt.Fprintln(w, "  网络栈:     纯 IPv6（已自动开启 NAT64 兼容）")
+		}
 	}
 	if res.CoreVersion != "" {
 		installNote := "已存在"
@@ -168,17 +183,6 @@ func renderInitHumanSummary(w io.Writer, fallbackStatePath string, res *service.
 		boolRunningLabel(res.SingBoxStarted), boolRunningLabel(res.SubServerStarted))
 	_, _ = fmt.Fprintf(w, "  状态文件:   %s\n", res.StatePath)
 	_, _ = fmt.Fprintf(w, "  配置文件:   %s\n", res.ConfigPath)
-
-	statePath := strings.TrimSpace(res.StatePath)
-	if statePath == "" {
-		statePath = strings.TrimSpace(fallbackStatePath)
-	}
-	var st *state.State
-	if statePath != "" {
-		if loaded, err := state.NewStore(statePath).Load(); err == nil {
-			st = loaded
-		}
-	}
 
 	if len(res.EnabledProtocols) > 0 {
 		_, _ = fmt.Fprintln(w, "  已启用协议:")
@@ -210,9 +214,9 @@ func renderInitHumanSummary(w io.Writer, fallbackStatePath string, res *service.
 	}
 
 	_, _ = fmt.Fprintln(w, "\n下一步:")
-	_, _ = fmt.Fprintln(w, "  1. sbaio sub show --format qr      终端扫码导入手机/电脑客户端")
-	_, _ = fmt.Fprintln(w, "  2. sbaio sub show --format sbox    导出完整客户端配置（也可用 --format mihomo）")
-	_, _ = fmt.Fprintln(w, "  3. sudo sbaio                      打开交互式图形管理面板")
+	_, _ = fmt.Fprintln(w, "  1. sudo sbaio sub show --format qr      终端扫码导入手机/电脑客户端")
+	_, _ = fmt.Fprintln(w, "  2. sudo sbaio sub show --format sbox    导出完整客户端配置（也可用 --format mihomo）")
+	_, _ = fmt.Fprintln(w, "  3. sudo sbaio                           打开交互式图形管理面板")
 	return nil
 }
 

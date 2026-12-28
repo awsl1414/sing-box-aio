@@ -10,20 +10,20 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
-	"github.com/awsl1414/sing-box-aio/internal/state"
 )
 
 const (
 	annotationPrivilege     = "sbaio.privilege"
 	privilegeNone           = "none"
-	privilegeSystem         = "system"
 	permissionDeniedMessage = "需要 root 权限：当前为普通用户，无法读写系统配置、管理服务或同步防火墙"
 )
 
 var systemManagedPrefixes = []string{
 	"/etc",
 	"/var/lib/sing-box",
-	"/var/lib/sing-box-aio",
+	app.DefaultWorkingDir,
+	app.DefaultStateDir,
+	app.DefaultSingBoxDir,
 	"/usr",
 	"/lib",
 	"/root",
@@ -37,17 +37,6 @@ func markPrivilegeNone(cmd *cobra.Command) *cobra.Command {
 		cmd.Annotations = make(map[string]string)
 	}
 	cmd.Annotations[annotationPrivilege] = privilegeNone
-	return cmd
-}
-
-func markPrivilegeSystem(cmd *cobra.Command) *cobra.Command {
-	if cmd == nil {
-		return nil
-	}
-	if cmd.Annotations == nil {
-		cmd.Annotations = make(map[string]string)
-	}
-	cmd.Annotations[annotationPrivilege] = privilegeSystem
 	return cmd
 }
 
@@ -78,12 +67,33 @@ func isSystemManagedPath(statePath string) bool {
 		return true
 	}
 	cleaned := filepath.Clean(trimmed)
-	if cleaned == filepath.Clean(state.DefaultStatePath) {
-		return true
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
 	}
-	for _, prefix := range systemManagedPrefixes {
-		if cleaned == prefix || strings.HasPrefix(cleaned, prefix+"/") {
+	candidates := []string{cleaned}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != cleaned {
+		candidates = append(candidates, resolved)
+	} else if parentResolved, perr := filepath.EvalSymlinks(filepath.Dir(cleaned)); perr == nil {
+		alt := filepath.Join(parentResolved, filepath.Base(cleaned))
+		if alt != cleaned {
+			candidates = append(candidates, alt)
+		}
+	}
+	defaultState := filepath.Clean(app.DefaultStatePath)
+	for _, cand := range candidates {
+		if cand == defaultState {
 			return true
+		}
+		for _, prefix := range systemManagedPrefixes {
+			p := filepath.Clean(prefix)
+			if cand == p || strings.HasPrefix(cand, p+"/") {
+				return true
+			}
+			if rp, err := filepath.EvalSymlinks(p); err == nil && rp != p {
+				if cand == rp || strings.HasPrefix(cand, rp+"/") {
+					return true
+				}
+			}
 		}
 	}
 	return false

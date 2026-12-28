@@ -89,7 +89,7 @@ func (m *Model) openCertAddMenu() tea.Cmd {
 			{Label: "导入远端托管证书", Desc: "支持 HTTP / WebDAV / S3", Value: "import_remote"},
 			{Label: "重新生成内置安全证书", Desc: "免域名即可使用（ECDSA P-256）", Value: "self_sign"},
 		},
-		func(action string) tea.Cmd {
+		func(m *Model, action string) tea.Cmd {
 			switch action {
 			case "provider_add":
 				return m.openCertProviderAddForm()
@@ -178,7 +178,7 @@ func (m *Model) openCertActionMenu() tea.Cmd {
 		"选择要执行的证书管理操作",
 		helpCerts,
 		items,
-		func(action string) tea.Cmd {
+		func(m *Model, action string) tea.Cmd {
 			switch action {
 			case "self_sign":
 				return m.openSelfSignForm()
@@ -226,7 +226,7 @@ func (m *Model) confirmCertRemove(c cert.CertStatus) tea.Cmd {
 			"取消",
 			helpFormCert,
 			false,
-			func() tea.Cmd {
+			func(m *Model) tea.Cmd {
 				return m.runAction("正在强制删除证书...", "已移除证书 "+c.Tag, true, func(ctx context.Context) error {
 					_, err := m.svc.CertRemove(ctx, c.Tag, true)
 					return err
@@ -242,7 +242,7 @@ func (m *Model) confirmCertRemove(c cert.CertStatus) tea.Cmd {
 		"取消",
 		helpFormCert,
 		false,
-		func() tea.Cmd {
+		func(m *Model) tea.Cmd {
 			return m.runAction("正在删除证书...", "已移除证书 "+c.Tag, true, func(ctx context.Context) error {
 				_, err := m.svc.CertRemove(ctx, c.Tag, false)
 				return err
@@ -265,7 +265,7 @@ func (m *Model) openSelfSignForm() tea.Cmd {
 			helpID:  helpFormCert,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				days, _ := strconv.Atoi(strings.TrimSpace(daysStr))
 				return m.runAction("正在生成内置安全证书...", "已重新生成内置安全证书并生效", true, func(ctx context.Context) error {
 					_, err := m.svc.CertSelfSign(ctx, service.CertSelfSignOptions{
@@ -304,7 +304,7 @@ func (m *Model) openCertProviderAddForm() tea.Cmd {
 			helpID:  helpFormCert,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				p := state.CertProvider{
 					Tag:           strings.TrimSpace(tag),
 					Type:          pType,
@@ -380,7 +380,7 @@ func (m *Model) openCertProviderDelForm() tea.Cmd {
 			helpID:  helpFormCert,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				return m.runAction("正在删除签发服务商...", "已删除 Provider "+tag, true, func(ctx context.Context) error {
 					_, err := m.svc.CertProviderDel(ctx, tag, force)
 					return err
@@ -411,7 +411,7 @@ func (m *Model) openCertImportLocalForm() tea.Cmd {
 			helpID:  helpFormCert,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				return m.runAction("正在导入本地证书...", "已导入证书 "+tag, true, func(ctx context.Context) error {
 					_, err := m.svc.CertImportLocal(ctx, cert.ImportLocalOptions{
 						Tag:      strings.TrimSpace(tag),
@@ -463,7 +463,7 @@ func (m *Model) openCertImportRemoteForm() tea.Cmd {
 			helpID:  helpFormCert,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				return m.runAction("正在拉取远端证书...", "已导入远端证书 "+tag, true, func(ctx context.Context) error {
 					_, err := m.svc.CertImportRemote(ctx, cert.ImportRemoteOptions{
 						Tag:        strings.TrimSpace(tag),
@@ -530,7 +530,7 @@ func (m *Model) openCertSyncForm(defaultTag string) tea.Cmd {
 			helpID:  helpFormCert,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				return m.runLongAction(
 					"正在同步托管证书…",
 					"托管证书同步完成",
@@ -592,7 +592,7 @@ func (m *Model) openCertScheduleForm() tea.Cmd {
 			helpID:  helpFormCert,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				if !enabled {
 					return m.runAction("正在关闭定时同步...", "已禁用证书定时同步", true, func(ctx context.Context) error {
 						_, err := m.svc.CertScheduleDisable(ctx)
@@ -633,7 +633,7 @@ func (m *Model) openCertSetDomainForm(tag, currentDomain string) tea.Cmd {
 			helpID:  helpFormCert,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				trimmed := strings.TrimSpace(domain)
 				return m.runAction("正在校验并绑定域名...", fmt.Sprintf("已为证书 %s 绑定域名 %s", tag, trimmed), true, func(ctx context.Context) error {
 					_, err := m.svc.CertSetDomain(ctx, tag, trimmed)
@@ -663,7 +663,7 @@ func (m *Model) openCertBindForm(defaultTag string) tea.Cmd {
 			helpID:  helpFormCert,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				return m.runAction("正在绑定证书...", fmt.Sprintf("已将 %s 绑定到 %s", target, tag), true, func(ctx context.Context) error {
 					_, err := m.svc.CertBind(ctx, target, strings.TrimSpace(tag))
 					return err

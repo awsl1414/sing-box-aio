@@ -140,13 +140,6 @@ func (a *activeForm) resetScroll() {
 	a.lastFormVis = 0
 }
 
-func (a *activeForm) setHeight(height int) {
-	if a == nil {
-		return
-	}
-	a.setAvailHeight(max(height-5, 1))
-}
-
 func (a *activeForm) setAvailHeight(availH int) {
 	if a == nil {
 		return
@@ -230,7 +223,24 @@ func (a *activeForm) modalChromeButtons(theme uiTheme, zones *hitRegistry) strin
 
 func (a *activeForm) viewActionMenu(theme uiTheme, zones *hitRegistry, innerWidth, availH int) string {
 	compact := availH <= modalCompactThreshold
-	a.menuMaxVisible = menuMaxVisibleForAvailHeight(availH, a)
+	vis := menuMaxVisibleForAvailHeight(availH, a)
+	total := len(a.menuItems)
+	cursor := safeIndex(a.menuCursor, total)
+	start := a.menuOffset
+	if cursor < start {
+		start = cursor
+	}
+	if cursor >= start+vis {
+		start = cursor - vis + 1
+	}
+	maxOffset := max(total-vis, 0)
+	if start > maxOffset {
+		start = maxOffset
+	}
+	if start < 0 {
+		start = 0
+	}
+	end := min(start+vis, total)
 	lines := make([]string, 0, len(a.menuItems)+6)
 	if desc := strings.TrimSpace(a.menuDesc); desc != "" {
 		lines = append(lines, theme.muted.Render(truncateVisual(desc, innerWidth)))
@@ -238,12 +248,6 @@ func (a *activeForm) viewActionMenu(theme uiTheme, zones *hitRegistry, innerWidt
 			lines = append(lines, "")
 		}
 	}
-
-	vis := a.maxVisible()
-	total := len(a.menuItems)
-	a.ensureMenuVisible()
-	start := a.menuOffset
-	end := min(start+vis, total)
 
 	// 按全部菜单项标签最大视觉列宽统一补齐，与帮助页共用对齐原语。
 	labels := make([]string, len(a.menuItems))
@@ -382,14 +386,86 @@ func findFocusedFormLineRange(lines []string, zones *hitRegistry, form *huh.Form
 	return 0, 0, 0, false
 }
 
-func (a *activeForm) viewStandard(theme uiTheme, zones *hitRegistry, innerWidth, availH int) string {
-	if a.form != nil {
-		a.form.UpdateFieldPositions()
-		if a.mouse != nil && a.mouse.getZones() != zones {
-			a.mouse.setZones(zones)
-			a.form.Update(nil)
+// syncStandardScroll 在 Update 阶段预计算标准表单滚动窗口与焦点跟随状态，保持 View() 纯函数无副作用。
+func (a *activeForm) syncStandardScroll(theme uiTheme, zones *hitRegistry, innerWidth, availH int) {
+	if a == nil || a.kind != formKindStandard || a.form == nil {
+		return
+	}
+	a.form.UpdateFieldPositions()
+	if a.mouse != nil && a.mouse.getZones() != zones {
+		a.mouse.setZones(zones)
+		a.form.Update(nil)
+	}
+	compact := availH <= modalCompactThreshold
+	btns := a.standardFormChromeButtons(theme, zones, innerWidth)
+	btnsH := lipgloss.Height(btns)
+	fixedChrome := modalVertChrome(availH) + a.modalHeaderChromeLines(availH) + 1 + btnsH
+	if !compact {
+		fixedChrome++
+	}
+	bodyBudget := modalMaxBodyLines(availH, fixedChrome)
+	rawBody := a.form.View()
+	lines := strings.Split(rawBody, "\n")
+	total := len(lines)
+
+	if total <= bodyBudget {
+		a.scrollOffset = 0
+		a.lastFormTotal = total
+		a.lastFormVis = total
+		return
+	}
+
+	indLines := 2
+	if bodyBudget <= 2 {
+		indLines = max(bodyBudget-1, 0)
+	}
+	visH := max(bodyBudget-indLines, 1)
+	maxOff := max(total-visH, 0)
+
+	focusChanged := false
+	if pos, ok := focusedFormPosition(a.form); ok {
+		fk := formFieldKey{group: pos.Group, field: pos.Field}
+		selRow, _ := a.mouse.getSelectActiveRow(pos.Group, pos.Field)
+		if !a.hasLastFocus || a.lastFocusKey != fk || a.lastSelectRow != selRow {
+			a.hasLastFocus = true
+			a.lastFocusKey = fk
+			a.lastSelectRow = selRow
+			focusChanged = true
 		}
 	}
+
+	offset := a.scrollOffset
+	if a.followFocus || focusChanged {
+		if fStart, fEnd, anchor, ok := findFocusedFormLineRange(lines, zones, a.form); ok {
+			if fEnd-fStart+1 <= visH {
+				if fStart < offset {
+					offset = fStart
+				} else if fEnd >= offset+visH {
+					offset = fEnd - visH + 1
+				}
+			} else {
+				if anchor < offset {
+					offset = anchor
+				} else if anchor >= offset+visH {
+					offset = anchor - visH + 1
+				}
+			}
+		}
+	}
+	offset = min(max(offset, 0), maxOff)
+	res := sliceScrollWindow(rawBody, offset, bodyBudget, scrollWindowOptions{
+		reserveIndicators: true,
+		topHint:           "  ↑ 上方还有内容（滚轮或 Shift+Tab 查看）",
+		bottomHint:        "  ↓ 下方还有内容 (%d%%)",
+		maxWidth:          innerWidth,
+		mutedStyle:        theme.muted,
+	})
+	a.scrollOffset = res.offset
+	a.lastFormTotal = res.totalLines
+	a.lastFormVis = res.visibleLines
+}
+
+func (a *activeForm) viewStandard(theme uiTheme, zones *hitRegistry, innerWidth, availH int) string {
 	compact := availH <= modalCompactThreshold
 	btns := a.standardFormChromeButtons(theme, zones, innerWidth)
 	btnsH := lipgloss.Height(btns)
@@ -409,50 +485,8 @@ func (a *activeForm) viewStandard(theme uiTheme, zones *hitRegistry, innerWidth,
 
 	var body string
 	if total <= bodyBudget {
-		a.scrollOffset = 0
-		a.lastFormTotal = total
-		a.lastFormVis = total
 		body = rawBody
 	} else {
-		// 提前按滚动视口实际正文行数做焦点自动跟随，确保光标/高亮项永不被裁出视口。
-		indLines := 2
-		if bodyBudget <= 2 {
-			indLines = max(bodyBudget-1, 0)
-		}
-		visH := max(bodyBudget-indLines, 1)
-		maxOff := max(total-visH, 0)
-
-		focusChanged := false
-		if pos, ok := focusedFormPosition(a.form); ok {
-			fk := formFieldKey{group: pos.Group, field: pos.Field}
-			selRow, _ := a.mouse.getSelectActiveRow(pos.Group, pos.Field)
-			if !a.hasLastFocus || a.lastFocusKey != fk || a.lastSelectRow != selRow {
-				a.hasLastFocus = true
-				a.lastFocusKey = fk
-				a.lastSelectRow = selRow
-				focusChanged = true
-			}
-		}
-
-		if a.followFocus || focusChanged {
-			if fStart, fEnd, anchor, ok := findFocusedFormLineRange(lines, zones, a.form); ok {
-				if fEnd-fStart+1 <= visH {
-					if fStart < a.scrollOffset {
-						a.scrollOffset = fStart
-					} else if fEnd >= a.scrollOffset+visH {
-						a.scrollOffset = fEnd - visH + 1
-					}
-				} else {
-					if anchor < a.scrollOffset {
-						a.scrollOffset = anchor
-					} else if anchor >= a.scrollOffset+visH {
-						a.scrollOffset = anchor - visH + 1
-					}
-				}
-			}
-		}
-		a.scrollOffset = min(max(a.scrollOffset, 0), maxOff)
-
 		res := sliceScrollWindow(rawBody, a.scrollOffset, bodyBudget, scrollWindowOptions{
 			reserveIndicators: true,
 			topHint:           "  ↑ 上方还有内容（滚轮或 Shift+Tab 查看）",
@@ -460,9 +494,6 @@ func (a *activeForm) viewStandard(theme uiTheme, zones *hitRegistry, innerWidth,
 			maxWidth:          innerWidth,
 			mutedStyle:        theme.muted,
 		})
-		a.scrollOffset = res.offset
-		a.lastFormTotal = res.totalLines
-		a.lastFormVis = res.visibleLines
 		body = res.content
 	}
 
@@ -478,7 +509,6 @@ func (a *activeForm) isLastVisibleStep() bool {
 	if a == nil || a.form == nil {
 		return true
 	}
-	a.form.UpdateFieldPositions()
 	if pos, ok := focusedFormPosition(a.form); ok {
 		return pos.Group >= pos.LastGroup
 	}
@@ -503,59 +533,23 @@ func (a *activeForm) standardFormChromeButtons(theme uiTheme, zones *hitRegistry
 	return renderToolbarWrap(innerWidth, btns...)
 }
 
-// invokeModalCallback 解决 Bubble Tea 值接收者 Update 复制 Model 后，菜单/表单闭包捕获旧指针
-// 导致嵌套弹窗（如停服/删除二次确认框）和 busy 状态写入过期副本的问题。
-func (m *Model) invokeModalCallback(owner *Model, fn func() tea.Cmd) tea.Cmd {
-	if fn == nil {
-		return nil
-	}
-	if owner == nil || owner == m {
-		return fn()
-	}
-	owner.form = nil
-	prevBusy := owner.busy
-	cmd := fn()
-	if owner.form != nil {
-		m.form = owner.form
-		owner.form = nil
-	}
-	if !prevBusy && owner.busy && !m.busy {
-		m.busy = owner.busy
-		m.busyWrite = owner.busyWrite
-		m.busyLabel = owner.busyLabel
-		m.busySteps = owner.busySteps
-		m.busyStepStates = owner.busyStepStates
-		m.busyLogs = owner.busyLogs
-		m.busyLogVP = owner.busyLogVP
-		m.progressCh = owner.progressCh
-		m.busyStartedAt = owner.busyStartedAt
-		owner.busy = false
-		owner.busyWrite = false
-		owner.progressCh = nil
-	}
-	return cmd
-}
-
 func (m *Model) executeActionMenuItem(idx int) tea.Cmd {
 	af := m.form
 	if af == nil || idx < 0 || idx >= len(af.menuItems) {
 		return nil
 	}
-	if m.busy && m.busyWrite {
+	if m.isWriteBusy() {
 		m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 		return m.clearNoticeLater()
 	}
 	af.menuCursor = idx
 	val := af.menuItems[idx].Value
-	owner := af.owner
 	onSelect := af.menuSelect
 	m.form = nil
 	if onSelect == nil {
 		return nil
 	}
-	return m.invokeModalCallback(owner, func() tea.Cmd {
-		return onSelect(val)
-	})
+	return onSelect(m, val)
 }
 
 func (m *Model) executeConfirmYes() tea.Cmd {
@@ -563,17 +557,16 @@ func (m *Model) executeConfirmYes() tea.Cmd {
 	if af == nil {
 		return nil
 	}
-	if m.busy && m.busyWrite {
+	if m.isWriteBusy() {
 		m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 		return m.clearNoticeLater()
 	}
-	owner := af.owner
 	onConfirm := af.confirmAction
 	m.form = nil
 	if onConfirm == nil {
 		return nil
 	}
-	return m.invokeModalCallback(owner, onConfirm)
+	return onConfirm(m)
 }
 
 func (m *Model) updateActionMenuKey(kp tea.KeyPressMsg) tea.Cmd {

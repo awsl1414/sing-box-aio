@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -79,7 +78,7 @@ func (m *Model) pushSubscriptionFromSubView() tea.Cmd {
 				{Label: "推送至 GitLab 私有仓库", Desc: "提交最新订阅文件并更新直链", Value: "gitlab"},
 				{Label: "推送至 Telegram 机器人", Desc: "发送当前订阅信息到绑定会话", Value: "telegram"},
 			},
-			func(choice string) tea.Cmd {
+			func(m *Model, choice string) tea.Cmd {
 				switch choice {
 				case "gitlab":
 					return m.runGitLabPushCmd()
@@ -179,7 +178,7 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 		"选择要执行的订阅管理或远端推送操作",
 		helpSubscription,
 		items,
-		func(action string) tea.Cmd {
+		func(m *Model, action string) tea.Cmd {
 			switch action {
 			case "show_qr":
 				m.gitlabShowQR = false
@@ -199,7 +198,7 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 						"取消",
 						helpFormSubscription,
 						false,
-						func() tea.Cmd {
+						func(m *Model) tea.Cmd {
 							return m.runAction("正在停止订阅服务...", "已停用内置订阅服务", true, func(ctx context.Context) error {
 								_, err := m.svc.SubServerDisable(ctx)
 								return err
@@ -224,7 +223,7 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 					"取消",
 					helpFormSubscription,
 					false,
-					func() tea.Cmd {
+					func(m *Model) tea.Cmd {
 						return m.runAction("正在轮换订阅令牌...", "订阅令牌已轮换，请更新各客户端链接", true, func(ctx context.Context) error {
 							_, err := m.svc.SubServerRotateToken(ctx)
 							return err
@@ -254,7 +253,7 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 }
 
 func (m *Model) runGitLabPushCmd() tea.Cmd {
-	tick := m.beginBusy("正在推送至 GitLab…", []string{"渲染最新客户端订阅文件", "提交至 GitLab 私有仓库", "生成直链地址"})
+	tick := m.beginWrite("正在推送至 GitLab…", []string{"渲染最新客户端订阅文件", "提交至 GitLab 私有仓库", "生成直链地址"})
 	withToken := m.gitlabWithToken
 	showQR := m.gitlabShowQR
 	svc := m.svc
@@ -278,7 +277,10 @@ func (m *Model) runGitLabPushCmd() tea.Cmd {
 			links:    out.Links,
 		}
 	}
-	return tea.Batch(tick, work)
+	if tick != nil {
+		return tea.Batch(tick, work)
+	}
+	return work
 }
 
 func (m *Model) toggleGitLabTokenCmd() tea.Cmd {
@@ -294,16 +296,16 @@ func (m *Model) toggleGitLabTokenCmd() tea.Cmd {
 	nextToken := !m.gitlabWithToken
 	showQR := m.gitlabShowQR
 	paths := append([]string(nil), m.gitlabPaths...)
-	m.busy = true
-	m.busyWrite = false
-	m.busyLabel = "正在更新 GitLab 直链..."
-	m.busyStartedAt = time.Now()
+	tick := m.beginRead("正在更新 GitLab 直链...")
 	svc := m.svc
 	work := func() tea.Msg {
 		links, err := svc.BuildGitLabLinks(context.Background(), paths, nextToken, showQR)
 		return gitlabLinksMsg{links: links, withToken: nextToken, showQR: showQR, err: err}
 	}
-	return tea.Batch(m.spinner.Tick, work)
+	if tick != nil {
+		return tea.Batch(tick, work)
+	}
+	return work
 }
 
 func (m *Model) toggleGitLabQRCmd() tea.Cmd {
@@ -319,16 +321,16 @@ func (m *Model) toggleGitLabQRCmd() tea.Cmd {
 	withToken := m.gitlabWithToken
 	nextQR := !m.gitlabShowQR
 	paths := append([]string(nil), m.gitlabPaths...)
-	m.busy = true
-	m.busyWrite = false
-	m.busyLabel = "正在生成 GitLab 直链二维码..."
-	m.busyStartedAt = time.Now()
+	tick := m.beginRead("正在生成 GitLab 直链二维码...")
 	svc := m.svc
 	work := func() tea.Msg {
 		links, err := svc.BuildGitLabLinks(context.Background(), paths, withToken, nextQR)
 		return gitlabLinksMsg{links: links, withToken: withToken, showQR: nextQR, err: err}
 	}
-	return tea.Batch(m.spinner.Tick, work)
+	if tick != nil {
+		return tea.Batch(tick, work)
+	}
+	return work
 }
 
 func (m *Model) openSubPortForm() tea.Cmd {
@@ -346,7 +348,7 @@ func (m *Model) openSubPortForm() tea.Cmd {
 			helpID:  helpFormSubscription,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				port, _ := strconv.Atoi(strings.TrimSpace(portStr))
 				return m.runAction("正在更新订阅端口...", fmt.Sprintf("订阅端口已修改为 %d", port), true, func(ctx context.Context) error {
 					_, err := m.svc.SubServerSetPort(ctx, port)
@@ -378,7 +380,7 @@ func (m *Model) openSubTLSForm() tea.Cmd {
 			helpID:  helpFormSubscription,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				return m.runAction("正在更新订阅加密方式...", "订阅加密模式已更新为 "+mode, true, func(ctx context.Context) error {
 					_, err := m.svc.SubServerSetTLS(ctx, mode, strings.TrimSpace(certRef), strings.TrimSpace(publicURL))
 					return err
@@ -435,7 +437,7 @@ func (m *Model) openGitLabForm() tea.Cmd {
 			helpID:  helpFormSubscription,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				if !enabled {
 					return m.runAction("正在停用 GitLab 推送...", "已停用 GitLab 推送", true, func(ctx context.Context) error {
 						return m.svc.SubGitLabDisable(ctx)
@@ -490,7 +492,7 @@ func (m *Model) openTelegramForm() tea.Cmd {
 			helpID:  helpFormSubscription,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				if !enabled {
 					return m.runAction("正在停用 Telegram 推送...", "已停用 Telegram 推送", true, func(ctx context.Context) error {
 						return m.svc.SubTelegramDisable(ctx)
@@ -518,12 +520,31 @@ func (m *Model) openTelegramForm() tea.Cmd {
 	return m.openForm(af)
 }
 
+func (m *Model) cacheQRFor(target string) (string, error) {
+	trimmed := strings.TrimSpace(target)
+	if trimmed == "" {
+		return "", nil
+	}
+	if m.qrCacheKey == trimmed {
+		return m.qrCacheVal, m.qrCacheErr
+	}
+	qr, err := render.RenderQRCode(trimmed)
+	m.qrCacheKey = trimmed
+	m.qrCacheVal = qr
+	m.qrCacheErr = err
+	return qr, err
+}
+
 func (m *Model) refreshSubPreview() {
 	m.subErr = ""
 	if m.rawState == nil {
 		m.subPreview = "（请先完成初始化以预览客户端订阅内容）"
 		m.applySubViewportContent()
 		return
+	}
+	// 预先缓存当前订阅 URL 二维码，避免 View() 每帧重复编码。
+	if subURL := strings.TrimSpace(m.subEndpointURL()); subURL != "" {
+		_, _ = m.cacheQRFor(subURL)
 	}
 
 	opts := render.ClientRenderOptions{
@@ -567,7 +588,7 @@ func (m *Model) refreshSubPreview() {
 				content = "（暂无可用于生成二维码的订阅地址或分享链接）"
 			} else {
 				var qr string
-				qr, err = render.RenderQRCode(target)
+				qr, err = m.cacheQRFor(target)
 				content = target + "\n\n" + qr
 			}
 		}
@@ -674,8 +695,9 @@ func (m Model) qrModalTarget() (title, target, qr string, err error) {
 				continue
 			}
 			q := l.QR
-			if strings.TrimSpace(q) == "" {
-				q, err = render.RenderQRCode(l.URL)
+			if strings.TrimSpace(q) == "" && m.qrCacheKey == strings.TrimSpace(l.URL) {
+				q = m.qrCacheVal
+				err = m.qrCacheErr
 			}
 			return "GitLab 直链二维码 · " + l.Path, l.URL, strings.TrimRight(q, "\n"), err
 		}
@@ -694,17 +716,51 @@ func (m Model) qrModalTarget() (title, target, qr string, err error) {
 	if target == "" || err != nil {
 		return "订阅二维码（全屏扫码）", target, "", err
 	}
-	qr, err = render.RenderQRCode(target)
-	return "订阅二维码（全屏扫码）", target, strings.TrimRight(qr, "\n"), err
+	if m.qrCacheKey == target {
+		return "订阅二维码（全屏扫码）", target, strings.TrimRight(m.qrCacheVal, "\n"), m.qrCacheErr
+	}
+	return "订阅二维码（全屏扫码）", target, "", nil
 }
 
 func (m *Model) openQRModal() tea.Cmd {
-	_, target, qr, err := m.qrModalTarget()
+	if m.gitlabShowQR && len(m.gitlabLinks) > 0 {
+		for _, l := range m.gitlabLinks {
+			u := strings.TrimSpace(l.URL)
+			if u == "" {
+				continue
+			}
+			if strings.TrimSpace(l.QR) == "" {
+				if _, err := m.cacheQRFor(u); err != nil {
+					m.setNotice(noticeErr, formatTUIError("生成二维码失败", err))
+					return m.clearNoticeLater()
+				}
+			}
+			m.subQRModal = true
+			return nil
+		}
+	}
+	target := strings.TrimSpace(m.subEndpointURL())
+	if target == "" && m.rawState != nil {
+		opts := render.ClientRenderOptions{
+			PublicBaseURL: service.ResolveSubscriptionBaseURL(m.rawState),
+		}
+		if links, lErr := render.RenderShareLinks(m.rawState, opts); lErr == nil && len(links) > 0 {
+			target = strings.TrimSpace(links[0])
+		} else if lErr != nil {
+			m.setNotice(noticeErr, formatTUIError("生成二维码失败", lErr))
+			return m.clearNoticeLater()
+		}
+	}
+	if target == "" {
+		m.setNotice(noticeWarn, "当前暂无可用于生成二维码的订阅链接或分享链接")
+		return m.clearNoticeLater()
+	}
+	qr, err := m.cacheQRFor(target)
 	if err != nil {
 		m.setNotice(noticeErr, formatTUIError("生成二维码失败", err))
 		return m.clearNoticeLater()
 	}
-	if target == "" || strings.TrimSpace(qr) == "" {
+	if strings.TrimSpace(qr) == "" {
 		m.setNotice(noticeWarn, "当前暂无可用于生成二维码的订阅链接或分享链接")
 		return m.clearNoticeLater()
 	}
@@ -880,17 +936,8 @@ func (m Model) subEndpointURL() string {
 	return service.ResolveSubscriptionURL(m.rawState)
 }
 
-func (m Model) renderSubscription(w int) string {
-	ctx := m.layoutContext()
-	availH := ctx.bodyH
-	isSplit := w >= wideBreakpoint
-	leftW, rightW := w, w
-	if isSplit {
-		leftW, rightW = splitWidths(w, subLeftRatio, 0, 0)
-	}
+func (m Model) subTopCardLines(leftW int) []string {
 	leftInnerW := viewportContentWidth(leftW)
-	rightInnerW := viewportContentWidth(rightW)
-
 	subURL := orDash(m.subEndpointURL())
 	var leftLines []string
 	pushEnabled := false
@@ -949,6 +996,30 @@ func (m Model) renderSubscription(w int) string {
 			leftLines = append(leftLines, wrapTextVisual(fmt.Sprintf("%s: %s", l.Path, l.URL), leftInnerW))
 		}
 	}
+	return leftLines
+}
+
+func (m Model) renderSubTopCard(w int) string {
+	return m.theme.renderCard("通用订阅链接与服务状态", strings.Join(m.subTopCardLines(w), "\n"), w, false)
+}
+
+func (m Model) measureSubTopCardHeight(w int) int {
+	return lipgloss.Height(m.renderSubTopCard(w))
+}
+
+func (m Model) renderSubscription(w int) string {
+	ctx := m.layoutContext()
+	availH := ctx.bodyH
+	isSplit := w >= wideBreakpoint
+	leftW, rightW := w, w
+	if isSplit {
+		leftW, rightW = splitWidths(w, subLeftRatio, 0, 0)
+	}
+	leftInnerW := viewportContentWidth(leftW)
+	rightInnerW := viewportContentWidth(rightW)
+
+	subURL := orDash(m.subEndpointURL())
+	leftLines := m.subTopCardLines(leftW)
 
 	// 宽屏下若右侧已是终端 QR 子页，左栏改为展示扫码指引，杜绝双栏重复渲染相同二维码。
 	if isSplit && subURL != "-" {
@@ -965,8 +1036,8 @@ func (m Model) renderSubscription(w int) string {
 		} else {
 			headerUsed := lipgloss.Height(strings.Join(leftLines, "\n")) + 2 + cardChromeLines // 空行 + 分割线 + 卡片边框标题
 			qrAreaH := max(availH-headerUsed, 0)
-			if qr, err := render.RenderQRCode(subURL); err == nil && strings.TrimSpace(qr) != "" {
-				qrTrim := strings.TrimRight(qr, "\n")
+			if m.qrCacheKey == subURL && m.qrCacheErr == nil && strings.TrimSpace(m.qrCacheVal) != "" {
+				qrTrim := strings.TrimRight(m.qrCacheVal, "\n")
 				qrBlock := lipgloss.JoinVertical(lipgloss.Center, m.theme.tableHead.Render("手机扫码导入"), qrTrim)
 				if qrAreaH >= lipgloss.Height(qrBlock) && leftInnerW >= lipgloss.Width(qrBlock) {
 					leftLines = append(leftLines, "", m.theme.renderDivider(max(leftInnerW, 18)), centerBlock(qrBlock, leftInnerW, qrAreaH))
@@ -1013,7 +1084,7 @@ func (m Model) renderSubscription(w int) string {
 	}
 
 	// 窄屏上下堆叠，严格扣除顶部卡片高度以防底栏溢出。
-	topCard := m.theme.renderCard("通用订阅链接与服务状态", strings.Join(leftLines, "\n"), w, false)
+	topCard := m.renderSubTopCard(w)
 	remH := max(availH-lipgloss.Height(topCard), cardChromeLines+subFormatBarRows)
 	vpContent := clampLinesCount(m.subViewport.View(), viewportBoxHeight(remH, subFormatBarRows))
 	previewCard := m.theme.renderCardSized(previewTitle, fmtBar+"\n\n"+vpContent, w, remH, true)

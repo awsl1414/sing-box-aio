@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -167,7 +166,7 @@ func newCoreCheckCommand(opts *Options) *cobra.Command {
 }
 
 func newCoreSyncFirewallCommand(opts *Options) *cobra.Command {
-	return markPrivilegeSystem(&cobra.Command{
+	return &cobra.Command{
 		Use:   "sync-firewall",
 		Short: "按当前 state.json 同步自有防火墙规则（不重载或重启 sing-box）",
 		Args:  exactArgs(0),
@@ -181,11 +180,18 @@ func newCoreSyncFirewallCommand(opts *Options) *cobra.Command {
 					_, err := fmt.Fprintln(w, "未检测到可托管防火墙后端，已跳过规则同步")
 					return err
 				}
-				_, err := fmt.Fprintf(w, "防火墙规则同步完成（backend=%s, 放行=%d, UDP跳跃=%d）\n", res.Backend, res.AllowCount, res.UDPHopCount)
-				return err
+				if _, err := fmt.Fprintf(w, "防火墙规则同步完成（backend=%s, 放行=%d, UDP跳跃=%d）\n", res.Backend, res.AllowCount, res.UDPHopCount); err != nil {
+					return err
+				}
+				for _, warn := range res.Warnings {
+					if _, err := fmt.Fprintf(w, "警告: %s\n", warn); err != nil {
+						return err
+					}
+				}
+				return nil
 			})
 		},
-	})
+	}
 }
 
 func newCoreLogsCommand(opts *Options) *cobra.Command {
@@ -198,7 +204,13 @@ func newCoreLogsCommand(opts *Options) *cobra.Command {
 		Short: "查看 sing-box 服务运行日志",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			out, err := opts.service().CoreLogs(cmd.Context(), lines, follow)
+			if follow && opts.JSON {
+				return app.UsageError("invalid_flag_combination", "--follow 不能与 --json 同时使用", nil)
+			}
+			if follow {
+				return opts.service().StreamCoreLogs(cmd.Context(), lines, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			}
+			out, err := opts.service().CoreLogs(cmd.Context(), lines)
 			if err != nil {
 				return err
 			}
@@ -310,7 +322,7 @@ func newUninstallCommand(opts *Options) *cobra.Command {
 					prompt = "确认彻底卸载并删除 state.json、证书与缓存目录？[y/N]: "
 				}
 				_, _ = fmt.Fprint(cmd.ErrOrStderr(), prompt)
-				line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+				line, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
 				ans := strings.ToLower(strings.TrimSpace(line))
 				if ans != "y" && ans != "yes" {
 					return writeOutput(cmd, opts, map[string]any{"cancelled": true}, func(w io.Writer) error {

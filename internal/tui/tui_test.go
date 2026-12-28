@@ -3,7 +3,9 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image/color"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -77,7 +79,11 @@ func (f *fakeSvcMgr) Status(_ context.Context, name string) (sys.ServiceStatus, 
 	}
 	return sys.ServiceStatus{Name: name, Active: f.active, Enabled: true, State: st}, nil
 }
-func (f *fakeSvcMgr) Logs(context.Context, string, int, bool) (string, error) { return f.logs, nil }
+func (f *fakeSvcMgr) Logs(context.Context, string, int) (string, error) { return f.logs, nil }
+func (f *fakeSvcMgr) StreamLogs(_ context.Context, _ string, _ int, stdout, _ io.Writer) error {
+	_, err := fmt.Fprint(stdout, f.logs)
+	return err
+}
 func (f *fakeSvcMgr) Remove(_ context.Context, name string) error {
 	f.removed = append(f.removed, name)
 	return nil
@@ -372,14 +378,14 @@ func TestWelcomeOnboardingInstantDeployAndSuccessCard(t *testing.T) {
 	m, _ = updateWithCmd(m, keyMsg("up"))
 	var cmd tea.Cmd
 	m, cmd = updateWithCmd(m, keyMsg("enter"))
-	if !m.busy || len(m.busySteps) < 4 || cmd == nil {
-		t.Fatalf("expected busy progress steps on instant deploy, busy=%v steps=%v", m.busy, m.busySteps)
+	if !m.isBusy() || len(m.busySteps) < 4 || cmd == nil {
+		t.Fatalf("expected busy progress steps on instant deploy, busy=%v steps=%v", m.isBusy(), m.busySteps)
 	}
 	busyView := stripDesignANSI(m.View().Content)
 	if !strings.Contains(busyView, "正在执行一键部署") {
 		t.Fatalf("expected busy overlay while initializing:\n%s", busyView)
 	}
-	m.finishBusy()
+	m.finishWrite()
 
 	// 使用临时配置路径执行真实 runInitCmd 闭环（避免 macOS 非 root 写入 /etc/sing-box）。
 	tmpCfg := filepath.Join(t.TempDir(), "config.json")
@@ -499,6 +505,24 @@ func TestDualThemeRenderingLightAndDark(t *testing.T) {
 	}
 }
 
+func findActionDoneMsg(cmd tea.Cmd) (actionDoneMsg, bool) {
+	if cmd == nil {
+		return actionDoneMsg{}, false
+	}
+	msg := cmd()
+	switch v := msg.(type) {
+	case actionDoneMsg:
+		return v, true
+	case tea.BatchMsg:
+		for _, sub := range v {
+			if done, ok := findActionDoneMsg(sub); ok {
+				return done, true
+			}
+		}
+	}
+	return actionDoneMsg{}, false
+}
+
 func TestModelProtocolToggleActionMenuAndTriggerDefense(t *testing.T) {
 	statePath, svc, fc, _ := newTestFixture(t, true)
 	m := NewModel(Options{StatePath: statePath, Service: svc})
@@ -517,7 +541,10 @@ func TestModelProtocolToggleActionMenuAndTriggerDefense(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("expected async cmd for protocol toggle")
 	}
-	done := cmd().(actionDoneMsg)
+	done, ok := findActionDoneMsg(cmd)
+	if !ok {
+		t.Fatalf("expected actionDoneMsg in protocol toggle cmd")
+	}
 	if done.err != nil {
 		t.Fatalf("unexpected protocol toggle error: %v", done.err)
 	}
@@ -533,7 +560,11 @@ func TestModelProtocolToggleActionMenuAndTriggerDefense(t *testing.T) {
 	// 模拟 core check 失败并验证错误横幅。
 	fc.checkErr = errors.New("deprecated field detected")
 	m, cmd = updateWithCmd(m, keyMsg("space"))
-	m, _ = updateWithCmd(m, cmd())
+	doneErr, ok := findActionDoneMsg(cmd)
+	if !ok {
+		t.Fatalf("expected actionDoneMsg in failed protocol toggle cmd")
+	}
+	m, _ = updateWithCmd(m, doneErr)
 	if m.notice.kind != noticeErr || !strings.Contains(stripDesignANSI(m.View().Content), "deprecated field detected") {
 		t.Fatalf("expected error detail in banner, kind=%v text=%q", m.notice.kind, m.notice.text)
 	}
@@ -1071,8 +1102,8 @@ func TestInitPortConflictInteractiveFlow(t *testing.T) {
 			t.Fatal("expected action msg cmd after selecting use_suggested")
 		}
 		m, cmd = updateWithCmd(m, cmd())
-		if !m.busy || cmd == nil {
-			t.Fatalf("expected busy progress and runInitCmd after use_suggested action, busy=%v cmd=%v", m.busy, cmd)
+		if !m.isBusy() || cmd == nil {
+			t.Fatalf("expected busy progress and runInitCmd after use_suggested action, busy=%v cmd=%v", m.isBusy(), cmd)
 		}
 		retryMsg := runInitWorkOnly(t, cmd)
 		if retryMsg.Err != nil {
@@ -1134,7 +1165,7 @@ func TestInitPortConflictInteractiveFlow(t *testing.T) {
 		if m.form.onSubmit == nil {
 			t.Fatal("expected non-nil onSubmit on manual port edit form")
 		}
-		submitCmd := m.form.onSubmit()
+		submitCmd := m.form.onSubmit(&m)
 		m.form = nil
 		m, cmd = updateWithCmd(m, submitCmd())
 		retryMsg := runInitWorkOnly(t, cmd)

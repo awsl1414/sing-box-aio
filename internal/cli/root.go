@@ -52,6 +52,9 @@ func NewRootCommand(opts *Options) *cobra.Command {
 			return checkPrivilege(cmd, opts)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.JSON {
+				return app.UsageError("json_requires_subcommand", "交互界面不支持 --json；请指定子命令（如 sbaio status --json）", nil)
+			}
 			if opts.IsTTY() && opts.RunTUI != nil {
 				return opts.RunTUI(cmd.Context(), opts)
 			}
@@ -92,8 +95,30 @@ func NewRootCommand(opts *Options) *cobra.Command {
 	return cmd
 }
 
+type jsonErrorWithData struct {
+	appErr *app.AppError
+	data   any
+}
+
+func (e *jsonErrorWithData) Error() string {
+	if e == nil || e.appErr == nil {
+		return ""
+	}
+	return e.appErr.Error()
+}
+
+func (e *jsonErrorWithData) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.appErr
+}
+
 // Execute 执行根命令并返回稳定退出码；错误渲染遵循 --json 与 stdout/stderr 契约。
 func Execute(ctx context.Context, opts *Options, args []string, stdout, stderr io.Writer) int {
+	if opts == nil {
+		opts = &Options{}
+	}
 	cmd := NewRootCommand(opts)
 	cmd.SetArgs(args)
 	cmd.SetOut(stdout)
@@ -101,20 +126,33 @@ func Execute(ctx context.Context, opts *Options, args []string, stdout, stderr i
 
 	if err := cmd.ExecuteContext(ctx); err != nil {
 		appErr := normalizeError(err)
-		if opts != nil && opts.JSON {
+		jsonMode := opts.JSON || rawArgsHaveJSON(args)
+		if jsonMode {
 			outErr := appErr
-			if app.IsPermissionError(appErr) {
+			if app.IsPermissionError(appErr) && opts.effectiveUID() != 0 {
 				outErr = app.PermissionError(
-					"permission_denied",
+					appErr.Code,
 					fmt.Sprintf("%s。请使用 %s 重新运行", appErr.Message, formatSudoCommand(args)),
 					appErr.Err,
 				)
 			}
-			_ = app.WriteJSONError(stdout, outErr)
+			var withData *jsonErrorWithData
+			if errors.As(err, &withData) && withData != nil {
+				_ = app.WriteJSON(stdout, app.JSONResponse{
+					OK:   false,
+					Data: withData.data,
+					Error: &app.ErrorDetail{
+						Code:    outErr.Code,
+						Message: outErr.Error(),
+					},
+				})
+			} else {
+				_ = app.WriteJSONError(stdout, outErr)
+			}
 		} else {
 			_, _ = fmt.Fprintf(stderr, "error [%s]: %s\n", appErr.Code, appErr.Error())
 			var readinessErr *service.ProtocolReadinessError
-			if app.IsPermissionError(appErr) {
+			if app.IsPermissionError(appErr) && opts.effectiveUID() != 0 {
 				_, _ = fmt.Fprintln(stderr, formatPermissionHint(args))
 			} else if errors.As(appErr, &readinessErr) {
 				if len(readinessErr.Report.MissingItems) > 0 {
@@ -136,6 +174,21 @@ func Execute(ctx context.Context, opts *Options, args []string, stdout, stderr i
 		return appErr.ExitCode
 	}
 	return app.ExitOK
+}
+
+func rawArgsHaveJSON(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if arg == "--json" || arg == "--json=true" {
+			return true
+		}
+		if arg == "--json=false" {
+			return false
+		}
+	}
+	return false
 }
 
 func (o *Options) store() *state.Store {
@@ -223,9 +276,13 @@ func normalizeError(err error) *app.AppError {
 		return nil
 	}
 	if app.IsPermissionError(err) {
-		var underlying error = err
 		var appErr *app.AppError
-		if errors.As(err, &appErr) && appErr.Err != nil {
+		if errors.As(err, &appErr) && appErr != nil && appErr.ExitCode == app.ExitPermission &&
+			appErr.Code != "" && appErr.Code != "internal_error" && appErr.Message != "" {
+			return app.AsAppError(err)
+		}
+		var underlying error = err
+		if appErr != nil && appErr.Err != nil {
 			underlying = appErr.Err
 		}
 		return app.PermissionError("permission_denied", permissionDeniedMessage, underlying)

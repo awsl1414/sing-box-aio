@@ -13,6 +13,7 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/routing"
 	"github.com/awsl1414/sing-box-aio/internal/service"
 	"github.com/awsl1414/sing-box-aio/internal/state"
+	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
 
 var routeSubLabels = [routeSubCount]string{
@@ -54,10 +55,14 @@ func (m Model) updateRouting(key string) (tea.Model, tea.Cmd) {
 	case "h", "left":
 		m.routeSub = (m.routeSub - 1 + routeSubCount) % routeSubCount
 		m.routeCursor = 0
+		m.pageScroll[m.activeTab] = 0
+		m.syncViewports()
 		return m, nil
 	case "l", "right":
 		m.routeSub = (m.routeSub + 1) % routeSubCount
 		m.routeCursor = 0
+		m.pageScroll[m.activeTab] = 0
+		m.syncViewports()
 		return m, nil
 	case "j", "down":
 		m.routeCursor = moveCursor(m.routeCursor, 1, m.routeListLen())
@@ -111,13 +116,23 @@ func (m *Model) toggleRouteFinalPolicy() tea.Cmd {
 }
 
 func (m *Model) runRulesetSync() tea.Cmd {
+	return m.runRulesetSyncWithOptions(routing.SyncOptions{})
+}
+
+func (m *Model) runRulesetSyncWithOptions(opts routing.SyncOptions) tea.Cmd {
+	label := "正在同步规则集缓存…"
+	done := "规则集缓存同步完成"
+	if opts.Force {
+		label = "正在强制重新同步规则集缓存…"
+		done = "规则集缓存强制同步完成"
+	}
 	return m.runLongAction(
-		"正在同步规则集缓存…",
-		"规则集缓存同步完成",
+		label,
+		done,
 		[]string{"连接所选规则集镜像源", "下载并校验最新规则集文件", "刷新本地缓存状态"},
 		true,
 		func(ctx context.Context) error {
-			_, err := m.svc.RouteRulesetSync(ctx, routing.SyncOptions{})
+			_, err := m.svc.RouteRulesetSync(ctx, opts)
 			return err
 		},
 	)
@@ -153,12 +168,13 @@ func (m *Model) openQuickPresetMenu() tea.Cmd {
 		{Label: displayRoutePreset(routing.PresetBalanced), Desc: markCurrent(routing.PresetBalanced, "推荐：含 AI / 流媒体常用分组"), Value: routing.PresetBalanced},
 		{Label: displayRoutePreset(routing.PresetFull), Desc: markCurrent(routing.PresetFull, "精细分应用与地区全分组"), Value: routing.PresetFull},
 	}
-	return m.openActionMenu(
+	return m.openActionMenuWithContext(
 		"切换分流档位",
+		m.routingContext(),
 		"选择客户端订阅分流档位（切换后立即生效并自动刷新预览）",
 		helpRouting,
 		items,
-		func(preset string) tea.Cmd {
+		func(m *Model, preset string) tea.Cmd {
 			return m.runAction("正在切换分流档位...", "已切换分流档位为 "+displayRoutePreset(preset), true, func(ctx context.Context) error {
 				_, err := m.svc.RoutePresetSet(ctx, service.RoutePresetSetOptions{Preset: preset})
 				return err
@@ -190,6 +206,7 @@ func (m *Model) openRoutingActionMenu() tea.Cmd {
 	case routeSubRulesets:
 		items = []actionItem{
 			{Label: "立即同步规则集缓存", Desc: "更新本地规则文件", Value: "rs_sync"},
+			{Label: "强制重新同步规则集", Desc: "跳过缓存校验全量拉取", Value: "rs_sync_force"},
 			{Label: "切换规则集源与镜像", Desc: "调整源仓库或 CDN 镜像", Value: "rs_provider"},
 			{Label: "设置规则集自动刷新周期", Desc: "配置定时更新任务", Value: "rs_schedule"},
 		}
@@ -248,7 +265,7 @@ func (m *Model) openRoutingActionMenu() tea.Cmd {
 		"选择要执行的分流或隧道操作",
 		helpRouting,
 		items,
-		func(action string) tea.Cmd {
+		func(m *Model, action string) tea.Cmd {
 			switch action {
 			case "preset":
 				return m.openQuickPresetMenu()
@@ -264,6 +281,8 @@ func (m *Model) openRoutingActionMenu() tea.Cmd {
 				return m.openNAT64Form()
 			case "rs_sync":
 				return m.runRulesetSync()
+			case "rs_sync_force":
+				return m.runRulesetSyncWithOptions(routing.SyncOptions{Force: true})
 			case "rs_provider":
 				return m.openRulesetProviderForm()
 			case "rs_schedule":
@@ -333,7 +352,7 @@ func (m *Model) confirmDeleteSelectedRouteItem() tea.Cmd {
 			"取消",
 			helpFormRouting,
 			false,
-			func() tea.Cmd {
+			func(m *Model) tea.Cmd {
 				return m.runAction("正在删除服务端规则...", "已删除服务端规则 "+id, true, func(ctx context.Context) error {
 					_, err := m.svc.RouteServerRuleDel(ctx, id)
 					return err
@@ -354,7 +373,7 @@ func (m *Model) confirmDeleteSelectedRouteItem() tea.Cmd {
 			"取消",
 			helpFormRouting,
 			false,
-			func() tea.Cmd {
+			func(m *Model) tea.Cmd {
 				return m.runAction("正在删除自定义规则...", "已删除自定义规则 "+id, true, func(ctx context.Context) error {
 					_, err := m.svc.RouteCustomRuleDel(ctx, id)
 					return err
@@ -375,7 +394,7 @@ func (m *Model) confirmDeleteSelectedRouteItem() tea.Cmd {
 			"取消",
 			helpFormRouting,
 			false,
-			func() tea.Cmd {
+			func(m *Model) tea.Cmd {
 				return m.runAction("正在删除外部出口...", "已删除外部出口 "+tag, true, func(ctx context.Context) error {
 					_, err := m.svc.RouteOutboundDel(ctx, tag)
 					return err
@@ -385,37 +404,6 @@ func (m *Model) confirmDeleteSelectedRouteItem() tea.Cmd {
 	default:
 		return nil
 	}
-}
-
-func (m *Model) openRoutePresetForm() tea.Cmd {
-	preset := routing.PresetBalanced
-	if m.rawState != nil && m.rawState.Routing.ClientProfile.Preset != "" {
-		preset = m.rawState.Routing.ClientProfile.Preset
-	}
-	af := newActiveFormWithOptions(
-		activeFormOptions{
-			title:   "切换客户端分流预设",
-			context: m.routingContext(),
-			hint:    "保存后自动刷新订阅分流规则",
-			helpID:  helpFormRouting,
-			width:   m.width,
-			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
-				return m.runAction("正在切换预设...", "已切换分流预设为 "+preset, true, func(ctx context.Context) error {
-					_, err := m.svc.RoutePresetSet(ctx, service.RoutePresetSetOptions{Preset: preset})
-					return err
-				})
-			},
-		},
-		newFormGroup(
-			huh.NewSelect[string]().Title("分流预设").Options(
-				huh.NewOption("极简（minimal）", routing.PresetMinimal),
-				huh.NewOption("标准平衡（balanced · 含 AI / 流媒体）", routing.PresetBalanced),
-				huh.NewOption("精细全分组（full）", routing.PresetFull),
-			).Value(&preset),
-		),
-	)
-	return m.openForm(af)
 }
 
 func (m *Model) openRulesetProviderForm() tea.Cmd {
@@ -444,7 +432,7 @@ func (m *Model) openRulesetProviderForm() tea.Cmd {
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				return m.runAction("正在更新规则集源...", fmt.Sprintf("已切换规则集为 %s / %s", provider, mirror), true, func(ctx context.Context) error {
 					_, err := m.svc.RouteRulesetSetProvider(ctx, service.RulesetProviderOptions{
 						Provider:           &provider,
@@ -507,7 +495,7 @@ func (m *Model) openRulesetScheduleForm() tea.Cmd {
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				if !enabled {
 					return m.runAction("正在关闭自动刷新...", "已禁用规则集定时刷新", true, func(ctx context.Context) error {
 						_, err := m.svc.RouteRulesetScheduleDisable(ctx)
@@ -545,7 +533,7 @@ func (m *Model) openIPStrategyForm() tea.Cmd {
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				return m.runAction("正在更新 IP 策略...", "IP 策略已更新为 "+strategy, true, func(ctx context.Context) error {
 					_, err := m.svc.RouteIPStrategySet(ctx, strategy)
 					return err
@@ -583,7 +571,7 @@ func (m *Model) openNAT64Form() tea.Cmd {
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				label := "已关闭纯 IPv6 兼容模式"
 				if enabled {
 					label = "已开启纯 IPv6 兼容模式"
@@ -601,7 +589,7 @@ func (m *Model) openNAT64Form() tea.Cmd {
 			newConfirmField("开启纯 IPv6 兼容模式 (NAT64)", "开启", "关闭", &enabled),
 		),
 		newFormGroup(
-			huh.NewInput().Title("自定义 DNS64 地址（留空使用默认 2a00:1098:2b::1）").Value(&dns),
+			huh.NewInput().Title("自定义 DNS64 地址（留空使用默认 "+sys.DefaultNAT64DNS+"）").Value(&dns),
 		).WithHideFunc(func() bool {
 			return !enabled
 		}),
@@ -624,7 +612,7 @@ func (m *Model) openServerRuleAddForm() tea.Cmd {
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				rule := state.ServerRule{
 					ID:       strings.TrimSpace(id),
 					Name:     strings.TrimSpace(name),
@@ -668,7 +656,7 @@ func (m *Model) openCustomRuleAddForm() tea.Cmd {
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				rule := state.CustomRule{
 					ID:       strings.TrimSpace(id),
 					Name:     strings.TrimSpace(name),
@@ -726,7 +714,7 @@ func (m *Model) openServerNetworkForm() tea.Cmd {
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				return m.runAction("正在更新网络输出配置...", "已更新节点 IP 输出方式与客户端 IPv6 设置", true, func(ctx context.Context) error {
 					_, err := m.svc.ServerNetworkSet(ctx, service.ServerNetworkOptions{
 						OutputIPMode: &outputMode,
@@ -783,7 +771,7 @@ func (m *Model) openOutboundAddForm() tea.Cmd {
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				port, _ := strconv.Atoi(strings.TrimSpace(portStr))
 				ob := state.ExternalOutbound{
 					Tag:        strings.TrimSpace(tag),
@@ -967,7 +955,7 @@ func (m *Model) openWARPForm() tea.Cmd {
 	privKey := ""
 	localV4 := ""
 	localV6 := ""
-	endpoint := "162.159.192.1:2408"
+	endpoint := routing.DefaultWARPEndpoint
 	reserved := "0,0,0"
 
 	warpState := "已禁用"
@@ -982,7 +970,7 @@ func (m *Model) openWARPForm() tea.Cmd {
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				if mode == "register" {
 					return m.runAction("正在注册 WARP 设备...", "WARP 设备注册并生效完成", true, func(ctx context.Context) error {
 						_, err := m.svc.RouteWARPRegister(ctx, routing.WARPRegisterOptions{})
@@ -1075,7 +1063,7 @@ func (m *Model) openCloudflaredForm() tea.Cmd {
 			helpID:  helpFormRouting,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				addrList := splitCSV(cdnAddrs)
 				return m.runAction("正在保存固定隧道配置...", "固定隧道配置已更新", true, func(ctx context.Context) error {
 					_, err := m.svc.TunnelCloudflaredSet(ctx, service.CloudflaredSetOptions{

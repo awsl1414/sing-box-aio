@@ -224,16 +224,16 @@ func TestGlobalViewsMouseClickDoubleClickAndWheel(t *testing.T) {
 	mu.form = nil
 	var docCmd tea.Cmd
 	mu, docCmd = clickZoneCenter(t, mu, "welcome:doctor")
-	if docCmd == nil || !mu.busy {
+	if docCmd == nil || !mu.isBusy() {
 		t.Fatal("welcome:doctor should trigger doctor command")
 	}
-	mu.finishBusy()
+	mu.finishWrite()
 	var initCmd tea.Cmd
 	mu, initCmd = clickZoneCenter(t, mu, "welcome:express")
-	if initCmd == nil || !mu.busy || len(mu.busySteps) < 4 {
+	if initCmd == nil || !mu.isBusy() || len(mu.busySteps) < 4 {
 		t.Fatal("welcome:express should trigger instant deploy")
 	}
-	mu.finishBusy()
+	mu.finishWrite()
 
 	// 已初始化全 6 视图。
 	statePath, svc, _, _ := newTestFixture(t, true)
@@ -411,7 +411,7 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 		longItems[i] = actionItem{Label: fmt.Sprintf("操作 %d", i+1), Desc: "描述文案", Value: fmt.Sprintf("act_%d", i+1)}
 	}
 	picked := ""
-	m.openActionMenu("长菜单", "支持滚动窗口", "", longItems, func(v string) tea.Cmd {
+	m.openActionMenu("长菜单", "支持滚动窗口", "", longItems, func(m *Model, v string) tea.Cmd {
 		picked = v
 		return nil
 	})
@@ -441,7 +441,7 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 	}
 
 	// 点外部空白遮罩取消菜单。
-	m.openActionMenu("外部关闭测试", "", "", longItems[:2], func(v string) tea.Cmd {
+	m.openActionMenu("外部关闭测试", "", "", longItems[:2], func(m *Model, v string) tea.Cmd {
 		picked = v
 		return nil
 	})
@@ -453,7 +453,7 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 
 	// 安全确认框：左对齐双按钮、高危默认取消、busyWrite 写锁防连点重复触发。
 	confirmed := 0
-	m.openConfirmDialog("高危操作确认", "此操作不可撤销", "确认删除", "取消", "", false, func() tea.Cmd {
+	m.openConfirmDialog("高危操作确认", "此操作不可撤销", "确认删除", "取消", "", false, func(m *Model) tea.Cmd {
 		confirmed++
 		return nil
 	})
@@ -461,20 +461,19 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 		t.Fatal("defaultYes=false confirm dialog should default to false (Negative)")
 	}
 	// 写锁生效时点确认不得执行。
-	m.busy = true
-	m.busyWrite = true
+	m.beginWrite("test", nil)
 	m, _ = clickZoneCenter(t, m, "modal:confirm:yes")
 	if confirmed != 0 || m.form == nil {
 		t.Fatalf("busyWrite must block modal:confirm:yes: confirmed=%d form=%v", confirmed, m.form)
 	}
 	// 解除写锁后正常点击确认。
-	m.finishBusy()
+	m.finishWrite()
 	m, _ = clickZoneCenter(t, m, "modal:confirm:yes")
 	if confirmed != 1 || m.form != nil {
 		t.Fatalf("modal:confirm:yes should run once: confirmed=%d form=%v", confirmed, m.form)
 	}
 	// 点击 Negative 不触发回调。
-	m.openConfirmDialog("取消测试", "", "确认", "取消", "", false, func() tea.Cmd {
+	m.openConfirmDialog("取消测试", "", "确认", "取消", "", false, func(m *Model) tea.Cmd {
 		confirmed++
 		return nil
 	})
@@ -489,7 +488,7 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 	af := newActiveFormWithOptions(activeFormOptions{
 		title: "单字段表单",
 		width: 100,
-		onSubmit: func() tea.Cmd {
+		onSubmit: func(m *Model) tea.Cmd {
 			submitted = true
 			return nil
 		},
@@ -509,7 +508,7 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 	}
 
 	// 分步部署进度卡片期间阻断 tab 点击与滚轮，仅放行底栏工具胶囊。
-	m.beginBusy("正在部署…", []string{"步骤 1", "步骤 2"})
+	m.beginWrite("正在部署…", []string{"步骤 1", "步骤 2"})
 	m, _ = clickZoneCenter(t, m, "tab:3")
 	if m.activeTab != viewDashboard {
 		t.Fatalf("busy overlay must block tab:3 click, got tab=%d", m.activeTab)
@@ -518,16 +517,15 @@ func TestClickableModalsAndStackingIsolation(t *testing.T) {
 	if m.mouseEnabled {
 		t.Fatal("footer:mouse must remain clickable during busy overlay")
 	}
-	m.finishBusy()
+	m.finishWrite()
 
 	// busyWrite（无步骤）期间也必须屏蔽顶栏 tab 点击。
-	m.busy = true
-	m.busyWrite = true
+	m.beginWrite("test", nil)
 	m, _ = clickZoneCenter(t, m, "tab:2")
 	if m.activeTab != viewDashboard {
 		t.Fatalf("busyWrite must block tab:2 click, got tab=%d", m.activeTab)
 	}
-	m.finishBusy()
+	m.finishWrite()
 }
 
 func TestOSC52ClipboardCopy(t *testing.T) {
@@ -621,10 +619,10 @@ func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
 		}
 		m.form = nil
 		m, cmd = clickZoneCenter(t, m, "dash:reload")
-		if cmd == nil || !m.busy {
+		if cmd == nil || !m.isBusy() {
 			t.Errorf("dash:reload @ %dx%d should trigger reload action", sz.w, sz.h)
 		}
-		m.finishBusy()
+		m.finishWrite()
 
 		// 确认快捷键 d 与 c 在已初始化仪表盘同样可用。
 		m, cmd = updateWithCmd(m, keyMsg("c"))
@@ -632,10 +630,10 @@ func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
 			t.Errorf("key 'c' on dashboard @ %dx%d should copy link", sz.w, sz.h)
 		}
 		m, cmd = updateWithCmd(m, keyMsg("d"))
-		if cmd == nil || !m.busy {
+		if cmd == nil || !m.isBusy() {
 			t.Errorf("key 'd' on dashboard @ %dx%d should trigger doctor", sz.w, sz.h)
 		}
-		m.finishBusy()
+		m.finishWrite()
 
 		// 协议与端口。
 		m.activeTab = viewProtocols
@@ -646,10 +644,10 @@ func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
 		}
 		m.form = nil
 		m, cmd = clickZoneCenter(t, m, "proto:randport")
-		if cmd == nil || !m.busy {
+		if cmd == nil || !m.isBusy() {
 			t.Errorf("proto:randport @ %dx%d should trigger random port action", sz.w, sz.h)
 		}
-		m.finishBusy()
+		m.finishWrite()
 
 		// 证书中心。
 		m.activeTab = viewCerts
@@ -675,15 +673,15 @@ func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
 		m.routeSub = routeSubProfile
 		assertZonesPresent("routing/profile", "route:adblock", "route:final", "route:ipmode", "route:menu")
 		m, cmd = clickZoneCenter(t, m, "route:adblock")
-		if cmd == nil || !m.busy {
+		if cmd == nil || !m.isBusy() {
 			t.Errorf("route:adblock @ %dx%d should toggle adblock", sz.w, sz.h)
 		}
-		m.finishBusy()
+		m.finishWrite()
 		m, cmd = clickZoneCenter(t, m, "route:final")
-		if cmd == nil || !m.busy {
+		if cmd == nil || !m.isBusy() {
 			t.Errorf("route:final @ %dx%d should toggle final policy", sz.w, sz.h)
 		}
-		m.finishBusy()
+		m.finishWrite()
 		m, _ = clickZoneCenter(t, m, "route:ipmode")
 		if m.form == nil || m.form.kind != formKindStandard {
 			t.Errorf("route:ipmode @ %dx%d should open IP mode form", sz.w, sz.h)
@@ -693,10 +691,10 @@ func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
 		m.routeSub = routeSubRulesets
 		assertZonesPresent("routing/rulesets", "route:rs:sync", "route:rs:source", "route:menu")
 		m, cmd = clickZoneCenter(t, m, "route:rs:sync")
-		if cmd == nil || !m.busy {
+		if cmd == nil || !m.isBusy() {
 			t.Errorf("route:rs:sync @ %dx%d should sync rulesets", sz.w, sz.h)
 		}
-		m.finishBusy()
+		m.finishWrite()
 		m, _ = clickZoneCenter(t, m, "route:rs:source")
 		if m.form == nil || m.form.kind != formKindStandard {
 			t.Errorf("route:rs:source @ %dx%d should open source form", sz.w, sz.h)
@@ -746,10 +744,10 @@ func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
 		assertZonesPresent("core/service", "core:reload", "core:restart", "core:check", "core:upgrade", "core:menu")
 		for _, zid := range []string{"core:reload", "core:restart", "core:check"} {
 			m, cmd = clickZoneCenter(t, m, zid)
-			if cmd == nil || !m.busy {
+			if cmd == nil || !m.isBusy() {
 				t.Errorf("%s @ %dx%d should trigger action", zid, sz.w, sz.h)
 			}
-			m.finishBusy()
+			m.finishWrite()
 		}
 		m, _ = clickZoneCenter(t, m, "core:upgrade")
 		if m.form == nil || m.form.kind != formKindStandard {
@@ -761,10 +759,10 @@ func TestL1QuickActionZonesAndSafetyIsolation(t *testing.T) {
 		m.syncViewports()
 		assertZonesPresent("core/logs", "core:logs", "core:menu")
 		m, cmd = clickZoneCenter(t, m, "core:logs")
-		if cmd == nil || !m.busy {
+		if cmd == nil || !m.isBusy() {
 			t.Errorf("core:logs @ %dx%d should fetch logs", sz.w, sz.h)
 		}
-		m.finishBusy()
+		m.finishWrite()
 
 		m.coreSub = coreSubAPI
 		assertZonesPresent("core/api", "core:api", "core:menu")

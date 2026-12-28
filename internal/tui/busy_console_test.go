@@ -20,7 +20,7 @@ func TestBusyConsoleProgressUpdatesAndLogCap(t *testing.T) {
 
 	ch := make(chan service.ProgressEvent, 8)
 	defer close(ch)
-	m.beginBusy("正在执行一键部署…", service.InitProgressSteps[:])
+	m.beginWrite("正在执行一键部署…", service.InitProgressSteps[:])
 	m.progressCh = ch
 
 	// 初始态：全部 6 步为 ○ 等待中，进度 0/6 · 0%。
@@ -93,14 +93,14 @@ func TestBusyConsoleProgressUpdatesAndLogCap(t *testing.T) {
 
 	// 部署完成后，部署控制台状态应被清理（仅允许只读快照刷新处于 busyWrite=false），迟到的进度消息应被安全忽略。
 	m, _ = updateWithCmd(m, initSuccessMsg{Result: &service.InitResult{EnabledProtocols: []string{"vless_reality"}}})
-	if m.busyWrite || len(m.busySteps) != 0 || m.progressCh != nil || len(m.busyLogs) != 0 {
-		t.Fatalf("expected deploy console state cleared on initSuccessMsg, busyWrite=%v steps=%d ch=%v logs=%d", m.busyWrite, len(m.busySteps), m.progressCh != nil, len(m.busyLogs))
+	if m.isWriteBusy() || len(m.busySteps) != 0 || m.progressCh != nil || len(m.busyLogs) != 0 {
+		t.Fatalf("expected deploy console state cleared on initSuccessMsg, busyWrite=%v steps=%d ch=%v logs=%d", m.isWriteBusy(), len(m.busySteps), m.progressCh != nil, len(m.busyLogs))
 	}
 	var staleCmd tea.Cmd
 	m, staleCmd = updateWithCmd(m, initProgressMsg{
 		event: service.ProgressEvent{StepIndex: -1, Status: "log", Message: "stale-after-finish"},
 	})
-	if staleCmd != nil || len(m.busyLogs) != 0 || m.busyWrite || len(m.busySteps) != 0 {
+	if staleCmd != nil || len(m.busyLogs) != 0 || m.isWriteBusy() || len(m.busySteps) != 0 {
 		t.Fatalf("stale initProgressMsg should be ignored after completion")
 	}
 }
@@ -201,7 +201,7 @@ func TestBusyConsoleFullViewportFlushSizes(t *testing.T) {
 		for _, withNotice := range []bool{false, true} {
 			m := NewModel(Options{StatePath: statePath, Service: svc})
 			m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
-			m.beginBusy("正在执行一键部署…", service.InitProgressSteps[:])
+			m.beginWrite("正在执行一键部署…", service.InitProgressSteps[:])
 			ch := make(chan service.ProgressEvent, 4)
 			defer close(ch)
 			m.progressCh = ch

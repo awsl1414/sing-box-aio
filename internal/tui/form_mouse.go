@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,12 +27,44 @@ type formMouseState struct {
 	mu              sync.RWMutex
 	zones           *hitRegistry
 	selectActiveRow map[formFieldKey]int
+	fields          map[formFieldKey]*clickableField
 }
 
 func newFormMouseState() *formMouseState {
 	return &formMouseState{
 		selectActiveRow: make(map[formFieldKey]int),
+		fields:          make(map[formFieldKey]*clickableField),
 	}
+}
+
+func (s *formMouseState) registerField(p huh.FieldPosition, cf *clickableField) {
+	if s == nil || cf == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.fields == nil {
+		s.fields = make(map[formFieldKey]*clickableField)
+	}
+	s.fields[formFieldKey{group: p.Group, field: p.Field}] = cf
+	s.mu.Unlock()
+}
+
+func (s *formMouseState) groupFields(group int) []*clickableField {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	var out []*clickableField
+	for k, cf := range s.fields {
+		if k.group == group && cf != nil {
+			out = append(out, cf)
+		}
+	}
+	s.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].pos.Field < out[j].pos.Field
+	})
+	return out
 }
 
 func (s *formMouseState) setZones(z *hitRegistry) {
@@ -225,6 +258,7 @@ func (cf *clickableField) WithHeight(h int) huh.Field {
 
 func (cf *clickableField) WithPosition(p huh.FieldPosition) huh.Field {
 	cf.pos = p
+	cf.mouse.registerField(p, cf)
 	cf.inner = cf.inner.WithPosition(p)
 	return cf
 }
@@ -703,12 +737,40 @@ func (m *Model) submitStandardForm() tea.Cmd {
 	if af == nil || af.form == nil {
 		return nil
 	}
-	// huh.Form.NextGroup 仅检查已有 Errors()，必须先 Blur 当前聚焦字段以触发实时校验。
-	if focused := af.form.GetFocusedField(); focused != nil {
+	af.form.UpdateFieldPositions()
+
+	// huh.Form.NextGroup 仅检查已有 Errors()，且不会校验未聚焦字段；
+	// 遍历当前分组全部字段触发 Blur() 校验，若任一字段报错则聚焦首个出错字段并中止提交。
+	if curPos, ok := focusedFormPosition(af.form); ok {
+		groupFields := af.mouse.groupFields(curPos.Group)
+		var (
+			firstErrField *clickableField
+			firstErrPos   int
+		)
+		for _, cf := range groupFields {
+			if cf == nil || cf.Skip() {
+				continue
+			}
+			cf.Blur()
+			if cf.Error() != nil && firstErrField == nil {
+				firstErrField = cf
+				firstErrPos = cf.pos.Field
+			}
+		}
+		if firstErrField != nil {
+			focusFormField(af.form, curPos.Group, firstErrPos)
+			firstErrField.Focus()
+			af.followFocus = true
+			af.form.Update(nil)
+			af.syncStandardScroll(m.theme, m.zones, formWidthForWindow(m.width), m.availBodyHeight())
+			return nil
+		}
+	} else if focused := af.form.GetFocusedField(); focused != nil {
 		focused.Blur()
 		if focused.Error() != nil {
 			focused.Focus()
 			af.form.Update(nil)
+			af.syncStandardScroll(m.theme, m.zones, formWidthForWindow(m.width), m.availBodyHeight())
 			return nil
 		}
 	}
@@ -717,15 +779,15 @@ func (m *Model) submitStandardForm() tea.Cmd {
 			focused.Focus()
 		}
 		af.form.Update(nil)
+		af.syncStandardScroll(m.theme, m.zones, formWidthForWindow(m.width), m.availBodyHeight())
 		return nil
 	}
 	cmd := af.form.NextGroup()
 	if af.form.State == huh.StateCompleted {
-		owner := af.owner
 		submit := af.onSubmit
 		m.form = nil
 		if submit != nil {
-			return m.invokeModalCallback(owner, submit)
+			return submit(m)
 		}
 		return cmd
 	}
@@ -735,6 +797,7 @@ func (m *Model) submitStandardForm() tea.Cmd {
 		focused.Focus()
 	}
 	af.form.Update(nil)
+	af.syncStandardScroll(m.theme, m.zones, formWidthForWindow(m.width), m.availBodyHeight())
 	return cmd
 }
 
@@ -750,5 +813,6 @@ func (m *Model) prevStandardFormGroup() tea.Cmd {
 		focused.Focus()
 	}
 	af.form.Update(nil)
+	af.syncStandardScroll(m.theme, m.zones, formWidthForWindow(m.width), m.availBodyHeight())
 	return cmd
 }

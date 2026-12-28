@@ -509,6 +509,12 @@ func newRouteCustomRuleCommand(opts *Options) *cobra.Command {
 	return cmd
 }
 
+type routeClientOptSetOutput struct {
+	Profile  *state.ClientProfile         `json:"profile,omitempty"`
+	Network  *service.ServerNetworkResult `json:"network,omitempty"`
+	Warnings []string                     `json:"warnings,omitempty"`
+}
+
 func newRouteClientOptCommand(opts *Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "client-opt",
@@ -532,6 +538,10 @@ func newRouteClientOptCommand(opts *Options) *cobra.Command {
 			hasProfile := f.Changed("block-ads") || f.Changed("final")
 			hasNetwork := f.Changed("output-ip-mode") || f.Changed("client-ipv6")
 
+			if !hasProfile && !hasNetwork {
+				return app.UsageError("missing_flags", "请至少指定一个选项（--block-ads / --final / --output-ip-mode / --client-ipv6）", nil)
+			}
+
 			var (
 				profRes *service.RouteProfileResult
 				netRes  *service.ServerNetworkResult
@@ -550,7 +560,7 @@ func newRouteClientOptCommand(opts *Options) *cobra.Command {
 					return err
 				}
 			}
-			if hasNetwork {
+			if hasNetwork || applyNow {
 				var netReq service.ServerNetworkOptions
 				if f.Changed("output-ip-mode") {
 					netReq.OutputIPMode = &outputIPMode
@@ -564,47 +574,44 @@ func newRouteClientOptCommand(opts *Options) *cobra.Command {
 					return err
 				}
 			}
-			if !hasProfile && !hasNetwork {
-				return app.UsageError("missing_flags", "请至少指定一个选项（--block-ads / --final / --output-ip-mode / --client-ipv6）", nil)
+
+			out := routeClientOptSetOutput{}
+			if profRes != nil {
+				p := profRes.Profile
+				out.Profile = &p
+				out.Warnings = append(out.Warnings, profRes.Warnings...)
+			}
+			if netRes != nil {
+				out.Network = netRes
+				out.Warnings = append(out.Warnings, netRes.Warnings...)
 			}
 
-			if hasNetwork && !hasProfile {
-				return writeOutput(cmd, opts, netRes, func(w io.Writer) error {
-					_, err := fmt.Fprintf(w, "客户端网络选项已更新（output_ip_mode=%s, client_ipv6=%v）\n",
-						netRes.OutputIPMode, netRes.ClientIPv6)
+			return writeOutput(cmd, opts, out, func(w io.Writer) error {
+				switch {
+				case out.Profile != nil && out.Network != nil:
+					_, err := fmt.Fprintf(w, "客户端选项已更新（preset=%s, block_ads=%v, final=%s, output_ip_mode=%s, client_ipv6=%v）\n",
+						out.Profile.Preset, out.Profile.BlockAds, out.Profile.FinalPolicy,
+						out.Network.OutputIPMode, out.Network.ClientIPv6)
 					if err != nil {
 						return err
 					}
-					for _, warn := range netRes.Warnings {
-						_, _ = fmt.Fprintf(w, "警告: %s\n", warn)
+				case out.Network != nil:
+					_, err := fmt.Fprintf(w, "客户端网络选项已更新（output_ip_mode=%s, client_ipv6=%v）\n",
+						out.Network.OutputIPMode, out.Network.ClientIPv6)
+					if err != nil {
+						return err
 					}
-					return nil
-				})
-			}
-			if hasProfile && !hasNetwork {
-				return writeOutput(cmd, opts, profRes, func(w io.Writer) error {
+				case out.Profile != nil:
 					_, err := fmt.Fprintf(w, "客户端分流选项已更新（preset=%s, block_ads=%v, final=%s）\n",
-						profRes.Profile.Preset, profRes.Profile.BlockAds, profRes.Profile.FinalPolicy)
-					return err
-				})
-			}
-
-			combined := struct {
-				Profile state.ClientProfile          `json:"profile"`
-				Network *service.ServerNetworkResult `json:"network"`
-			}{
-				Profile: profRes.Profile,
-				Network: netRes,
-			}
-			return writeOutput(cmd, opts, combined, func(w io.Writer) error {
-				_, err := fmt.Fprintf(w, "客户端选项已更新（preset=%s, block_ads=%v, final=%s, output_ip_mode=%s, client_ipv6=%v）\n",
-					profRes.Profile.Preset, profRes.Profile.BlockAds, profRes.Profile.FinalPolicy,
-					netRes.OutputIPMode, netRes.ClientIPv6)
-				if err != nil {
-					return err
+						out.Profile.Preset, out.Profile.BlockAds, out.Profile.FinalPolicy)
+					if err != nil {
+						return err
+					}
 				}
-				for _, warn := range netRes.Warnings {
-					_, _ = fmt.Fprintf(w, "警告: %s\n", warn)
+				for _, warn := range out.Warnings {
+					if _, err := fmt.Fprintf(w, "警告: %s\n", warn); err != nil {
+						return err
+					}
 				}
 				return nil
 			})

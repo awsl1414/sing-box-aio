@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -115,8 +116,8 @@ type Model struct {
 	pageScroll [viewCount]int
 	lastKey    string
 
-	busy           bool
-	busyWrite      bool
+	inFlightReads  int
+	inFlightWrites int
 	busyLabel      string
 	busySteps      []string
 	busyStepStates []busyStepState
@@ -125,6 +126,7 @@ type Model struct {
 	progressCh     <-chan service.ProgressEvent
 	busyStartedAt  time.Time
 	spinner        spinner.Model
+	exePath        string
 
 	notice      notice
 	noticeSeq   int
@@ -162,6 +164,9 @@ type Model struct {
 	subErr          string
 	subRawMode      bool
 	subQRModal      bool
+	qrCacheKey      string
+	qrCacheVal      string
+	qrCacheErr      error
 	gitlabLinks     []service.GitLabDirectLink
 	gitlabPaths     []string
 	gitlabWithToken bool
@@ -193,6 +198,11 @@ func NewModel(opts Options) Model {
 	ovVP := viewport.New(viewport.WithWidth(80), viewport.WithHeight(12))
 	busyLogVP := viewport.New(viewport.WithWidth(64), viewport.WithHeight(14))
 
+	exePath := "-"
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		exePath = exe
+	}
+
 	return Model{
 		opts:         opts,
 		statePath:    opts.StatePath,
@@ -206,6 +216,7 @@ func NewModel(opts Options) Model {
 		mouseEnabled: true,
 		activeTab:    viewDashboard,
 		spinner:      sp,
+		exePath:      exePath,
 		subViewport:  subVP,
 		logViewport:  logVP,
 		coreOverride: ovVP,
@@ -227,10 +238,17 @@ func (m *Model) applyTheme(isDark bool) {
 	}
 }
 
-func (m *Model) beginBusy(label string, steps []string) tea.Cmd {
-	alreadyBusy := m.busy
-	m.busy = true
-	m.busyWrite = true
+func (m Model) isBusy() bool {
+	return m.inFlightReads > 0 || m.inFlightWrites > 0
+}
+
+func (m Model) isWriteBusy() bool {
+	return m.inFlightWrites > 0
+}
+
+func (m *Model) beginWrite(label string, steps []string) tea.Cmd {
+	alreadyBusy := m.isBusy()
+	m.inFlightWrites++
 	m.busyLabel = label
 	m.busySteps = steps
 	m.busyStepStates = make([]busyStepState, len(steps))
@@ -244,6 +262,9 @@ func (m *Model) beginBusy(label string, steps []string) tea.Cmd {
 	m.busyStartedAt = time.Now()
 	m.syncViewports()
 	if alreadyBusy {
+		if len(steps) > 0 {
+			return m.scheduleBusyTick()
+		}
 		return nil
 	}
 	if len(steps) > 0 {
@@ -252,33 +273,60 @@ func (m *Model) beginBusy(label string, steps []string) tea.Cmd {
 	return m.spinner.Tick
 }
 
-func (m *Model) beginRefresh() tea.Cmd {
-	alreadyBusy := m.busy
-	m.busy = true
-	m.busyWrite = false
-	m.busyLabel = "正在刷新状态..."
-	m.busySteps = nil
-	m.busyStepStates = nil
-	m.busyLogs = nil
-	m.busyLogVP.SetContent("")
-	m.progressCh = nil
-	m.busyStartedAt = time.Now()
+func (m *Model) beginRead(label string) tea.Cmd {
+	alreadyBusy := m.isBusy()
+	m.inFlightReads++
+	if m.inFlightWrites == 0 {
+		m.busyLabel = label
+		m.busySteps = nil
+		m.busyStepStates = nil
+		m.busyLogs = nil
+		m.busyLogVP.SetContent("")
+		m.progressCh = nil
+		m.busyStartedAt = time.Now()
+	}
 	if alreadyBusy {
 		return nil
 	}
 	return m.spinner.Tick
 }
 
-func (m *Model) finishBusy() {
-	m.busy = false
-	m.busyWrite = false
-	m.busyLabel = ""
-	m.busySteps = nil
-	m.busyStepStates = nil
-	m.busyLogs = nil
-	m.busyLogVP.SetContent("")
-	m.progressCh = nil
-	m.busyStartedAt = time.Time{}
+func (m *Model) beginRefresh() tea.Cmd {
+	return m.beginRead("正在刷新状态...")
+}
+
+func (m *Model) finishWrite() {
+	if m.inFlightWrites > 0 {
+		m.inFlightWrites--
+	}
+	if m.inFlightWrites == 0 {
+		m.busySteps = nil
+		m.busyStepStates = nil
+		m.busyLogs = nil
+		m.busyLogVP.SetContent("")
+		m.progressCh = nil
+		if m.inFlightReads == 0 {
+			m.busyLabel = ""
+			m.busyStartedAt = time.Time{}
+		} else {
+			m.busyLabel = "正在刷新状态..."
+		}
+	}
+}
+
+func (m *Model) finishRead() {
+	if m.inFlightReads > 0 {
+		m.inFlightReads--
+	}
+	if m.inFlightReads == 0 && m.inFlightWrites == 0 {
+		m.busyLabel = ""
+		m.busySteps = nil
+		m.busyStepStates = nil
+		m.busyLogs = nil
+		m.busyLogVP.SetContent("")
+		m.progressCh = nil
+		m.busyStartedAt = time.Time{}
+	}
 }
 
 func (m *Model) scheduleBusyTick() tea.Cmd {
@@ -303,8 +351,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case spinner.TickMsg:
-		// 仅在 busy 状态下续订 Spinner 帧，空闲彻底停转。
-		if !m.busy {
+		// 仅在存在在途任务时续订 Spinner 帧，空闲彻底停转。
+		if !m.isBusy() {
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -312,13 +360,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case busyTickMsg:
-		if !m.busy || !msg.startedAt.Equal(m.busyStartedAt) {
+		if !m.isWriteBusy() || !msg.startedAt.Equal(m.busyStartedAt) {
 			return m, nil
 		}
 		return m, m.scheduleBusyTick()
 
 	case initProgressMsg:
-		if !m.busy || m.progressCh == nil {
+		if !m.isWriteBusy() || m.progressCh == nil {
 			return m, nil
 		}
 		m.applyProgressEvent(msg.event)
@@ -336,7 +384,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case snapshotMsg:
-		m.finishBusy()
+		m.finishRead()
 		m.loaded = true
 		if msg.err != nil {
 			m.loadErr = msg.err
@@ -366,7 +414,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case actionDoneMsg:
-		m.finishBusy()
+		m.finishWrite()
 		if msg.err != nil {
 			m.setNotice(noticeErr, formatTUIError(msg.summary+" 失败", msg.err))
 			return m, m.clearNoticeLater()
@@ -386,7 +434,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case initSuccessMsg:
-		m.finishBusy()
+		m.finishWrite()
 		if msg.Err != nil {
 			var conflictErr *service.InitPortConflictError
 			if errors.As(msg.Err, &conflictErr) {
@@ -435,7 +483,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.openProtocolReadinessGuide(msg.proto)
 
 	case logsLoadedMsg:
-		m.finishBusy()
+		m.finishRead()
 		if msg.err != nil {
 			if app.IsPermissionError(msg.err) {
 				m.logContent = tuiPermissionHint
@@ -456,7 +504,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.clearNoticeLater()
 
 	case stateExportedMsg:
-		m.finishBusy()
+		m.finishRead()
 		if msg.err != nil {
 			m.setNotice(noticeErr, formatTUIError("导出状态失败", msg.err))
 		} else {
@@ -469,7 +517,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.clearNoticeLater()
 
 	case gitlabPushedMsg:
-		m.finishBusy()
+		m.finishWrite()
 		if msg.err != nil {
 			m.setNotice(noticeErr, formatTUIError("GitLab 推送失败", msg.err))
 			return m, m.clearNoticeLater()
@@ -492,7 +540,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.clearNoticeLater()
 
 	case gitlabLinksMsg:
-		m.finishBusy()
+		m.finishRead()
 		if msg.err != nil {
 			m.setNotice(noticeErr, formatTUIError("生成 GitLab 直链失败", msg.err))
 			return m, m.clearNoticeLater()
@@ -513,7 +561,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.clearNoticeLater()
 
 	case doctorLoadedMsg:
-		m.finishBusy()
+		m.finishRead()
 		if msg.err != nil {
 			m.setNotice(noticeErr, formatTUIError("网络体检失败", msg.err))
 			return m, m.clearNoticeLater()
@@ -535,7 +583,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.clearNoticeLater()
 
 	case sniProbeLoadedMsg:
-		m.finishBusy()
+		m.finishRead()
 		if msg.err != nil {
 			m.setNotice(noticeErr, formatTUIError("实测伪装域名失败", msg.err))
 			return m, m.clearNoticeLater()
@@ -543,7 +591,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.openSNIProbeResultMenu(msg.protoDisplay, msg.results)
 
 	case selfUpdateCheckedMsg:
-		m.finishBusy()
+		m.finishRead()
 		if msg.err != nil {
 			m.setNotice(noticeErr, formatTUIError("检查 sing-box-aio 更新失败", msg.err))
 			return m, m.clearNoticeLater()
@@ -551,7 +599,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.openSelfUpdateCheckResult(msg.res)
 
 	case selfUpdateAppliedMsg:
-		m.finishBusy()
+		m.finishWrite()
 		if msg.err != nil {
 			m.setNotice(noticeErr, formatTUIError("更新 sing-box-aio 自身失败", msg.err))
 			return m, m.clearNoticeLater()
@@ -702,7 +750,7 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// 全局 busy 写锁：阻断并发写操作，放行只读导航、帮助与已完成写入后的快照刷新。
-	if m.busy && m.busyWrite && !m.isBusySafeKey(key) {
+	if m.isWriteBusy() && !m.isBusySafeKey(key) {
 		m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 		return m, m.clearNoticeLater()
 	}
@@ -740,7 +788,7 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.switchActiveTab((m.activeTab - 1 + viewCount) % viewCount)
 		return m, nil
 	case "r":
-		if m.busy {
+		if m.inFlightReads > 0 {
 			return m, nil
 		}
 		tick := m.beginRefresh()
@@ -851,7 +899,7 @@ func (m Model) renderLayout() string {
 	case m.initSuccess != nil:
 		isModal = true
 		body = m.renderInitSuccessCard(w)
-	case m.busy && len(m.busySteps) > 0:
+	case m.isWriteBusy() && len(m.busySteps) > 0:
 		body = m.renderBusyConsole(cw)
 	default:
 		body = m.renderActiveTabBody(cw)
@@ -859,7 +907,7 @@ func (m Model) renderLayout() string {
 
 	// 严格视口高度预算：窄屏堆叠页面启用统一垂直滚动容器，确保底栏永远锚定可见。
 	if !isModal {
-		if m.busy && len(m.busySteps) > 0 {
+		if m.isWriteBusy() && len(m.busySteps) > 0 {
 			body = clampLinesCount(body, availH)
 		} else if lipgloss.Height(body) > availH {
 			res := sliceScrollWindow(body, m.pageScroll[m.activeTab], availH, scrollWindowOptions{
@@ -909,7 +957,7 @@ func (m Model) renderHeader(w int) string {
 	}
 
 	busyText := ""
-	if m.busy {
+	if m.isBusy() {
 		busyText = " " + m.spinner.View() + " " + m.theme.accent.Render(m.busyLabel)
 	}
 
@@ -1420,14 +1468,16 @@ func (m Model) renderInitSuccessCard(w int) string {
 func (m *Model) syncViewports() {
 	ctx := m.layoutContext()
 
-	// 订阅页：宽屏右栏 56%，窄屏上下堆叠预留状态卡。
+	// 订阅页：宽屏右栏 56%，窄屏上下堆叠并复用顶部卡片精确高度测量。
 	subVPW := viewportContentWidth(ctx.contentW)
 	subVPH := viewportBoxHeight(ctx.bodyH, subFormatBarRows)
 	if ctx.isWide {
 		_, rightW := splitWidths(ctx.contentW, subLeftRatio, 0, 0)
 		subVPW = viewportContentWidth(rightW)
 	} else {
-		subVPH = viewportBoxHeight(ctx.bodyH, subFormatBarRows+7)
+		topH := m.measureSubTopCardHeight(ctx.contentW)
+		remH := max(ctx.bodyH-topH, cardChromeLines+subFormatBarRows)
+		subVPH = viewportBoxHeight(remH, subFormatBarRows)
 	}
 	m.subViewport.SetWidth(subVPW)
 	m.subViewport.SetHeight(subVPH)
@@ -1443,9 +1493,9 @@ func (m *Model) syncViewports() {
 		m.applyLogViewportContent()
 	}
 
-	// 配置与维护页 JSON 覆写预览。
+	// 配置与维护页 JSON 覆写预览（窄屏复用精确卡片高度测量）。
 	ovW := viewportContentWidth(coreMetrics.mainW)
-	ovH := viewportBoxHeight(coreMetrics.mainH, 5)
+	ovH := viewportBoxHeight(max(coreMetrics.mainH-m.measureCoreStateCardHeight(coreMetrics.mainW), cardChromeLines+1), 0)
 	if coreMetrics.mainW >= wideBreakpoint {
 		_, rightW := splitWidths(coreMetrics.mainW, coreStateRatio, 0, 0)
 		ovW = viewportContentWidth(rightW)
@@ -1457,6 +1507,7 @@ func (m *Model) syncViewports() {
 	if m.form != nil {
 		m.form.setWidth(m.width)
 		m.form.setAvailHeight(m.availBodyHeight())
+		m.form.syncStandardScroll(m.theme, m.zones, formWidthForWindow(m.width), m.availBodyHeight())
 	}
 
 	// 部署控制台实时日志视口尺寸与 renderBusyConsole 共享同一布局度量。
@@ -1499,7 +1550,7 @@ func (m Model) hasEmbeddedViewportFocus() bool {
 }
 
 func (m Model) currentPageScrollBounds() (maxOff int, scrollable bool) {
-	if m.showHelp || m.form != nil || m.initSuccess != nil || (m.busy && len(m.busySteps) > 0) {
+	if m.showHelp || m.form != nil || m.initSuccess != nil || (m.isWriteBusy() && len(m.busySteps) > 0) {
 		return 0, false
 	}
 	ctx := m.layoutContext()
@@ -1572,24 +1623,7 @@ func (m *Model) clearNoticeLater() tea.Cmd {
 }
 
 func (m *Model) runAction(label, summary string, refresh bool, fn func(context.Context) error) tea.Cmd {
-	m.busy = true
-	m.busyWrite = true
-	m.busyLabel = label
-	m.busySteps = nil
-	m.busyStartedAt = time.Now()
-	return func() tea.Msg {
-		err := fn(context.Background())
-		return actionDoneMsg{
-			summary: summary,
-			kind:    noticeOK,
-			refresh: refresh,
-			err:     err,
-		}
-	}
-}
-
-func (m *Model) runLongAction(label, summary string, steps []string, refresh bool, fn func(context.Context) error) tea.Cmd {
-	tick := m.beginBusy(label, steps)
+	tick := m.beginWrite(label, nil)
 	work := func() tea.Msg {
 		err := fn(context.Background())
 		return actionDoneMsg{
@@ -1599,16 +1633,32 @@ func (m *Model) runLongAction(label, summary string, steps []string, refresh boo
 			err:     err,
 		}
 	}
-	return tea.Batch(tick, work)
+	if tick != nil {
+		return tea.Batch(tick, work)
+	}
+	return work
+}
+
+func (m *Model) runLongAction(label, summary string, steps []string, refresh bool, fn func(context.Context) error) tea.Cmd {
+	tick := m.beginWrite(label, steps)
+	work := func() tea.Msg {
+		err := fn(context.Background())
+		return actionDoneMsg{
+			summary: summary,
+			kind:    noticeOK,
+			refresh: refresh,
+			err:     err,
+		}
+	}
+	if tick != nil {
+		return tea.Batch(tick, work)
+	}
+	return work
 }
 
 func (m *Model) runActionMsg(label string, refresh bool, fn func(context.Context) (string, noticeKind, error)) tea.Cmd {
-	m.busy = true
-	m.busyWrite = true
-	m.busyLabel = label
-	m.busySteps = nil
-	m.busyStartedAt = time.Now()
-	return func() tea.Msg {
+	tick := m.beginWrite(label, nil)
+	work := func() tea.Msg {
 		summary, kind, err := fn(context.Background())
 		return actionDoneMsg{
 			summary: summary,
@@ -1617,6 +1667,10 @@ func (m *Model) runActionMsg(label string, refresh bool, fn func(context.Context
 			err:     err,
 		}
 	}
+	if tick != nil {
+		return tea.Batch(tick, work)
+	}
+	return work
 }
 
 func (m *Model) loadSnapshotCmd() tea.Cmd {

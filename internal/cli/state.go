@@ -218,22 +218,38 @@ func newStateOverrideSetCommand(opts *Options) *cobra.Command {
 				return err
 			}
 			st.CustomOverride = override
+			var applyRes *service.ApplyResult
 			if noApply {
 				if err := store.Save(st); err != nil {
 					return err
 				}
 			} else {
-				if _, err := opts.service().Apply(cmd.Context(), st); err != nil {
+				applyRes, err = opts.service().Apply(cmd.Context(), st)
+				if err != nil {
 					return err
 				}
 			}
 			if opts.JSON {
-				return app.WriteJSONOK(cmd.OutOrStdout(), override)
+				payload := map[string]any{
+					"override": override,
+					"applied":  !noApply,
+				}
+				if applyRes != nil {
+					payload["apply"] = applyRes
+				}
+				return app.WriteJSONOK(cmd.OutOrStdout(), payload)
 			}
 			if noApply {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "已更新 custom_override（%d 个顶层键，未应用运行态配置）\n", len(override))
 			} else {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "已更新并生效 custom_override（%d 个顶层键）\n", len(override))
+				if err == nil && applyRes != nil {
+					for _, warn := range applyRes.Warnings {
+						if _, err = fmt.Fprintf(cmd.OutOrStdout(), "警告: %s\n", warn); err != nil {
+							return err
+						}
+					}
+				}
 			}
 			return err
 		},
@@ -290,16 +306,24 @@ func newStateOverrideEditCommand(opts *Options) *cobra.Command {
 				return app.SystemError("override_temp_close_failed", err.Error(), err)
 			}
 
-			editor := strings.TrimSpace(os.Getenv("EDITOR"))
-			if editor == "" {
-				editor = "vi"
+			editorRaw := strings.TrimSpace(os.Getenv("VISUAL"))
+			if editorRaw == "" {
+				editorRaw = strings.TrimSpace(os.Getenv("EDITOR"))
 			}
-			editorCmd := exec.CommandContext(cmd.Context(), editor, tmpPath)
+			if editorRaw == "" {
+				editorRaw = "vi"
+			}
+			editorArgs, splitErr := splitCommandArgs(editorRaw)
+			if splitErr != nil || len(editorArgs) == 0 {
+				return app.UsageError("invalid_editor", fmt.Sprintf("解析编辑器命令 %q 失败: %v", editorRaw, splitErr), splitErr)
+			}
+			cmdArgs := append(editorArgs[1:], tmpPath)
+			editorCmd := exec.CommandContext(cmd.Context(), editorArgs[0], cmdArgs...)
 			editorCmd.Stdin = os.Stdin
 			editorCmd.Stdout = os.Stdout
 			editorCmd.Stderr = os.Stderr
 			if err := editorCmd.Run(); err != nil {
-				return app.SystemError("override_editor_failed", fmt.Sprintf("执行编辑器 %s 失败: %v", editor, err), err)
+				return app.SystemError("override_editor_failed", fmt.Sprintf("执行编辑器 %s 失败: %v", editorRaw, err), err)
 			}
 
 			updatedRaw, err := os.ReadFile(tmpPath)
@@ -311,22 +335,40 @@ func newStateOverrideEditCommand(opts *Options) *cobra.Command {
 				return err
 			}
 			st.CustomOverride = updated
+			var applyRes *service.ApplyResult
 			if noApply {
 				if err := store.Save(st); err != nil {
 					return err
 				}
 			} else {
-				if _, err := opts.service().Apply(cmd.Context(), st); err != nil {
+				applyRes, err = opts.service().Apply(cmd.Context(), st)
+				if err != nil {
 					return err
 				}
 			}
-			return writeOutput(cmd, opts, updated, func(w io.Writer) error {
+			payload := map[string]any{
+				"override": updated,
+				"applied":  !noApply,
+			}
+			if applyRes != nil {
+				payload["apply"] = applyRes
+			}
+			return writeOutput(cmd, opts, payload, func(w io.Writer) error {
 				if noApply {
 					_, err := fmt.Fprintf(w, "已更新 custom_override（%d 个顶层键，未应用运行态配置）\n", len(updated))
 					return err
 				}
-				_, err := fmt.Fprintf(w, "已更新并生效 custom_override（%d 个顶层键）\n", len(updated))
-				return err
+				if _, err := fmt.Fprintf(w, "已更新并生效 custom_override（%d 个顶层键）\n", len(updated)); err != nil {
+					return err
+				}
+				if applyRes != nil {
+					for _, warn := range applyRes.Warnings {
+						if _, err := fmt.Fprintf(w, "警告: %s\n", warn); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
 			})
 		},
 	}
@@ -347,22 +389,38 @@ func newStateOverrideClearCommand(opts *Options) *cobra.Command {
 				return err
 			}
 			st.CustomOverride = map[string]any{}
+			var applyRes *service.ApplyResult
 			if noApply {
 				if err := store.Save(st); err != nil {
 					return err
 				}
 			} else {
-				if _, err := opts.service().Apply(cmd.Context(), st); err != nil {
+				applyRes, err = opts.service().Apply(cmd.Context(), st)
+				if err != nil {
 					return err
 				}
 			}
 			if opts.JSON {
-				return app.WriteJSONOK(cmd.OutOrStdout(), map[string]any{})
+				payload := map[string]any{
+					"override": map[string]any{},
+					"applied":  !noApply,
+				}
+				if applyRes != nil {
+					payload["apply"] = applyRes
+				}
+				return app.WriteJSONOK(cmd.OutOrStdout(), payload)
 			}
 			if noApply {
 				_, err = fmt.Fprintln(cmd.OutOrStdout(), "已清空 custom_override（未应用运行态配置）")
 			} else {
 				_, err = fmt.Fprintln(cmd.OutOrStdout(), "已清空并生效 custom_override")
+				if err == nil && applyRes != nil {
+					for _, warn := range applyRes.Warnings {
+						if _, err = fmt.Fprintf(cmd.OutOrStdout(), "警告: %s\n", warn); err != nil {
+							return err
+						}
+					}
+				}
 			}
 			return err
 		},
@@ -394,6 +452,63 @@ func loadOverrideObject(arg string) (map[string]any, error) {
 	}
 
 	return parseStrictJSONObject(raw)
+}
+
+func splitCommandArgs(raw string) ([]string, error) {
+	var (
+		args   []string
+		cur    strings.Builder
+		inArg  bool
+		quote  rune
+		escape bool
+	)
+	for _, r := range raw {
+		if escape {
+			cur.WriteRune(r)
+			inArg = true
+			escape = false
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+				continue
+			}
+			if quote == '"' && r == '\\' {
+				escape = true
+				continue
+			}
+			cur.WriteRune(r)
+			continue
+		}
+		switch r {
+		case '\\':
+			escape = true
+			inArg = true
+		case '\'', '"':
+			quote = r
+			inArg = true
+		case ' ', '\t', '\n', '\r':
+			if inArg {
+				args = append(args, cur.String())
+				cur.Reset()
+				inArg = false
+			}
+		default:
+			cur.WriteRune(r)
+			inArg = true
+		}
+	}
+	if escape {
+		return nil, errors.New("trailing backslash")
+	}
+	if quote != 0 {
+		return nil, errors.New("unterminated quote")
+	}
+	if inArg {
+		args = append(args, cur.String())
+	}
+	return args, nil
 }
 
 func parseStrictJSONObject(raw []byte) (map[string]any, error) {

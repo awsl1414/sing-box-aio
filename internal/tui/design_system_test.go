@@ -258,7 +258,7 @@ func TestActionMenuConfirmDialogAndFormFooterIsolation(t *testing.T) {
 	m.openActionMenu("快捷操作", "选择一项", "", []actionItem{
 		{Label: "重启服务", Desc: "平滑重启", Value: "restart"},
 		{Label: "查看日志", Desc: "最近输出", Value: "logs"},
-	}, func(v string) tea.Cmd {
+	}, func(m *Model, v string) tea.Cmd {
 		picked = v
 		return nil
 	})
@@ -282,7 +282,7 @@ func TestActionMenuConfirmDialogAndFormFooterIsolation(t *testing.T) {
 	// 安全确认框：危险操作默认 false，直接回车不触发 onConfirm。
 	confirmedHit := false
 	m.setNotice(noticeOK, "保留通知")
-	m.openConfirmDialog("确认删除规则", "删除后立即生效", "确认删除", "取消", "", false, func() tea.Cmd {
+	m.openConfirmDialog("确认删除规则", "删除后立即生效", "确认删除", "取消", "", false, func(m *Model) tea.Cmd {
 		confirmedHit = true
 		return nil
 	})
@@ -392,7 +392,7 @@ func TestBusySpinnerOnDemandWriteLockAndInitHook(t *testing.T) {
 	}
 
 	// busy 状态下驱动 Spinner、渲染居中进度卡片并拦截并发写操作。
-	m.beginBusy("正在执行一键初始化…", []string{"检测环境", "安装内核", "生成配置"})
+	m.beginWrite("正在执行一键初始化…", []string{"检测环境", "安装内核", "生成配置"})
 	m, cmd = updateWithCmd(m, spinner.TickMsg{})
 	if cmd == nil {
 		t.Fatalf("expected non-nil spinner tick cmd while busy")

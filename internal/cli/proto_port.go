@@ -93,6 +93,9 @@ func newProtoToggleCommand(opts *Options, enable bool) *cobra.Command {
 				err error
 			)
 			if enable {
+				if preferCDN && !randomPort {
+					return app.UsageError("invalid_flag_combination", "--cdn-port 需要配合 --random-port 使用", nil)
+				}
 				res, err = svc.ProtoEnable(cmd.Context(), args[0], service.ProtoEnableOptions{
 					Force:      force,
 					RandomPort: randomPort,
@@ -370,22 +373,43 @@ func newPortSetCommand(opts *Options) *cobra.Command {
 				if len(args) > 1 {
 					return app.UsageError("conflicting_args", "使用 --random 时不能同时指定端口号", nil)
 				}
+				if force {
+					return app.UsageError("invalid_flag_combination", "--force 不能与 --random 同时使用", nil)
+				}
 				res, err := opts.service().PortSetRandom(cmd.Context(), proto, preferCDN)
 				if err != nil {
 					return err
 				}
 				return writeOutput(cmd, opts, res, func(w io.Writer) error {
 					if res.Apply != nil {
-						_, _ = fmt.Fprintf(w, "设置随机端口 %s -> %d 已生效（config=%s, reload=%s, firewall=%v）\n",
-							res.Protocol, res.Port, res.Apply.ConfigPath, res.Apply.ReloadAction, res.Apply.FirewallSynced)
+						fwState := "未同步"
+						if res.Apply.FirewallSynced {
+							fwState = "已同步"
+						}
+						if _, err := fmt.Fprintf(w, "设置随机端口 %s -> %d 已生效（配置=%s, 重载=%s, 防火墙=%s）\n",
+							res.Protocol, res.Port, res.Apply.ConfigPath, res.Apply.ReloadAction, fwState); err != nil {
+							return err
+						}
+						for _, warn := range res.Apply.Warnings {
+							if _, err := fmt.Fprintf(w, "警告: %s\n", warn); err != nil {
+								return err
+							}
+						}
 					} else {
-						_, _ = fmt.Fprintf(w, "设置随机端口 %s -> %d 完成\n", res.Protocol, res.Port)
+						if _, err := fmt.Fprintf(w, "设置随机端口 %s -> %d 完成\n", res.Protocol, res.Port); err != nil {
+							return err
+						}
 					}
 					for _, warn := range res.Warnings {
-						_, _ = fmt.Fprintf(w, "警告: %s\n", warn)
+						if _, err := fmt.Fprintf(w, "警告: %s\n", warn); err != nil {
+							return err
+						}
 					}
 					return nil
 				})
+			}
+			if preferCDN {
+				return app.UsageError("invalid_flag_combination", "--cdn-port 需要配合 --random 使用", nil)
 			}
 			if len(args) < 2 {
 				return app.UsageError("missing_port", "请指定端口号，或使用 --random 自动分配空闲端口", nil)

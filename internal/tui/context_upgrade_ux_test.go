@@ -87,8 +87,8 @@ func TestDirectCheckUpdateFlowNoBlindChoiceForm(t *testing.T) {
 
 	var cmd tea.Cmd
 	m, cmd = clickZoneCenter(t, m, "core:check-update")
-	if cmd == nil || !m.busy {
-		t.Fatalf("clicking core:check-update should immediately start async check (busy=%v cmdNil=%v)", m.busy, cmd == nil)
+	if cmd == nil || !m.isBusy() {
+		t.Fatalf("clicking core:check-update should immediately start async check (busy=%v cmdNil=%v)", m.isBusy(), cmd == nil)
 	}
 	if m.form != nil {
 		t.Fatalf("clicking core:check-update must not open blind choice form before checking")
@@ -268,7 +268,7 @@ func TestSecondaryModalsContextSummaryCoverageAnd80x24Borders(t *testing.T) {
 		{"proto-edit", func() { m.openProtoEditForm(m.protocols[0]) }, m.protocols[0].DisplayName, "端口"},
 		{"cert-set-domain", func() { m.openCertSetDomainForm(testCert.Tag, testCert.Domain) }, "acme-main", "62 天"},
 		{"cert-bind", func() { m.openCertBindForm(testCert.Tag) }, "acme-main", "已绑定 2 项"},
-		{"route-preset", func() { m.openRoutePresetForm() }, "当前档位", "IP 策略"},
+		{"route-preset", func() { m.openQuickPresetMenu() }, "当前档位", "IP 策略"},
 		{"server-network", func() { m.openServerNetworkForm() }, "当前输出模式", "客户端 IPv6"},
 		{"sub-tls", func() { m.openSubTLSForm() }, "当前监听", "TLS:"},
 		{"confirm-cert-remove", func() { m.confirmCertRemove(testCert) }, "acme-main", "已绑定 2 项"},

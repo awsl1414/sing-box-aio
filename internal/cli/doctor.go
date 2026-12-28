@@ -23,11 +23,11 @@ func newDoctorCommand(opts *Options) *cobra.Command {
 		Short: "只读检查内核网络能力并执行双栈 ICMP/TCP 建连 P90 诊断",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if port < 0 || port > 65535 {
+			if port < 1 || port > 65535 {
 				return app.UsageError("invalid_port", fmt.Sprintf("端口无效: %d（必须为 1..65535）", port), nil)
 			}
-			if count < 0 {
-				return app.UsageError("invalid_count", fmt.Sprintf("探测次数无效: %d（必须为正整数）", count), nil)
+			if count < 1 || count > 50 {
+				return app.UsageError("invalid_count", fmt.Sprintf("探测次数无效: %d（必须为 1..50）", count), nil)
 			}
 			report, err := opts.service().Doctor(cmd.Context(), sys.DoctorOptions{
 				Peer:     strings.TrimSpace(peer),
