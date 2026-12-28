@@ -143,12 +143,16 @@ func newCertProviderCommand(opts *Options) *cobra.Command {
 			if strings.TrimSpace(provType) == "" {
 				return app.UsageError("missing_provider_type", "必须指定 --type（acme / cloudflare_origin_ca）", nil)
 			}
+			provChallenge := ""
+			if strings.ToLower(strings.TrimSpace(provType)) == "acme" {
+				provChallenge = challenge
+			}
 			res, err := opts.service().CertProviderAdd(cmd.Context(), state.CertProvider{
 				Tag:           args[0],
 				Type:          provType,
 				Domains:       strSliceTrimmed(domains),
 				KeyType:       keyType,
-				Challenge:     challenge,
+				Challenge:     provChallenge,
 				Email:         strings.TrimSpace(email),
 				DataDirectory: strings.TrimSpace(dataDir),
 				DNSProvider:   strings.TrimSpace(dnsProvider),
@@ -342,6 +346,38 @@ func newCertSyncCommand(opts *Options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			failedCount := 0
+			for _, r := range report.Results {
+				if r != nil && strings.TrimSpace(r.ErrorMessage) != "" {
+					failedCount++
+				}
+			}
+			if failedCount > 0 {
+				partErr := app.SystemError(
+					"cert_sync_partial_failed",
+					fmt.Sprintf("证书同步部分失败（失败 %d/%d）", failedCount, len(report.Results)),
+					nil,
+				)
+				if opts.JSON {
+					return &jsonErrorWithData{appErr: partErr, data: report}
+				}
+				w := cmd.OutOrStdout()
+				_, _ = fmt.Fprintf(w, "证书同步完成（数量=%d, 失败=%d, 已重载=%v, 告警已发=%d）\n",
+					len(report.Results), failedCount, report.Reloaded, report.AlertsSent)
+				for _, r := range report.Results {
+					if r == nil {
+						continue
+					}
+					status := "unchanged"
+					if r.ErrorMessage != "" {
+						status = "error: " + r.ErrorMessage
+					} else if r.Changed {
+						status = "updated"
+					}
+					_, _ = fmt.Fprintf(w, "  - %s: %s\n", r.Tag, status)
+				}
+				return partErr
+			}
 			return writeOutput(cmd, opts, report, func(w io.Writer) error {
 				_, _ = fmt.Fprintf(w, "证书同步完成（数量=%d, 已重载=%v, 告警已发=%d）\n",
 					len(report.Results), report.Reloaded, report.AlertsSent)
@@ -460,7 +496,7 @@ func newCertBindCommand(opts *Options) *cobra.Command {
 }
 
 func newCertSetDomainCommand(opts *Options) *cobra.Command {
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use:   "set-domain <tag> <domain>",
 		Short: "为托管证书绑定服务域名 (SNI) 并刷新订阅缓存",
 		Args:  exactArgs(2),
@@ -472,7 +508,6 @@ func newCertSetDomainCommand(opts *Options) *cobra.Command {
 			return writeApplyResult(cmd, opts, fmt.Sprintf("设置托管证书 %s 绑定域名 (SNI) -> %s", args[0], args[1]), res)
 		},
 	}
-	return markPrivilegeSystem(cmd)
 }
 
 func newCertRmCommand(opts *Options) *cobra.Command {

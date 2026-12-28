@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"os"
+	"os/signal"
 	"runtime"
+	"syscall"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
 	"github.com/awsl1414/sing-box-aio/internal/cli"
@@ -17,6 +19,9 @@ var (
 )
 
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	opts := &cli.Options{
 		BuildInfo: app.BuildInfo{
 			Version:   version,
@@ -31,6 +36,6 @@ func main() {
 			})
 		},
 	}
-	code := cli.Execute(context.Background(), opts, os.Args[1:], os.Stdout, os.Stderr)
+	code := cli.Execute(ctx, opts, os.Args[1:], os.Stdout, os.Stderr)
 	os.Exit(code)
 }

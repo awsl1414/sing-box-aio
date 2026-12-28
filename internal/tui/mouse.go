@@ -440,7 +440,7 @@ func (m Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// 分步部署进度卡片阻断一切切页与写操作。
-	if m.busy && len(m.busySteps) > 0 {
+	if m.isWriteBusy() && len(m.busySteps) > 0 {
 		return m, nil
 	}
 
@@ -479,7 +479,7 @@ func (m Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 
 	// 顶栏标签点击（busyWrite 期间屏蔽切页防并发状态错乱）。
 	if idx, isTab := parseIndexedZone(zone, "tab:"); isTab {
-		if m.busy && m.busyWrite {
+		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 			return m, m.clearNoticeLater()
 		}
@@ -535,7 +535,7 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// 部署控制台活跃时滚轮回看实时部署日志。
-	if m.busy && len(m.busySteps) > 0 {
+	if m.isWriteBusy() && len(m.busySteps) > 0 {
 		if delta < 0 {
 			m.busyLogVP.ScrollUp(wheelScrollLines)
 		} else {
@@ -575,12 +575,22 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		if hoverOK && (hoverZone == "route:sidebar" || strings.HasPrefix(hoverZone, "route:sub:")) {
 			m.routeSub = routeSubTab((int(m.routeSub) + delta + int(routeSubCount)) % int(routeSubCount))
 			m.routeCursor = 0
+			m.pageScroll[m.activeTab] = 0
+			m.syncViewports()
 			return m, nil
 		}
 		if n := m.routeListLen(); n > 0 {
 			m.routeCursor = moveCursor(m.routeCursor, delta, n)
+		} else {
+			m.scrollPageBy(delta * wheelScrollLines)
 		}
 	case viewSubscription:
+		ctx := m.layoutContext()
+		if !ctx.isWide && ((delta < 0 && m.subViewport.AtTop()) || (delta > 0 && m.subViewport.AtBottom())) {
+			if m.scrollPageBy(delta * wheelScrollLines) {
+				return m, nil
+			}
+		}
 		if delta < 0 {
 			m.subViewport.ScrollUp(wheelScrollLines)
 		} else {
@@ -589,6 +599,7 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 	case viewCore:
 		if hoverOK && (hoverZone == "core:sidebar" || strings.HasPrefix(hoverZone, "core:sub:")) {
 			m.coreSub = coreSubTab((int(m.coreSub) + delta + int(coreSubCount)) % int(coreSubCount))
+			m.pageScroll[m.activeTab] = 0
 			m.syncViewports()
 			if m.coreSub == coreSubLogs && m.logContent == "" {
 				return m, m.fetchLogsCmd()
@@ -599,12 +610,24 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.coreSub == coreSubLogs {
+			ctx := m.layoutContext()
+			if !ctx.isWide && ((delta < 0 && m.logViewport.AtTop()) || (delta > 0 && m.logViewport.AtBottom())) {
+				if m.scrollPageBy(delta * wheelScrollLines) {
+					return m, nil
+				}
+			}
 			if delta < 0 {
 				m.logViewport.ScrollUp(wheelScrollLines)
 			} else {
 				m.logViewport.ScrollDown(wheelScrollLines)
 			}
 		} else if m.coreSub == coreSubState {
+			ctx := m.layoutContext()
+			if !ctx.isWide && ((delta < 0 && m.coreOverride.AtTop()) || (delta > 0 && m.coreOverride.AtBottom())) {
+				if m.scrollPageBy(delta * wheelScrollLines) {
+					return m, nil
+				}
+			}
 			if delta < 0 {
 				m.coreOverride.ScrollUp(wheelScrollLines)
 			} else {
@@ -622,24 +645,28 @@ func (m Model) handleDashboardClick(zone string) (tea.Model, tea.Cmd) {
 		switch zone {
 		case "welcome:express":
 			m.welcomeCursor = 0
-			if m.busy && m.busyWrite {
+			if m.isWriteBusy() {
 				m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 				return m, m.clearNoticeLater()
 			}
 			return m, m.runInitCmd(service.InitOptions{})
 		case "welcome:custom":
 			m.welcomeCursor = 1
-			if m.busy && m.busyWrite {
+			if m.isWriteBusy() {
 				m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 				return m, m.clearNoticeLater()
 			}
 			return m, m.openInitForm()
 		case "welcome:doctor":
-			if m.busy {
+			if m.isBusy() {
 				return m, nil
 			}
 			return m, m.runDoctorCmd(sys.DoctorOptions{})
 		case "welcome:menu":
+			if m.isWriteBusy() {
+				m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+				return m, m.clearNoticeLater()
+			}
 			return m, m.openWelcomeActionMenu()
 		case "welcome:help":
 			m.toggleHelp()
@@ -655,21 +682,25 @@ func (m Model) handleDashboardClick(zone string) (tea.Model, tea.Cmd) {
 		m.switchActiveTab(viewSubscription)
 		return m, nil
 	case "dash:preset":
-		if m.busy && m.busyWrite {
+		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 			return m, m.clearNoticeLater()
 		}
 		return m, m.openQuickPresetMenu()
 	case "dash:reload":
-		if m.busy && m.busyWrite {
+		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 			return m, m.clearNoticeLater()
 		}
 		return m, m.reloadCoreCmd()
 	case "dash:menu":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openDashboardActionMenu()
 	case "dash:doctor":
-		if m.busy {
+		if m.isBusy() {
 			return m, nil
 		}
 		return m, m.runDoctorCmd(sys.DoctorOptions{})
@@ -682,6 +713,10 @@ func (m Model) handleProtocolsClick(zone string, isDouble bool) (tea.Model, tea.
 		if idx < len(m.protocols) {
 			m.protoCursor = idx
 			if isDouble {
+				if m.isWriteBusy() {
+					m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+					return m, m.clearNoticeLater()
+				}
 				return m, m.openProtocolActionMenu(m.protocols[idx])
 			}
 		}
@@ -689,21 +724,29 @@ func (m Model) handleProtocolsClick(zone string, isDouble bool) (tea.Model, tea.
 	}
 	switch zone {
 	case "proto:menu":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		if len(m.protocols) > 0 {
 			return m, m.openProtocolActionMenu(m.protocols[safeIndex(m.protoCursor, len(m.protocols))])
 		}
 	case "proto:toggle":
-		if m.busy && m.busyWrite {
+		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 			return m, m.clearNoticeLater()
 		}
 		return m, m.toggleSelectedProtocol()
 	case "proto:edit":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		if len(m.protocols) > 0 {
 			return m, m.openProtoEditForm(m.protocols[safeIndex(m.protoCursor, len(m.protocols))])
 		}
 	case "proto:randport":
-		if m.busy && m.busyWrite {
+		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 			return m, m.clearNoticeLater()
 		}
@@ -719,6 +762,10 @@ func (m Model) handleCertsClick(zone string, isDouble bool) (tea.Model, tea.Cmd)
 		if idx < len(m.certs) {
 			m.certCursor = idx
 			if isDouble {
+				if m.isWriteBusy() {
+					m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+					return m, m.clearNoticeLater()
+				}
 				return m, m.openCertActionMenu()
 			}
 		}
@@ -726,14 +773,30 @@ func (m Model) handleCertsClick(zone string, isDouble bool) (tea.Model, tea.Cmd)
 	}
 	switch zone {
 	case "cert:add":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openCertAddMenu()
 	case "cert:bind":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		selectedTag, _ := m.selectedCertTags()
 		return m, m.openCertBindForm(selectedTag)
 	case "cert:sync":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		_, managedTag := m.selectedCertTags()
 		return m, m.openCertSyncForm(managedTag)
 	case "cert:menu":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openCertActionMenu()
 	}
 	return m, nil
@@ -744,13 +807,15 @@ func (m Model) handleRoutingClick(zone string, isDouble bool) (tea.Model, tea.Cm
 		if idx < int(routeSubCount) {
 			m.routeSub = routeSubTab(idx)
 			m.routeCursor = 0
+			m.pageScroll[m.activeTab] = 0
+			m.syncViewports()
 		}
 		return m, nil
 	}
 	if strings.HasPrefix(zone, "route:preset:") {
 		preset := strings.TrimPrefix(zone, "route:preset:")
 		if preset != "" {
-			if m.busy && m.busyWrite {
+			if m.isWriteBusy() {
 				m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 				return m, m.clearNoticeLater()
 			}
@@ -765,6 +830,10 @@ func (m Model) handleRoutingClick(zone string, isDouble bool) (tea.Model, tea.Cm
 		if idx < m.routeListLen() {
 			m.routeCursor = idx
 			if isDouble {
+				if m.isWriteBusy() {
+					m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+					return m, m.clearNoticeLater()
+				}
 				return m, m.openRoutingActionMenu()
 			}
 		}
@@ -772,34 +841,58 @@ func (m Model) handleRoutingClick(zone string, isDouble bool) (tea.Model, tea.Cm
 	}
 	switch zone {
 	case "route:adblock":
-		if m.busy && m.busyWrite {
+		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 			return m, m.clearNoticeLater()
 		}
 		return m, m.toggleRouteAdblock()
 	case "route:final":
-		if m.busy && m.busyWrite {
+		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 			return m, m.clearNoticeLater()
 		}
 		return m, m.toggleRouteFinalPolicy()
 	case "route:ipmode":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openServerNetworkForm()
 	case "route:rs:sync":
-		if m.busy && m.busyWrite {
+		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 			return m, m.clearNoticeLater()
 		}
 		return m, m.runRulesetSync()
 	case "route:rs:source":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openRulesetProviderForm()
 	case "route:add":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openAddRouteItemForm()
 	case "route:warp":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openWARPForm()
 	case "route:tunnel":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openCloudflaredForm()
 	case "route:menu":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openRoutingActionMenu()
 	}
 	return m, nil
@@ -820,18 +913,22 @@ func (m Model) handleSubscriptionClick(zone string) (tea.Model, tea.Cmd) {
 	case "sub:qr-zoom":
 		return m, m.openQRModal()
 	case "sub:preset":
-		if m.busy && m.busyWrite {
+		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 			return m, m.clearNoticeLater()
 		}
 		return m, m.openQuickPresetMenu()
 	case "sub:push":
-		if m.busy && m.busyWrite {
+		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 			return m, m.clearNoticeLater()
 		}
 		return m, m.pushSubscriptionFromSubView()
 	case "sub:menu":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openSubscriptionActionMenu()
 	}
 	return m, nil
@@ -841,6 +938,7 @@ func (m Model) handleCoreClick(zone string) (tea.Model, tea.Cmd) {
 	if idx, ok := parseIndexedZone(zone, "core:sub:"); ok {
 		if idx < int(coreSubCount) {
 			m.coreSub = coreSubTab(idx)
+			m.pageScroll[m.activeTab] = 0
 			m.syncViewports()
 			if m.coreSub == coreSubLogs && m.logContent == "" {
 				return m, m.fetchLogsCmd()
@@ -853,7 +951,7 @@ func (m Model) handleCoreClick(zone string) (tea.Model, tea.Cmd) {
 	}
 	switch zone {
 	case "core:reload":
-		if m.busy && m.busyWrite {
+		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 			return m, m.clearNoticeLater()
 		}
@@ -862,7 +960,7 @@ func (m Model) handleCoreClick(zone string) (tea.Model, tea.Cmd) {
 			return err
 		})
 	case "core:restart":
-		if m.busy && m.busyWrite {
+		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 			return m, m.clearNoticeLater()
 		}
@@ -871,7 +969,7 @@ func (m Model) handleCoreClick(zone string) (tea.Model, tea.Cmd) {
 			return err
 		})
 	case "core:check":
-		if m.busy && m.busyWrite {
+		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
 			return m, m.clearNoticeLater()
 		}
@@ -879,25 +977,47 @@ func (m Model) handleCoreClick(zone string) (tea.Model, tea.Cmd) {
 			return m.svc.CoreCheck(ctx, "")
 		})
 	case "core:upgrade":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openCoreInstallForm()
 	case "core:check-update":
 		return m, m.runSelfUpdateCheckCmd(selfupdate.CheckOptions{})
 	case "core:version-switch":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openCoreVersionSwitchForm()
 	case "core:logs":
 		m.coreSub = coreSubLogs
+		m.pageScroll[m.activeTab] = 0
+		m.syncViewports()
 		return m, m.fetchLogsCmd()
 	case "core:logs:wrap":
 		m.logRawMode = !m.logRawMode
 		m.applyLogViewportContent()
 		return m, nil
 	case "core:api":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openCoreAPIForm()
 	case "core:export":
 		return m, m.openStateExportForm()
 	case "core:override":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openOverrideEditForm()
 	case "core:menu":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
 		return m, m.openCoreActionMenu()
 	}
 	return m, nil

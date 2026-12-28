@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
+	"github.com/awsl1414/sing-box-aio/internal/cert"
 	"github.com/awsl1414/sing-box-aio/internal/render"
 	"github.com/awsl1414/sing-box-aio/internal/service"
 	"github.com/awsl1414/sing-box-aio/internal/state"
@@ -33,7 +33,7 @@ func (m Model) updateDashboard(key string) (tea.Model, tea.Cmd) {
 			}
 			return m, m.openInitForm()
 		case "d":
-			if m.busy {
+			if m.isBusy() {
 				return m, nil
 			}
 			return m, m.runDoctorCmd(sys.DoctorOptions{})
@@ -57,7 +57,7 @@ func (m Model) updateDashboard(key string) (tea.Model, tea.Cmd) {
 	case "c":
 		return m, m.copySubscriptionFromDashboard()
 	case "d":
-		if m.busy {
+		if m.isBusy() {
 			return m, nil
 		}
 		return m, m.runDoctorCmd(sys.DoctorOptions{})
@@ -79,7 +79,7 @@ func (m *Model) openWelcomeActionMenu() tea.Cmd {
 			{Label: "只读网络体检", Desc: "检测网络与加速能力（不改动配置）", Value: "doctor"},
 			{Label: "指定目标网络体检", Desc: "对指定域名或 IP 进行连通探测", Value: "doctor_form"},
 		},
-		func(action string) tea.Cmd {
+		func(m *Model, action string) tea.Cmd {
 			switch action {
 			case "quick_init":
 				return m.runInitCmd(service.InitOptions{})
@@ -124,11 +124,10 @@ func (m *Model) openDashboardActionMenu() tea.Cmd {
 			{Label: "指定目标网络体检", Desc: "填写目标地址与端口执行连通探测", Value: "doctor_form"},
 			{Label: "重新部署向导", Desc: "打开自定义部署表单（可选覆盖配置）", Value: "reinit"},
 		},
-		func(action string) tea.Cmd {
+		func(m *Model, action string) tea.Cmd {
 			switch action {
 			case "sub":
-				m.activeTab = viewSubscription
-				m.refreshSubPreview()
+				m.switchActiveTab(viewSubscription)
 				return nil
 			case "preset":
 				return m.openQuickPresetMenu()
@@ -148,21 +147,16 @@ func (m *Model) openDashboardActionMenu() tea.Cmd {
 }
 
 func (m *Model) runDoctorCmd(opts sys.DoctorOptions) tea.Cmd {
-	alreadyBusy := m.busy
-	m.busy = true
-	m.busyWrite = false
-	m.busyLabel = "正在执行只读网络体检..."
-	m.busySteps = nil
-	m.busyStartedAt = time.Now()
+	tick := m.beginRead("正在执行只读网络体检...")
 	svc := m.svc
 	work := func() tea.Msg {
 		report, err := svc.Doctor(context.Background(), opts)
 		return doctorLoadedMsg{report: report, err: err}
 	}
-	if alreadyBusy {
-		return work
+	if tick != nil {
+		return tea.Batch(tick, work)
 	}
-	return tea.Batch(m.spinner.Tick, work)
+	return work
 }
 
 func (m *Model) openDoctorForm() tea.Cmd {
@@ -176,7 +170,7 @@ func (m *Model) openDoctorForm() tea.Cmd {
 			helpID: helpFormDefault,
 			width:  m.width,
 			isDark: m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				port, _ := strconv.Atoi(strings.TrimSpace(portStr))
 				count, _ := strconv.Atoi(strings.TrimSpace(countStr))
 				return m.runDoctorCmd(sys.DoctorOptions{
@@ -202,7 +196,7 @@ func (m *Model) runInitCmd(opts service.InitOptions) tea.Cmd {
 func (m *Model) runInitCmdWithNotes(opts service.InitOptions, preWarnings []string) tea.Cmd {
 	steps := make([]string, len(service.InitProgressSteps))
 	copy(steps, service.InitProgressSteps[:])
-	tick := m.beginBusy("正在执行一键部署…", steps)
+	tick := m.beginWrite("正在执行一键部署…", steps)
 	ch := make(chan service.ProgressEvent, progressChanBufSize)
 	m.progressCh = ch
 	svc := m.svc
@@ -250,7 +244,7 @@ func (m *Model) openInitForm() tea.Cmd {
 	enableSubServer := true
 	showAdvanced := false
 
-	sni := "www.bing.com"
+	sni := cert.DefaultSelfSignedSNI
 	vlessPort := ""
 	hy2Port := ""
 	anytlsPort := ""
@@ -272,7 +266,7 @@ func (m *Model) openInitForm() tea.Cmd {
 		newFormGroup(
 			huh.NewInput().
 				Title("伪装域名（一般无需修改）").
-				Placeholder("www.bing.com").
+				Placeholder(cert.DefaultSelfSignedSNI).
 				Value(&sni),
 			huh.NewInput().
 				Title("VLESS-Reality 端口（TCP）").
@@ -301,7 +295,7 @@ func (m *Model) openInitForm() tea.Cmd {
 		newFormGroup(
 			huh.NewInput().
 				Title("自定义 DNS64 地址（选填）").
-				Placeholder("留空使用默认 2a00:1098:2b::1").
+				Placeholder("留空使用默认 " + sys.DefaultNAT64DNS).
 				Value(&nat64DNS),
 		).Title("第 2 步 · IPv6 兼容解析器").WithHideFunc(func() bool {
 			return !showAdvanced || !enableNAT64
@@ -322,7 +316,7 @@ func (m *Model) openInitForm() tea.Cmd {
 			helpID: helpFormInit,
 			width:  m.width,
 			isDark: m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				opts := service.InitOptions{
 					Force:            !m.uninitialized && forceOverwrite,
 					HostnameTag:      strings.TrimSpace(hostname),
@@ -384,7 +378,7 @@ func (m *Model) openInitPortConflictMenu(opts service.InitOptions, conflicts []s
 				Value: "cancel",
 			},
 		},
-		func(action string) tea.Cmd {
+		func(m *Model, action string) tea.Cmd {
 			// 通过 Msg 回到 Model.Update 的最新值副本上执行，避免闭包捕获旧的模型指针。
 			return func() tea.Msg {
 				return initPortConflictActionMsg{
@@ -443,7 +437,7 @@ func (m *Model) openInitPortEditForm(opts service.InitOptions, conflicts []servi
 			helpID: helpFormInit,
 			width:  m.width,
 			isDark: m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				next := opts
 				next.AutoResolvePorts = false
 				if p, err := strconv.Atoi(strings.TrimSpace(vlessStr)); err == nil && p > 0 {

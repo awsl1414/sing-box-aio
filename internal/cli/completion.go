@@ -19,11 +19,23 @@ func newCompletionCommand() *cobra.Command {
 			out := cmd.OutOrStdout()
 			switch args[0] {
 			case "bash":
-				return root.GenBashCompletionV2(out, true)
+				if err := root.GenBashCompletionV2(out, true); err != nil {
+					return err
+				}
+				_, err := fmt.Fprint(out, "\n# Register completion for sbaio alias\ncomplete -o default -F __start_sing-box-aio sbaio\n")
+				return err
 			case "zsh":
-				return root.GenZshCompletion(out)
+				if err := root.GenZshCompletion(out); err != nil {
+					return err
+				}
+				_, err := fmt.Fprint(out, "\n# Register completion for sbaio alias\ncompdef _sing-box-aio sbaio\n")
+				return err
 			case "fish":
-				return root.GenFishCompletion(out, true)
+				if err := root.GenFishCompletion(out, true); err != nil {
+					return err
+				}
+				_, err := fmt.Fprint(out, "\n# Register completion for sbaio alias\ncomplete -c sbaio -w sing-box-aio\n")
+				return err
 			default:
 				return app.UsageError(
 					"unsupported_shell",

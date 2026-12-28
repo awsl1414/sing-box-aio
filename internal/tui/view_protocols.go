@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
@@ -77,7 +76,7 @@ func (m *Model) openProtocolReadinessGuide(p service.ProtocolSummary) tea.Cmd {
 					Value: "cancel",
 				},
 			},
-			func(choice string) tea.Cmd {
+			func(m *Model, choice string) tea.Cmd {
 				if choice == "go_certs" {
 					return func() tea.Msg {
 						return switchTabMsg{tab: viewCerts}
@@ -166,7 +165,7 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 		"包含中低频调优与高危凭据重置（常用操作已直出）",
 		helpProtocols,
 		items,
-		func(action string) tea.Cmd {
+		func(m *Model, action string) tea.Cmd {
 			switch action {
 			case "toggle":
 				if !p.Enabled && !p.Ready {
@@ -190,7 +189,7 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 					"取消",
 					helpFormProtocol,
 					false,
-					func() tea.Cmd {
+					func(m *Model) tea.Cmd {
 						return m.runAction("正在重置 "+p.DisplayName+" 凭据...", "已重置 "+p.DisplayName+" 凭据", true, func(ctx context.Context) error {
 							_, err := m.svc.ProtoResetUUID(ctx, p.Name)
 							return err
@@ -209,22 +208,17 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 }
 
 func (m *Model) runSNIProbeCmd(p service.ProtocolSummary) tea.Cmd {
-	alreadyBusy := m.busy
-	m.busy = true
-	m.busyWrite = false
-	m.busyLabel = "正在实测推荐伪装域名 (SNI)..."
-	m.busySteps = nil
-	m.busyStartedAt = time.Now()
+	tick := m.beginRead("正在实测推荐伪装域名 (SNI)...")
 	svc := m.svc
 	display := p.DisplayName
 	work := func() tea.Msg {
 		results, err := svc.CheckRealitySNI(context.Background(), nil)
 		return sniProbeLoadedMsg{protoDisplay: display, results: results, err: err}
 	}
-	if alreadyBusy {
-		return work
+	if tick != nil {
+		return tea.Batch(tick, work)
 	}
-	return tea.Batch(m.spinner.Tick, work)
+	return work
 }
 
 func (m *Model) openSNIProbeResultMenu(protoDisplay string, results []sys.SNIProbeResult) tea.Cmd {
@@ -272,7 +266,7 @@ func (m *Model) openSNIProbeResultMenu(protoDisplay string, results []sys.SNIPro
 		desc,
 		helpProtocols,
 		items,
-		func(choice string) tea.Cmd {
+		func(m *Model, choice string) tea.Cmd {
 			if choice == "" || choice == "__cancel__" {
 				return nil
 			}
@@ -363,6 +357,8 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 	cdnAddrs := ""
 	obfsType := ""
 	obfsPass := ""
+	obfsMinStr := ""
+	obfsMaxStr := ""
 	hopMax := ""
 	bbrProfile := ""
 	upMbpsStr := "0"
@@ -390,6 +386,12 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 			password = pr.Hysteria2.Password
 			obfsType = pr.Hysteria2.Obfs.Type
 			obfsPass = pr.Hysteria2.Obfs.Password
+			if pr.Hysteria2.Obfs.MinPacketSize > 0 {
+				obfsMinStr = strconv.Itoa(pr.Hysteria2.Obfs.MinPacketSize)
+			}
+			if pr.Hysteria2.Obfs.MaxPacketSize > 0 {
+				obfsMaxStr = strconv.Itoa(pr.Hysteria2.Obfs.MaxPacketSize)
+			}
 			hopMax = pr.Hysteria2.HopIntervalMax
 			bbrProfile = pr.Hysteria2.BBRProfile
 			upMbpsStr = strconv.Itoa(pr.Hysteria2.UpMbps)
@@ -460,6 +462,8 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 				huh.NewOption("gecko（仅 sing-box 1.14+，Clash/Mihomo 不支持）", "gecko"),
 			).Value(&obfsType),
 			huh.NewInput().Title("混淆密码").EchoMode(huh.EchoModePassword).Value(&obfsPass),
+			huh.NewInput().Title("gecko 最小包长（留空或 0 使用默认）").Value(&obfsMinStr).Validate(validateOptionalInt("gecko 最小包长", 0)),
+			huh.NewInput().Title("gecko 最大包长（留空或 0 使用默认）").Value(&obfsMaxStr).Validate(validateOptionalInt("gecko 最大包长", 0)),
 			huh.NewInput().Title("端口跳跃最大间隔（如 60s）").Value(&hopMax),
 			huh.NewSelect[string]().Title("拥塞控制档位 (BBR)").Options(
 				huh.NewOption("standard（均衡）", "standard"),
@@ -574,7 +578,7 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 			helpID:  helpFormProtocol,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				port, _ := strconv.Atoi(strings.TrimSpace(portStr))
 				opts := service.ProtoSetOptions{
 					Port:   &port,
@@ -588,10 +592,14 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 				case "hysteria2":
 					upVal, _ := strconv.Atoi(strings.TrimSpace(upMbpsStr))
 					downVal, _ := strconv.Atoi(strings.TrimSpace(downMbpsStr))
+					minPkt, _ := strconv.Atoi(strings.TrimSpace(obfsMinStr))
+					maxPkt, _ := strconv.Atoi(strings.TrimSpace(obfsMaxStr))
 					opts.Password = &password
 					opts.CertRef = &certRef
 					opts.ObfsType = &obfsType
 					opts.ObfsPassword = &obfsPass
+					opts.ObfsMinPacketSize = &minPkt
+					opts.ObfsMaxPacketSize = &maxPkt
 					opts.HopIntervalMax = &hopMax
 					opts.BBRProfile = &bbrProfile
 					opts.UpMbps = &upVal
@@ -676,7 +684,7 @@ func (m *Model) openPortHopAddForm(p service.ProtocolSummary) tea.Cmd {
 			helpID:  helpFormProtocol,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				return m.runAction("正在添加端口...", "已添加跳跃/复用端口 "+spec, true, func(ctx context.Context) error {
 					_, err := m.svc.PortHopAdd(ctx, p.Name, spec)
 					return err
@@ -703,7 +711,7 @@ func (m *Model) openPortHopDelForm(p service.ProtocolSummary) tea.Cmd {
 			helpID:  helpFormProtocol,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
-			onSubmit: func() tea.Cmd {
+			onSubmit: func(m *Model) tea.Cmd {
 				return m.runAction("正在移除端口...", "已移除跳跃/复用端口 "+spec, true, func(ctx context.Context) error {
 					_, err := m.svc.PortHopDel(ctx, p.Name, spec)
 					return err

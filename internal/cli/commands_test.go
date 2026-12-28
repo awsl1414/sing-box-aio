@@ -112,8 +112,12 @@ func (m *cliFakeSvcMgr) Remove(_ context.Context, name string) error {
 	delete(m.statuses, name)
 	return nil
 }
-func (m *cliFakeSvcMgr) Logs(_ context.Context, name string, lines int, _ bool) (string, error) {
+func (m *cliFakeSvcMgr) Logs(_ context.Context, name string, lines int) (string, error) {
 	return fmt.Sprintf("fake logs for %s (lines=%d)\n", name, lines), nil
+}
+func (m *cliFakeSvcMgr) StreamLogs(_ context.Context, name string, lines int, stdout, _ io.Writer) error {
+	_, err := fmt.Fprintf(stdout, "stream logs for %s (lines=%d)\n", name, lines)
+	return err
 }
 
 type cliFakeSchedMgr struct {
@@ -364,7 +368,7 @@ func TestProtoAndPortCommands(t *testing.T) {
 	mustOK(t, code, out, errOut, "proto set hysteria2")
 
 	code, out, errOut = env.exec("proto", "set", "naive",
-		"--username", "bob", "--password", "npw", "--quic=true", "--port", "48445")
+		"--username", "bob", "--password", "npw", "--quic=true", "--port", "18446")
 	mustOK(t, code, out, errOut, "proto set naive")
 
 	code, out, errOut = env.exec("proto", "set", "shadowtls_ss2022",

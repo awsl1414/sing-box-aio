@@ -185,7 +185,7 @@ func TestSubscriptionPreviewWrapEmojiAndRawCopy(t *testing.T) {
 	}, "\n")
 	statePath, svc, _, _ := newTestFixture(t, true)
 	m := NewModel(Options{StatePath: statePath, Service: svc})
-	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 80, Height: 28})
 	m = loadSnapshot(t, m)
 	m.activeTab = viewSubscription
 	m.subFmt = subFmtURI

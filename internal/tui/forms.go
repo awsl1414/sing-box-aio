@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -40,7 +41,7 @@ type activeFormOptions struct {
 	kind     formKind
 	width    int
 	isDark   bool
-	onSubmit func() tea.Cmd
+	onSubmit func(*Model) tea.Cmd
 }
 
 type activeForm struct {
@@ -50,7 +51,7 @@ type activeForm struct {
 	helpID   string
 	kind     formKind
 	form     *huh.Form
-	onSubmit func() tea.Cmd
+	onSubmit func(*Model) tea.Cmd
 
 	// 自研轻量可点击动作菜单状态（formKindActionMenu）。
 	menuItems      []actionItem
@@ -58,14 +59,14 @@ type activeForm struct {
 	menuCursor     int
 	menuOffset     int
 	menuMaxVisible int
-	menuSelect     func(string) tea.Cmd
+	menuSelect     func(*Model, string) tea.Cmd
 
 	// 自研轻量可点击安全确认框状态（formKindConfirm）。
 	confirmDesc   string
 	confirmYes    string
 	confirmNo     string
 	confirmValue  bool
-	confirmAction func() tea.Cmd
+	confirmAction func(*Model) tea.Cmd
 
 	// 共享极性指针供 huh.ThemeFunc 动态读取，规避 Confirm.WithTheme 仅首次生效限制。
 	themeDark *bool
@@ -83,16 +84,13 @@ type activeForm struct {
 	lastFormTotal int
 	lastFormVis   int
 
-	// 打开该弹窗时的 Model 指针，用于在值接收者 Update 复制后回收闭包内写入的新弹窗与 busy 状态。
-	owner *Model
-
 	triggerKey    string
 	openedAt      time.Time
 	sawNonTrigger bool
 	burstDropped  bool
 }
 
-func newActiveForm(title, hint string, width int, onSubmit func() tea.Cmd, groups ...*huh.Group) *activeForm {
+func newActiveForm(title, hint string, width int, onSubmit func(*Model) tea.Cmd, groups ...*huh.Group) *activeForm {
 	return newActiveFormWithOptions(activeFormOptions{
 		title:    title,
 		hint:     hint,
@@ -179,13 +177,6 @@ func (m *Model) openForm(af *activeForm) tea.Cmd {
 	return m.openFormFromKey(af, m.lastKey)
 }
 
-func (m *Model) openFormWithHelp(af *activeForm, helpID string) tea.Cmd {
-	if af != nil && helpID != "" {
-		af.helpID = helpID
-	}
-	return m.openForm(af)
-}
-
 func (m *Model) openFormFromKey(af *activeForm, triggerKey string) tea.Cmd {
 	if af == nil {
 		return nil
@@ -197,22 +188,26 @@ func (m *Model) openFormFromKey(af *activeForm, triggerKey string) tea.Cmd {
 	if af.mouse != nil {
 		af.mouse.setZones(m.zones)
 	}
-	af.owner = m
+	if af.form != nil {
+		af.form.UpdateFieldPositions()
+	}
 	af.triggerKey = triggerKey
 	af.openedAt = time.Now()
 	af.sawNonTrigger = false
 	af.burstDropped = false
 	m.form = af
-	return af.init()
+	cmd := af.init()
+	af.syncStandardScroll(m.theme, m.zones, formWidthForWindow(m.width), m.availBodyHeight())
+	return cmd
 }
 
 // openActionMenu 打开统一中文动作菜单（自研可点击列表，支持鼠标单击/滚轮、1-9 快选与 Esc 取消）。
-func (m *Model) openActionMenu(title, desc, helpID string, items []actionItem, onSelect func(string) tea.Cmd) tea.Cmd {
+func (m *Model) openActionMenu(title, desc, helpID string, items []actionItem, onSelect func(*Model, string) tea.Cmd) tea.Cmd {
 	return m.openActionMenuWithContext(title, "", desc, helpID, items, onSelect)
 }
 
 // openActionMenuWithContext 打开顶部带现状摘要条的动作菜单。
-func (m *Model) openActionMenuWithContext(title, contextText, desc, helpID string, items []actionItem, onSelect func(string) tea.Cmd) tea.Cmd {
+func (m *Model) openActionMenuWithContext(title, contextText, desc, helpID string, items []actionItem, onSelect func(*Model, string) tea.Cmd) tea.Cmd {
 	if len(items) == 0 {
 		m.setNotice(noticeWarn, "当前没有可执行的操作")
 		return nil
@@ -254,12 +249,12 @@ func newConfirmField(title, affirmative, negative string, value *bool) *huh.Conf
 }
 
 // openConfirmDialog 打开统一中文安全确认框（自研可点击左对齐双按钮），危险操作请传 defaultYes=false。
-func (m *Model) openConfirmDialog(title, desc, affirmativeLabel, negativeLabel, helpID string, defaultYes bool, onConfirm func() tea.Cmd) tea.Cmd {
+func (m *Model) openConfirmDialog(title, desc, affirmativeLabel, negativeLabel, helpID string, defaultYes bool, onConfirm func(*Model) tea.Cmd) tea.Cmd {
 	return m.openConfirmDialogWithContext(title, "", desc, affirmativeLabel, negativeLabel, helpID, defaultYes, onConfirm)
 }
 
 // openConfirmDialogWithContext 打开顶部带现状摘要条的安全确认框，危险操作请传 defaultYes=false。
-func (m *Model) openConfirmDialogWithContext(title, contextText, desc, affirmativeLabel, negativeLabel, helpID string, defaultYes bool, onConfirm func() tea.Cmd) tea.Cmd {
+func (m *Model) openConfirmDialogWithContext(title, contextText, desc, affirmativeLabel, negativeLabel, helpID string, defaultYes bool, onConfirm func(*Model) tea.Cmd) tea.Cmd {
 	if helpID == "" {
 		helpID = helpConfirmDialog
 	}
@@ -339,17 +334,18 @@ func (m *Model) updateForm(msg tea.Msg) tea.Cmd {
 	}
 	switch m.form.form.State {
 	case huh.StateCompleted:
-		owner := m.form.owner
 		submit := m.form.onSubmit
 		m.form = nil
 		if submit != nil {
-			return m.invokeModalCallback(owner, submit)
+			return submit(m)
 		}
 		return cmd
 	case huh.StateAborted:
 		m.form = nil
 		return cmd
 	default:
+		m.form.form.UpdateFieldPositions()
+		m.form.syncStandardScroll(m.theme, m.zones, formWidthForWindow(m.width), m.availBodyHeight())
 		return cmd
 	}
 }
@@ -454,8 +450,16 @@ func validateJSONObject(s string) error {
 		return nil
 	}
 	var obj map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	if err := dec.Decode(&obj); err != nil {
 		return fmt.Errorf("JSON 对象解析失败: %w", err)
+	}
+	if obj == nil {
+		return errors.New("JSON 覆写必须为对象（{}），不能为 null")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return errors.New("JSON 覆写不能包含多余的尾随内容")
 	}
 	return nil
 }

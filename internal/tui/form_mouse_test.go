@@ -299,7 +299,7 @@ func TestFormSelectMouseClickAndValidationSubmit(t *testing.T) {
 		title:  "Select 与提交校验测试",
 		width:  100,
 		isDark: true,
-		onSubmit: func() tea.Cmd {
+		onSubmit: func(m *Model) tea.Cmd {
 			submitted = true
 			chosen = choice
 			return nil

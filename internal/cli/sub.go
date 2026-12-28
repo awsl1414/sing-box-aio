@@ -58,7 +58,7 @@ func newSubShowCommand(opts *Options) *cobra.Command {
 				renderOpts.ClientIPv6 = &v
 			}
 			if renderOpts.PublicBaseURL == "" {
-				renderOpts.PublicBaseURL = strings.TrimSpace(st.Subscription.Server.PublicURL)
+				renderOpts.PublicBaseURL = service.ResolveSubscriptionBaseURL(st)
 			}
 
 			fmtName := normalizeSubFormat(format)
