@@ -28,13 +28,15 @@ func RenderClientSingBox(st *state.State, opts ClientRenderOptions) ([]byte, err
 		return nil, err
 	}
 
+	ipv6Enabled := isClientIPv6Enabled(st, opts)
+
 	cfg := map[string]any{
 		"$schema": SingBoxSchemaURL,
 		"log": map[string]any{
 			"level":     "info",
 			"timestamp": true,
 		},
-		"dns": buildClientSingBoxDNS(st),
+		"dns": buildClientSingBoxDNS(st, ipv6Enabled),
 		"http_clients": []map[string]any{
 			{
 				// sing-box 1.14.11 run 拒绝指向空 direct 出站的 detour，省略即走默认直连拨号。
@@ -45,7 +47,7 @@ func RenderClientSingBox(st *state.State, opts ClientRenderOptions) ([]byte, err
 				"detour": ClientGroupProxy,
 			},
 		},
-		"inbounds":     buildClientSingBoxInbounds(st),
+		"inbounds":     buildClientSingBoxInbounds(ipv6Enabled),
 		"outbounds":    outbounds,
 		"route":        buildClientSingBoxRoute(st, resolvedSets),
 		"experimental": buildClientSingBoxExperimental(),
@@ -58,7 +60,7 @@ func RenderClientSingBox(st *state.State, opts ClientRenderOptions) ([]byte, err
 	return append(raw, '\n'), nil
 }
 
-func buildClientSingBoxInbounds(st *state.State) []map[string]any {
+func buildClientSingBoxInbounds(ipv6Enabled bool) []map[string]any {
 	tunAddrs := []string{"172.19.0.1/30"}
 	// 排除私网与非物理组网网段，防止 auto_detect_interface 将内网/VPN 流量强绑至物理默认网卡；
 	// 刻意跳过 172.19.0.0/16 与 fc00::/7 整体，避开 TUN 自身地址及 FakeIP 网段。
@@ -72,7 +74,7 @@ func buildClientSingBoxInbounds(st *state.State) []map[string]any {
 		"172.24.0.0/13",
 		"192.168.0.0/16",
 	}
-	if isClientIPv6Enabled(st) {
+	if ipv6Enabled {
 		tunAddrs = append(tunAddrs, "fdfe:dcba:9876::1/126")
 		excludeAddrs = append(excludeAddrs, "fe80::/10", "fd7a:115c:a1e0::/48")
 	}
@@ -96,16 +98,10 @@ func buildClientSingBoxInbounds(st *state.State) []map[string]any {
 	}
 }
 
-func buildClientSingBoxDNS(st *state.State) map[string]any {
-	ipv6Enabled := isClientIPv6Enabled(st)
+func buildClientSingBoxDNS(st *state.State, ipv6Enabled bool) map[string]any {
 	rules := []map[string]any{
 		{
 			"rule_set": []string{"private"},
-			"action":   "route",
-			"server":   "dns-local",
-		},
-		{
-			"rule_set": []string{ClientFakeIPRulesetTag},
 			"action":   "route",
 			"server":   "dns-local",
 		},
@@ -116,6 +112,19 @@ func buildClientSingBoxDNS(st *state.State) map[string]any {
 			"action":   "reject",
 		})
 	}
+	// 纯 IPv4 客户端直接对非私网 AAAA 返回空 NOERROR，阻断应用拿到公网 IPv6 后在无 IPv6 网卡上超时黑洞。
+	if !ipv6Enabled {
+		rules = append(rules, map[string]any{
+			"query_type": []string{"AAAA"},
+			"action":     "predefined",
+			"rcode":      "NOERROR",
+		})
+	}
+	rules = append(rules, map[string]any{
+		"rule_set": []string{ClientFakeIPRulesetTag},
+		"action":   "route",
+		"server":   "dns-local",
+	})
 	fakeIPQueryTypes := []string{"A"}
 	if ipv6Enabled {
 		fakeIPQueryTypes = []string{"A", "AAAA"}

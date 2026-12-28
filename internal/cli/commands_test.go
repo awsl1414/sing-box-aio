@@ -797,8 +797,19 @@ func TestSubShowAllFormatsAndIntegrations(t *testing.T) {
 	}
 	code, out, errOut = env.exec("sub", "show", "--format", "mihomo")
 	mustOK(t, code, out, errOut, "sub show mihomo")
-	if !strings.Contains(out, "proxies:") || !strings.Contains(out, "rule-providers:") {
+	if !strings.Contains(out, "proxies:") || !strings.Contains(out, "rule-providers:") || !strings.Contains(out, "fake-ip-range: 198.18.0.1/16") {
 		t.Fatalf("mihomo output unexpected:\n%s", out)
+	}
+	// 单次 --ipv6=false 覆写仅作用于本次输出，不修改 state.json。
+	code, out, errOut = env.exec("sub", "show", "--format", "mihomo", "--ipv6=false")
+	mustOK(t, code, out, errOut, "sub show mihomo --ipv6=false")
+	if !strings.Contains(out, "ipv6: false") {
+		t.Fatalf("mihomo --ipv6=false missing ipv6: false:\n%s", out)
+	}
+	code, out, errOut = env.exec("sub", "show", "--format", "sbox", "--ipv6=false")
+	mustOK(t, code, out, errOut, "sub show sbox --ipv6=false")
+	if strings.Contains(out, "fdfe:dcba:9876::1/126") || !strings.Contains(out, `"rcode": "NOERROR"`) {
+		t.Fatalf("sbox --ipv6=false unexpected:\n%s", out)
 	}
 	code, out, errOut = env.exec("sub", "show", "--format", "base64")
 	mustOK(t, code, out, errOut, "sub show base64")

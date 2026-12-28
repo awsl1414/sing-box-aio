@@ -311,8 +311,8 @@ sbaio                                   # TTY 进入 TUI；非 TTY 输出帮助�
 ### 5.3 独立订阅守护服务（`internal/subserver/`）
 - 以独立 `systemd` 或 OpenRC 服务运行，支持 `SIGHUP` 热重载。
 - 路由（未匹配路径统一返回 `404`）：
-  - `GET /sub/<token>`：按 `User-Agent` 协商返回 Sing-box JSON、Mihomo YAML 或 Base64 URI；
-  - `GET /sub/<token>/{singbox.json|mihomo.yaml|links.txt|base64.txt}`：显式格式；
+  - `GET /sub/<token>`：按 `User-Agent` 协商返回 Sing-box JSON、Mihomo YAML 或 Base64 URI（支持 `?format=` 与按设备覆写 `?ipv6=true|false` / `?client_ipv6=true|false`）；
+  - `GET /sub/<token>/{singbox.json|mihomo.yaml|links.txt|base64.txt}`：显式格式（同样支持 `?ipv6=true|false` 按设备覆写客户端 TUN/DNS IPv6，不影响服务端全局设置与其他双栈设备）；
   - `GET /rules/<token>/<name>.{srs|mrs}`：自托管本地规则集缓存分发（支持 `ETag` 协商）。
 - 支持 `none`、`self_signed`/`cert_ref` 原生 HTTPS 与 `behind_proxy` 反代模式。
 
@@ -328,7 +328,7 @@ sbaio                                   # TTY 进入 TUI；非 TTY 输出帮助�
 ### 5.6 双端分流规则、同源规则集与无环出口（`internal/routing/` & `internal/state/validate.go`）
 - 以逻辑规则名对称映射 `dustinwin`（默认）/ `metacubex`（缺失条目如 `fakeip-filter` 显式回退至 `dustinwin` 防静默 404）/ `custom` 的 `.srs` 与 `.mrs` 地址。
 - 客户端三档预设统一拆分 `cn`（域名）与 `cnip`（IP）为独立规则组，生效链严格为：`private/privateip` → `custom_rules` → `ads`（若开启）→ 专有服务与国内子集 → `cn` → `proxy` → `cnip` → `final`。
-- 双核客户端 DNS 与规则集引导：`sing-box 1.14+` 省略 `http-client-direct` 的 `detour`（规避空 `direct` detour 运行时崩溃），非 `self-hosted` 镜像默认经 `http-client-proxy` 下载 `.srs`，并在 `eval-local` 前将海外域名规则集直走 `dns-fakeip`、在预设 `cnip` 前插入 `action: resolve, server: dns-local`；`Mihomo` 采用无 `fallback-filter` / 无 MMDB 的 DNS 架构（`respect-rules: true` + `direct-nameserver` / `proxy-server-nameserver` + 带 `#🚀 节点选择` 的海外 DoH），非 `self-hosted` 规则集设置 `proxy: "🚀 节点选择"`，且仅 `cnip` 省略 `,no-resolve`。
+- 双核客户端 DNS 与规则集引导：`sing-box 1.14+` 省略 `http-client-direct` 的 `detour`（规避空 `direct` detour 运行时崩溃），非 `self-hosted` 镜像默认经 `http-client-proxy` 下载 `.srs`，在 `client_ipv6=false` 时通过 `predefined` `NOERROR` 直接阻断非私网 `AAAA` 解析防止纯 IPv4 网卡黑洞，并在 `eval-local` 前将海外域名规则集直走 `dns-fakeip`、在预设 `cnip` 前插入 `action: resolve, server: dns-local`；`Mihomo` 采用无 `fallback-filter` / 无 MMDB 的 DNS 架构（`fake-ip-range: 198.18.0.1/16` 避免 `tun` 拿到 `.0` 网络号、`respect-rules: true` + `direct-nameserver` / `proxy-server-nameserver` + 带 `#🚀 节点选择` 的海外 DoH）并启用零 MMDB 依赖的 `sniffer`（HTTP/TLS/QUIC + 私网/组网 `skip-dst-address`），非 `self-hosted` 规则集设置 `proxy: "🚀 节点选择"`，且仅 `cnip` 省略 `,no-resolve`。
 - 客户端策略分组通过 `internal/render/client_common.go` 的 `ClientGroup*` 常量作为单一事实源，保证 Sing-box 与 Mihomo 展示名称一致。
 - 外部出口 `detour` 链经 `ValidateExternalOutboundDetours` 执行存在性检查与三色 DFS 环路检测，严禁自引用、引用未启用的 `warp` 或任意长度循环。
 

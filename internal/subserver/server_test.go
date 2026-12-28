@@ -559,3 +559,142 @@ func TestSubServerHotReloadCertificateAndRace(t *testing.T) {
 		t.Fatalf("Shutdown idle server failed: %v", err)
 	}
 }
+
+func TestSubServerPerDeviceIPv6QueryOverride(t *testing.T) {
+	st := newTestState(t, t.TempDir())
+	ipv6True := true
+	st.Server.ClientIPv6 = &ipv6True
+	srv, err := New(nil, cert.NewManager(), Options{InitialState: st})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	token := st.Subscription.Server.Token
+
+	// 1. 默认请求保持 IPv6 开启，?ipv6=false / 0 / off / no / ?client_ipv6=false 按单次请求关闭 IPv6。
+	for _, q := range []string{"ipv6=false", "ipv6=0", "ipv6=off", "ipv6=no", "client_ipv6=false", "ipv6=false&client_ipv6=0"} {
+		reqMH := httptest.NewRequest(http.MethodGet, "/sub/"+token+"/mihomo.yaml?"+q, nil)
+		recMH := httptest.NewRecorder()
+		srv.ServeHTTP(recMH, reqMH)
+		if recMH.Code != http.StatusOK {
+			t.Fatalf("mihomo ?%s status = %d, want 200 (body=%s)", q, recMH.Code, recMH.Body.String())
+		}
+		var mh map[string]any
+		if err := yaml.Unmarshal(recMH.Body.Bytes(), &mh); err != nil {
+			t.Fatalf("unmarshal mihomo ?%s: %v", q, err)
+		}
+		if mh["ipv6"] != false || mh["dns"].(map[string]any)["ipv6"] != false {
+			t.Errorf("mihomo ?%s expected ipv6=false & dns.ipv6=false, got ipv6=%v dns.ipv6=%v",
+				q, mh["ipv6"], mh["dns"].(map[string]any)["ipv6"])
+		}
+
+		// UA 协商路径同步支持 ?ipv6=false。
+		reqSB := httptest.NewRequest(http.MethodGet, "/sub/"+token+"?"+q, nil)
+		reqSB.Header.Set("User-Agent", "SFA/1.14.11")
+		recSB := httptest.NewRecorder()
+		srv.ServeHTTP(recSB, reqSB)
+		if recSB.Code != http.StatusOK {
+			t.Fatalf("sing-box ?%s status = %d, want 200", q, recSB.Code)
+		}
+		var sb map[string]any
+		if err := json.Unmarshal(recSB.Body.Bytes(), &sb); err != nil {
+			t.Fatalf("unmarshal sing-box ?%s: %v", q, err)
+		}
+		var tunAddrs []any
+		for _, in := range sb["inbounds"].([]any) {
+			m := in.(map[string]any)
+			if m["type"] == "tun" {
+				tunAddrs = m["address"].([]any)
+			}
+		}
+		if len(tunAddrs) != 1 || tunAddrs[0] != "172.19.0.1/30" {
+			t.Errorf("sing-box ?%s tun address = %+v, want IPv4-only", q, tunAddrs)
+		}
+	}
+
+	// 2. 不带参数及空参数仍回落到服务端全局默认（true），不受上述单次请求污染。
+	for _, suffix := range []string{"/mihomo.yaml", "/mihomo.yaml?ipv6="} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sub/"+token+suffix, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("default %s status = %d, want 200", suffix, rec.Code)
+		}
+		var mh map[string]any
+		if err := yaml.Unmarshal(rec.Body.Bytes(), &mh); err != nil {
+			t.Fatalf("unmarshal default %s: %v", suffix, err)
+		}
+		if mh["ipv6"] != true || mh["dns"].(map[string]any)["ipv6"] != true {
+			t.Errorf("default %s expected ipv6=true, got %v / %v", suffix, mh["ipv6"], mh["dns"].(map[string]any)["ipv6"])
+		}
+	}
+
+	// 3. HEAD 请求与 links/base64 携带合法 ?ipv6=false 正常返回 200。
+	recHead := httptest.NewRecorder()
+	srv.ServeHTTP(recHead, httptest.NewRequest(http.MethodHead, "/sub/"+token+"/mihomo.yaml?ipv6=false", nil))
+	if recHead.Code != http.StatusOK || recHead.Body.Len() != 0 {
+		t.Fatalf("HEAD ?ipv6=false status=%d len=%d", recHead.Code, recHead.Body.Len())
+	}
+	recLinks := httptest.NewRecorder()
+	srv.ServeHTTP(recLinks, httptest.NewRequest(http.MethodGet, "/sub/"+token+"/links.txt?ipv6=false", nil))
+	if recLinks.Code != http.StatusOK {
+		t.Fatalf("links.txt ?ipv6=false status=%d", recLinks.Code)
+	}
+
+	// 4. 反向覆写：服务端全局 client_ipv6=false 时，双栈设备可通过 ?ipv6=true / 1 / on 开启 IPv6。
+	ipv6False := false
+	stOff := newTestState(t, t.TempDir())
+	stOff.Subscription.Server.Token = token
+	stOff.Server.ClientIPv6 = &ipv6False
+	if err := srv.Refresh(stOff); err != nil {
+		t.Fatalf("Refresh ipv6=false state: %v", err)
+	}
+	for _, q := range []string{"ipv6=true", "ipv6=1", "ipv6=on", "ipv6=yes"} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sub/"+token+"/mihomo.yaml?"+q, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("reverse override ?%s status=%d", q, rec.Code)
+		}
+		var mh map[string]any
+		if err := yaml.Unmarshal(rec.Body.Bytes(), &mh); err != nil {
+			t.Fatalf("unmarshal reverse ?%s: %v", q, err)
+		}
+		if mh["ipv6"] != true || mh["dns"].(map[string]any)["ipv6"] != true {
+			t.Errorf("reverse override ?%s expected ipv6=true, got %v / %v", q, mh["ipv6"], mh["dns"].(map[string]any)["ipv6"])
+		}
+	}
+
+	// 5. 异常边界：合法令牌 + 非法或冲突参数返回 400；错误令牌仍返回 404（禁止鉴权侧信道）。
+	for _, badQuery := range []string{"ipv6=flase", "client_ipv6=maybe", "ipv6=true&client_ipv6=false"} {
+		recValidTok := httptest.NewRecorder()
+		srv.ServeHTTP(recValidTok, httptest.NewRequest(http.MethodGet, "/sub/"+token+"/mihomo.yaml?"+badQuery, nil))
+		if recValidTok.Code != http.StatusBadRequest {
+			t.Errorf("valid token ?%s status = %d, want 400", badQuery, recValidTok.Code)
+		}
+
+		recBadTok := httptest.NewRecorder()
+		srv.ServeHTTP(recBadTok, httptest.NewRequest(http.MethodGet, "/sub/wrong-token/mihomo.yaml?"+badQuery, nil))
+		if recBadTok.Code != http.StatusNotFound {
+			t.Errorf("wrong token ?%s status = %d, want 404", badQuery, recBadTok.Code)
+		}
+	}
+
+	// 6. 并发混合读写（-race 零竞态）。
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			q := "ipv6=true"
+			if id%2 == 0 {
+				q = "ipv6=false"
+			}
+			for j := 0; j < 15; j++ {
+				rec := httptest.NewRecorder()
+				srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sub/"+token+"/mihomo.yaml?"+q, nil))
+				if rec.Code != http.StatusOK {
+					t.Errorf("concurrent ?%s status = %d", q, rec.Code)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+}

@@ -35,9 +35,10 @@ func newSubCommand(opts *Options) *cobra.Command {
 
 func newSubShowCommand(opts *Options) *cobra.Command {
 	var (
-		format    string
-		protos    []string
-		publicURL string
+		format     string
+		protos     []string
+		publicURL  string
+		clientIPv6 bool
 	)
 	cmd := &cobra.Command{
 		Use:   "show",
@@ -51,6 +52,10 @@ func newSubShowCommand(opts *Options) *cobra.Command {
 			renderOpts := render.ClientRenderOptions{
 				Protocols:     strSliceTrimmed(protos),
 				PublicBaseURL: strings.TrimSpace(publicURL),
+			}
+			if cmd.Flags().Changed("ipv6") {
+				v := clientIPv6
+				renderOpts.ClientIPv6 = &v
 			}
 			if renderOpts.PublicBaseURL == "" {
 				renderOpts.PublicBaseURL = strings.TrimSpace(st.Subscription.Server.PublicURL)
@@ -169,6 +174,7 @@ func newSubShowCommand(opts *Options) *cobra.Command {
 	cmd.Flags().StringVar(&format, "format", "uri", "输出格式（uri / sbox[sing-box] / mihomo[clash] / base64 / qr）")
 	cmd.Flags().StringSliceVar(&protos, "proto", nil, "仅输出指定协议（可重复或逗号分隔）")
 	cmd.Flags().StringVar(&publicURL, "public-url", "", "覆盖 self-hosted 规则集对外基础 URL")
+	cmd.Flags().BoolVar(&clientIPv6, "ipv6", true, "覆盖本次输出的客户端 TUN/DNS IPv6 开关（未指定时沿用状态配置）")
 	return cmd
 }
 

@@ -19,11 +19,26 @@ type mihomoConfig struct {
 	IPv6          bool                          `yaml:"ipv6"`
 	UnifiedDelay  bool                          `yaml:"unified-delay"`
 	TCPConcurrent bool                          `yaml:"tcp-concurrent"`
+	Sniffer       mihomoSniffer                 `yaml:"sniffer"`
 	DNS           mihomoDNS                     `yaml:"dns"`
 	Proxies       []map[string]any              `yaml:"proxies"`
 	ProxyGroups   []mihomoProxyGroup            `yaml:"proxy-groups"`
 	RuleProviders map[string]mihomoRuleProvider `yaml:"rule-providers"`
 	Rules         []string                      `yaml:"rules"`
+}
+
+type mihomoSniffer struct {
+	Enable              bool                           `yaml:"enable"`
+	ForceDNSMapping     bool                           `yaml:"force-dns-mapping"`
+	ParsePureIP         bool                           `yaml:"parse-pure-ip"`
+	OverrideDestination bool                           `yaml:"override-destination"`
+	Sniff               map[string]mihomoSniffProtocol `yaml:"sniff"`
+	SkipDstAddress      []string                       `yaml:"skip-dst-address,omitempty"`
+}
+
+type mihomoSniffProtocol struct {
+	Ports               []any `yaml:"ports"`
+	OverrideDestination *bool `yaml:"override-destination,omitempty"`
 }
 
 type mihomoDNS struct {
@@ -99,8 +114,9 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 		}
 	}
 
-	ipv6Enabled := isClientIPv6Enabled(st)
+	ipv6Enabled := isClientIPv6Enabled(st, opts)
 	directDomainSets := collectClientDirectDomainRuleSets(st)
+	overrideTrue := true
 	cfg := mihomoConfig{
 		MixedPort:     DefaultClientMixedPort,
 		AllowLAN:      false,
@@ -109,11 +125,43 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 		IPv6:          ipv6Enabled,
 		UnifiedDelay:  true,
 		TCPConcurrent: true,
+		Sniffer: mihomoSniffer{
+			Enable:              true,
+			ForceDNSMapping:     true,
+			ParsePureIP:         true,
+			OverrideDestination: true,
+			Sniff: map[string]mihomoSniffProtocol{
+				"HTTP": {
+					Ports:               []any{80, "8080-8880"},
+					OverrideDestination: &overrideTrue,
+				},
+				"TLS": {
+					Ports: []any{443, 8443},
+				},
+				"QUIC": {
+					Ports: []any{443, 8443},
+				},
+			},
+			// 跳过本机、私网、CGNAT/Tailscale 与 IPv6 链路本地/ULA，避免干扰局域网直连且零 MMDB/geoip 依赖。
+			SkipDstAddress: []string{
+				"127.0.0.0/8",
+				"10.0.0.0/8",
+				"100.64.0.0/10",
+				"169.254.0.0/16",
+				"172.16.0.0/12",
+				"192.168.0.0/16",
+				"::1/128",
+				"fe80::/10",
+				"fc00::/7",
+			},
+		},
 		DNS: mihomoDNS{
-			Enable:                true,
-			IPv6:                  ipv6Enabled,
-			EnhancedMode:          "fake-ip",
-			FakeIPRange:           "198.18.0.0/15",
+			Enable:       true,
+			IPv6:         ipv6Enabled,
+			EnhancedMode: "fake-ip",
+			// Mihomo 在未显式指定 tun.inet4-address 时直接取 fake-ip-range 的主机位作为 TUN 网卡 IP；
+			// 使用 198.18.0.1/16（而非 198.18.0.0/15）可确保虚拟网卡获得合法主机地址 198.18.0.1/30 而非 .0 网络号。
+			FakeIPRange:           "198.18.0.1/16",
 			FakeIPFilter:          []string{"+.lan", "+.local", "rule-set:" + ClientFakeIPRulesetTag},
 			RespectRules:          true,
 			DefaultNameserver:     []string{"223.5.5.5", "119.29.29.29"},

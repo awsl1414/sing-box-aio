@@ -121,6 +121,8 @@ type ClientRenderOptions struct {
 	NodePrefix string
 	// RuleSetOverrides 可选覆盖指定逻辑规则集的下载 URL。
 	RuleSetOverrides map[string]string
+	// ClientIPv6 可选按本次渲染覆写客户端 TUN/DNS IPv6 开关；留空时回退至 state.Server.ClientIPv6（默认 true）。
+	ClientIPv6 *bool
 }
 
 func validateClientState(st *state.State) error {
@@ -150,7 +152,10 @@ type clientNodeMeta struct {
 	isCDN bool
 }
 
-func isClientIPv6Enabled(st *state.State) bool {
+func isClientIPv6Enabled(st *state.State, opts ClientRenderOptions) bool {
+	if opts.ClientIPv6 != nil {
+		return *opts.ClientIPv6
+	}
 	if st == nil || st.Server.ClientIPv6 == nil {
 		return true
 	}

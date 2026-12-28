@@ -469,25 +469,39 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request, snap *subSnap
 		}
 	}
 
+	ipv6Override, err := parseQueryIPv6(r.URL.Query())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	snapIPv6 := true
+	if snap.state.Server.ClientIPv6 != nil {
+		snapIPv6 = *snap.state.Server.ClientIPv6
+	}
 	baseURL := s.resolveRequestPublicBaseURL(r, snap)
+	canUseCache := (ipv6Override == nil || *ipv6Override == snapIPv6) &&
+		(snap.mirror != routing.MirrorSelfHosted || baseURL == snap.publicURL)
+	opts := s.renderOptions(baseURL)
+	opts.ClientIPv6 = ipv6Override
+
 	var body []byte
 	var contentType string
-	var err error
 
 	switch format {
 	case "singbox":
 		contentType = contentTypeJSON
-		if snap.singboxJSON != nil && (snap.mirror != routing.MirrorSelfHosted || baseURL == snap.publicURL) {
+		if snap.singboxJSON != nil && canUseCache {
 			body = snap.singboxJSON
 		} else {
-			body, err = render.RenderClientSingBox(snap.state, s.renderOptions(baseURL))
+			body, err = render.RenderClientSingBox(snap.state, opts)
 		}
 	case "mihomo":
 		contentType = contentTypeYAML
-		if snap.mihomoYAML != nil && (snap.mirror != routing.MirrorSelfHosted || baseURL == snap.publicURL) {
+		if snap.mihomoYAML != nil && canUseCache {
 			body = snap.mihomoYAML
 		} else {
-			body, err = render.RenderClientMihomo(snap.state, s.renderOptions(baseURL))
+			body, err = render.RenderClientMihomo(snap.state, opts)
 		}
 	case "links":
 		contentType = contentTypeText
@@ -665,6 +679,45 @@ func sanitizeHostHeader(raw string) string {
 		return ""
 	}
 	return u.Host
+}
+
+func parseQueryIPv6(q url.Values) (*bool, error) {
+	rawIPv6 := strings.TrimSpace(q.Get("ipv6"))
+	rawClientIPv6 := strings.TrimSpace(q.Get("client_ipv6"))
+
+	var parsedIPv6, parsedClientIPv6 *bool
+	if rawIPv6 != "" {
+		v, ok := parseQueryBool(rawIPv6)
+		if !ok {
+			return nil, fmt.Errorf("invalid ipv6 query parameter %q (expected true/false/1/0/on/off/yes/no)", rawIPv6)
+		}
+		parsedIPv6 = &v
+	}
+	if rawClientIPv6 != "" {
+		v, ok := parseQueryBool(rawClientIPv6)
+		if !ok {
+			return nil, fmt.Errorf("invalid client_ipv6 query parameter %q (expected true/false/1/0/on/off/yes/no)", rawClientIPv6)
+		}
+		parsedClientIPv6 = &v
+	}
+	if parsedIPv6 != nil && parsedClientIPv6 != nil && *parsedIPv6 != *parsedClientIPv6 {
+		return nil, errors.New("conflicting ipv6 and client_ipv6 query parameters")
+	}
+	if parsedIPv6 != nil {
+		return parsedIPv6, nil
+	}
+	return parsedClientIPv6, nil
+}
+
+func parseQueryBool(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "1", "yes", "on":
+		return true, true
+	case "false", "0", "no", "off":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 func normalizeQueryFormat(raw string) (string, bool) {

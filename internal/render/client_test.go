@@ -2401,3 +2401,147 @@ func TestRenderClientMihomoShadowTLSSS2022UoT(t *testing.T) {
 		t.Errorf("shadowtls_ss2022 udp-over-tcp-version = %v, want 2", p["udp-over-tcp-version"])
 	}
 }
+
+func TestRenderClientMihomoFakeIPRangeSnifferAndPerRenderIPv6(t *testing.T) {
+	st := makeFullClientTestState(t)
+	st.Routing.ClientProfile.BlockAds = true
+	ipv6True := true
+	ipv6False := false
+
+	// 1. 默认状态（client_ipv6=true）：校验 Mihomo fake-ip-range 为合法主机地址 198.18.0.1/16，且启用零 MMDB sniffer。
+	st.Server.ClientIPv6 = &ipv6True
+	mhDefaultRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo default: %v", err)
+	}
+	var mhDefault map[string]any
+	if err := yaml.Unmarshal(mhDefaultRaw, &mhDefault); err != nil {
+		t.Fatalf("yaml.Unmarshal default: %v", err)
+	}
+	assertMihomoNoDanglingRefs(t, mhDefault)
+
+	if mhDefault["ipv6"] != true {
+		t.Errorf("default mihomo ipv6 = %v, want true", mhDefault["ipv6"])
+	}
+	dnsDefault := mhDefault["dns"].(map[string]any)
+	if dnsDefault["ipv6"] != true {
+		t.Errorf("default mihomo dns.ipv6 = %v, want true", dnsDefault["ipv6"])
+	}
+	if dnsDefault["fake-ip-range"] != "198.18.0.1/16" {
+		t.Errorf("mihomo dns.fake-ip-range = %v, want 198.18.0.1/16", dnsDefault["fake-ip-range"])
+	}
+
+	sniffer, ok := mhDefault["sniffer"].(map[string]any)
+	if !ok {
+		t.Fatalf("mihomo sniffer missing: %+v", mhDefault)
+	}
+	for _, k := range []string{"enable", "force-dns-mapping", "parse-pure-ip", "override-destination"} {
+		if sniffer[k] != true {
+			t.Errorf("mihomo sniffer.%s = %v, want true", k, sniffer[k])
+		}
+	}
+	sniffProto, ok := sniffer["sniff"].(map[string]any)
+	if !ok {
+		t.Fatalf("mihomo sniffer.sniff missing: %+v", sniffer)
+	}
+	for _, proto := range []string{"HTTP", "TLS", "QUIC"} {
+		if _, exists := sniffProto[proto]; !exists {
+			t.Errorf("mihomo sniffer.sniff missing %s: %+v", proto, sniffProto)
+		}
+	}
+	skipDstAny, ok := sniffer["skip-dst-address"].([]any)
+	if !ok || len(skipDstAny) == 0 {
+		t.Fatalf("mihomo sniffer.skip-dst-address missing or empty: %+v", sniffer)
+	}
+	for _, rawCIDR := range skipDstAny {
+		s := rawCIDR.(string)
+		if strings.HasPrefix(strings.ToLower(s), "geoip:") {
+			t.Errorf("mihomo sniffer.skip-dst-address must not depend on geoip MMDB: %q", s)
+		}
+		if _, err := netip.ParsePrefix(s); err != nil {
+			t.Errorf("invalid sniffer.skip-dst-address CIDR %q: %v", s, err)
+		}
+	}
+
+	// 2. 单次渲染覆写 ClientIPv6=false（不修改 state.Server.ClientIPv6）。
+	mhOverrideOffRaw, err := RenderClientMihomo(st, ClientRenderOptions{ClientIPv6: &ipv6False})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo override off: %v", err)
+	}
+	var mhOff map[string]any
+	if err := yaml.Unmarshal(mhOverrideOffRaw, &mhOff); err != nil {
+		t.Fatalf("yaml.Unmarshal override off: %v", err)
+	}
+	if mhOff["ipv6"] != false || mhOff["dns"].(map[string]any)["ipv6"] != false {
+		t.Errorf("mihomo ClientIPv6=false override failed: ipv6=%v dns.ipv6=%v", mhOff["ipv6"], mhOff["dns"].(map[string]any)["ipv6"])
+	}
+	if st.Server.ClientIPv6 == nil || !*st.Server.ClientIPv6 {
+		t.Errorf("ClientRenderOptions.ClientIPv6 must not mutate state.Server.ClientIPv6")
+	}
+
+	// 3. sing-box 单次渲染覆写 ClientIPv6=false：校验 TUN 仅 IPv4、fakeip 无 inet6_range、且在 private/ads 之后阻断 AAAA。
+	sbOffRaw, err := RenderClientSingBox(st, ClientRenderOptions{ClientIPv6: &ipv6False})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox override off: %v", err)
+	}
+	sbOff := assertClientSingBoxZeroDeprecation(t, sbOffRaw)
+	for _, item := range sbOff["inbounds"].([]any) {
+		m := item.(map[string]any)
+		if m["type"] == "tun" {
+			addrs := m["address"].([]any)
+			if len(addrs) != 1 || addrs[0] != "172.19.0.1/30" {
+				t.Errorf("sing-box TUN address with ClientIPv6=false override = %+v, want [172.19.0.1/30]", addrs)
+			}
+		}
+	}
+	dnsOffRules := sbOff["dns"].(map[string]any)["rules"].([]any)
+	idxPrivate, idxAds, idxAAAA, idxFakeIPFilter := -1, -1, -1, -1
+	for i, item := range dnsOffRules {
+		m := item.(map[string]any)
+		rs, _ := m["rule_set"].([]any)
+		if len(rs) == 1 && rs[0] == "private" {
+			idxPrivate = i
+		}
+		if len(rs) == 1 && rs[0] == "ads" {
+			idxAds = i
+		}
+		if len(rs) == 1 && rs[0] == ClientFakeIPRulesetTag {
+			idxFakeIPFilter = i
+		}
+		if m["action"] == "predefined" && m["rcode"] == "NOERROR" {
+			qts, _ := m["query_type"].([]any)
+			if len(qts) == 1 && qts[0] == "AAAA" {
+				idxAAAA = i
+			}
+		}
+	}
+	if !(idxPrivate >= 0 && idxAds > idxPrivate && idxAAAA > idxAds && idxFakeIPFilter > idxAAAA) {
+		t.Errorf("sing-box IPv4-only AAAA predefined rule ordering invalid: private=%d ads=%d aaaa=%d fakeipFilter=%d rules=%+v",
+			idxPrivate, idxAds, idxAAAA, idxFakeIPFilter, dnsOffRules)
+	}
+
+	// 4. 反向覆写：state.Server.ClientIPv6=false 时通过 opts.ClientIPv6=true 恢复双栈，且不再输出 AAAA 阻断规则。
+	st.Server.ClientIPv6 = &ipv6False
+	sbOnRaw, err := RenderClientSingBox(st, ClientRenderOptions{ClientIPv6: &ipv6True})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox override on: %v", err)
+	}
+	sbOn := assertClientSingBoxZeroDeprecation(t, sbOnRaw)
+	for _, item := range sbOn["dns"].(map[string]any)["rules"].([]any) {
+		m := item.(map[string]any)
+		if m["action"] == "predefined" {
+			t.Errorf("sing-box with ClientIPv6=true must not emit AAAA predefined block rule: %+v", m)
+		}
+	}
+	mhOnRaw, err := RenderClientMihomo(st, ClientRenderOptions{ClientIPv6: &ipv6True})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo override on: %v", err)
+	}
+	var mhOn map[string]any
+	if err := yaml.Unmarshal(mhOnRaw, &mhOn); err != nil {
+		t.Fatalf("yaml.Unmarshal override on: %v", err)
+	}
+	if mhOn["ipv6"] != true || mhOn["dns"].(map[string]any)["ipv6"] != true {
+		t.Errorf("mihomo ClientIPv6=true override failed: ipv6=%v dns.ipv6=%v", mhOn["ipv6"], mhOn["dns"].(map[string]any)["ipv6"])
+	}
+}

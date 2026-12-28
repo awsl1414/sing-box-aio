@@ -59,11 +59,12 @@ func TestLiveMihomoCheck(t *testing.T) {
 	bin := resolveLiveMihomoBinary(t)
 
 	for _, tc := range []struct {
-		name      string
-		naiveQUIC bool
+		name       string
+		naiveQUIC  bool
+		clientIPv6 bool
 	}{
-		{name: "full_protocols_naive_quic", naiveQUIC: true},
-		{name: "full_protocols_naive_https", naiveQUIC: false},
+		{name: "full_protocols_naive_quic_ipv6_on", naiveQUIC: true, clientIPv6: true},
+		{name: "full_protocols_naive_https_ipv6_off", naiveQUIC: false, clientIPv6: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := makeFullClientTestState(t)
@@ -73,7 +74,8 @@ func TestLiveMihomoCheck(t *testing.T) {
 			st.Protocols.Naive.QUIC = tc.naiveQUIC
 			st.Protocols.Naive.CertRef = "acme-main"
 
-			raw, err := RenderClientMihomo(st, ClientRenderOptions{})
+			v6 := tc.clientIPv6
+			raw, err := RenderClientMihomo(st, ClientRenderOptions{ClientIPv6: &v6})
 			if err != nil {
 				t.Fatalf("RenderClientMihomo (%s): %v", tc.name, err)
 			}
