@@ -20,8 +20,9 @@ const (
 )
 
 type notice struct {
-	kind noticeKind
-	text string
+	kind       noticeKind
+	text       string
+	persistent bool // true 时不被 clearNoticeLater() 自动清除，须由用户按 Esc 或后续消息替换。
 }
 
 // snapshotMsg 携带一次完整的只读业务状态快照，避免 TUI 在 View 中发起 I/O。
@@ -42,10 +43,11 @@ type snapshotMsg struct {
 }
 
 type actionDoneMsg struct {
-	summary string
-	kind    noticeKind
-	refresh bool
-	err     error
+	summary    string
+	kind       noticeKind
+	refresh    bool
+	persistent bool
+	err        error
 }
 
 // initSuccessMsg 承载初始化完成结果，供渲染「部署成功 · 立即连接」卡片或触发端口冲突决策菜单。

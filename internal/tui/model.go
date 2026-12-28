@@ -73,6 +73,16 @@ const (
 	subFmtCount
 )
 
+type subDeviceMode int
+
+const (
+	subModeDefault subDeviceMode = iota
+	subModeAuto
+	subModeIPv4Only
+	subModeDualStack
+	subModeCount
+)
+
 type coreSubTab int
 
 const (
@@ -82,6 +92,8 @@ const (
 	coreSubState
 	coreSubCount
 )
+
+const defaultCoreLogsLines = 120
 
 const tuiPermissionHint = "权限不足：无法读取或写入系统配置，请按 q 退出后使用 sudo sbaio 运行"
 
@@ -159,6 +171,7 @@ type Model struct {
 	routeCursor int
 
 	subFmt          subFormat
+	subMode         subDeviceMode
 	subViewport     viewport.Model
 	subPreview      string
 	subErr          string
@@ -172,11 +185,12 @@ type Model struct {
 	gitlabWithToken bool
 	gitlabShowQR    bool
 
-	coreSub      coreSubTab
-	logViewport  viewport.Model
-	logContent   string
-	logRawMode   bool
-	coreOverride viewport.Model
+	coreSub       coreSubTab
+	coreLogsLines int
+	logViewport   viewport.Model
+	logContent    string
+	logRawMode    bool
+	coreOverride  viewport.Model
 }
 
 // NewModel 初始化 Bubble Tea v2 顶层模型。
@@ -204,23 +218,24 @@ func NewModel(opts Options) Model {
 	}
 
 	return Model{
-		opts:         opts,
-		statePath:    opts.StatePath,
-		buildInfo:    opts.BuildInfo,
-		svc:          opts.Service,
-		theme:        th,
-		hasDarkBg:    isDark,
-		width:        120,
-		height:       36,
-		zones:        newHitRegistry(),
-		mouseEnabled: true,
-		activeTab:    viewDashboard,
-		spinner:      sp,
-		exePath:      exePath,
-		subViewport:  subVP,
-		logViewport:  logVP,
-		coreOverride: ovVP,
-		busyLogVP:    busyLogVP,
+		opts:          opts,
+		statePath:     opts.StatePath,
+		buildInfo:     opts.BuildInfo,
+		svc:           opts.Service,
+		theme:         th,
+		hasDarkBg:     isDark,
+		width:         120,
+		height:        36,
+		zones:         newHitRegistry(),
+		mouseEnabled:  true,
+		activeTab:     viewDashboard,
+		spinner:       sp,
+		exePath:       exePath,
+		coreLogsLines: defaultCoreLogsLines,
+		subViewport:   subVP,
+		logViewport:   logVP,
+		coreOverride:  ovVP,
+		busyLogVP:     busyLogVP,
 	}
 }
 
@@ -377,7 +392,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case clearNoticeMsg:
-		if msg.seq == m.noticeSeq {
+		if msg.seq == m.noticeSeq && !m.notice.persistent {
 			m.notice = notice{}
 			m.syncViewports()
 		}
@@ -423,13 +438,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if kind == noticeNone {
 			kind = noticeOK
 		}
-		m.setNotice(kind, msg.summary)
-		cmds := []tea.Cmd{m.clearNoticeLater()}
+		if msg.persistent {
+			m.setPersistentNotice(kind, msg.summary)
+		} else {
+			m.setNotice(kind, msg.summary)
+		}
+		var cmds []tea.Cmd
+		if clearCmd := m.clearNoticeLater(); clearCmd != nil {
+			cmds = append(cmds, clearCmd)
+		}
 		if msg.refresh {
 			if tick := m.beginRefresh(); tick != nil {
 				cmds = append(cmds, tick)
 			}
 			cmds = append(cmds, m.loadSnapshotCmd())
+		}
+		if len(cmds) == 0 {
+			return m, nil
 		}
 		return m, tea.Batch(cmds...)
 
@@ -601,7 +626,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case selfUpdateAppliedMsg:
 		m.finishWrite()
 		if msg.err != nil {
-			m.setNotice(noticeErr, formatTUIError("更新 sing-box-aio 自身失败", msg.err))
+			m.setNotice(noticeErr, formatTUIError("更新 sing-box-aio 管理工具失败", msg.err))
 			return m, m.clearNoticeLater()
 		}
 		return m, m.openSelfUpdateResultDialog(msg.res, msg.noRestartSub)
@@ -790,6 +815,9 @@ func (m Model) handleKeyPress(kp tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		if m.inFlightReads > 0 {
 			return m, nil
+		}
+		if m.activeTab == viewCore && m.coreSub == coreSubLogs {
+			return m, m.loadCoreLogsCmd()
 		}
 		tick := m.beginRefresh()
 		return m, tea.Batch(tick, m.loadSnapshotCmd())
@@ -996,19 +1024,55 @@ func (m Model) renderTabBar(w int) string {
 	return truncateVisual(strings.Join(items, " "), w)
 }
 
+const maxAlertNoticeLines = 3
+
 func (m Model) renderNoticeBanner(w int) string {
 	style := m.theme.okText
 	prefix := "✓ "
+	allowWrap := false
 	switch m.notice.kind {
 	case noticeWarn:
 		style = m.theme.warnText
 		prefix = "⚠ "
+		allowWrap = true
 	case noticeErr:
 		style = m.theme.errText
 		prefix = "✗ "
+		allowWrap = true
 	}
-	msg := truncateVisual(prefix+m.notice.text, max(w-2, 20))
-	return style.Render(padVisualRight(" "+msg, w))
+
+	raw := prefix + m.notice.text
+	if m.notice.persistent {
+		raw += " · Esc 关闭"
+	}
+
+	innerW := max(w-2, 20)
+	if !allowWrap {
+		msg := truncateVisual(raw, innerW)
+		return style.Render(padVisualRight(" "+msg, w))
+	}
+
+	wrapped := wrapTextVisual(raw, innerW)
+	lines := strings.Split(wrapped, "\n")
+	if len(lines) > maxAlertNoticeLines {
+		suffix := "…"
+		if m.notice.persistent {
+			suffix = "… · Esc 关闭"
+		}
+		lines = lines[:maxAlertNoticeLines]
+		lastLine := strings.TrimRight(lines[maxAlertNoticeLines-1], " \t")
+		lastBudget := max(innerW-lipgloss.Width(suffix), 0)
+		if lipgloss.Width(lastLine) > lastBudget {
+			trimmed := truncateVisual(lastLine, lastBudget)
+			trimmed = strings.TrimSuffix(trimmed, "…")
+			lastLine = strings.TrimRight(trimmed, " \t")
+		}
+		lines[maxAlertNoticeLines-1] = lastLine + suffix
+	}
+	for i, line := range lines {
+		lines[i] = style.Render(padVisualRight(" "+line, w))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m Model) renderFooter(w int) string {
@@ -1583,9 +1647,30 @@ func (m *Model) clampPageScroll() {
 	m.pageScroll[m.activeTab] = min(max(m.pageScroll[m.activeTab], 0), maxOff)
 }
 
+func (m *Model) effectiveCoreLogsLines() int {
+	if m.coreLogsLines <= 0 {
+		return defaultCoreLogsLines
+	}
+	return m.coreLogsLines
+}
+
+func (m *Model) loadCoreLogsCmd() tea.Cmd {
+	lines := m.effectiveCoreLogsLines()
+	tick := m.beginRead(fmt.Sprintf("正在读取最近 %d 行服务日志...", lines))
+	svc := m.svc
+	work := func() tea.Msg {
+		content, err := svc.CoreLogs(context.Background(), lines)
+		return logsLoadedMsg{content: content, err: err}
+	}
+	if tick != nil {
+		return tea.Batch(tick, work)
+	}
+	return work
+}
+
 func (m *Model) switchActiveTab(target viewTab) {
-	// 切换顶层 Tab 时清理上一页无关的成功提示，保留未读警告/错误告警。
-	if m.activeTab != target && m.notice.kind == noticeOK {
+	// 切换顶层 Tab 时清理上一页无关的瞬时成功提示，保留未读警告/错误告警与持久提示。
+	if m.activeTab != target && m.notice.kind == noticeOK && !m.notice.persistent {
 		m.clearNotice()
 	}
 	m.activeTab = target
@@ -1611,7 +1696,16 @@ func (m *Model) setNotice(kind noticeKind, text string) {
 	m.syncViewports()
 }
 
+func (m *Model) setPersistentNotice(kind noticeKind, text string) {
+	m.noticeSeq++
+	m.notice = notice{kind: kind, text: text, persistent: true}
+	m.syncViewports()
+}
+
 func (m *Model) clearNoticeLater() tea.Cmd {
+	if m.notice.persistent {
+		return nil
+	}
 	seq := m.noticeSeq
 	d := noticeAlertDuration
 	if m.notice.kind == noticeOK {
@@ -1620,6 +1714,68 @@ func (m *Model) clearNoticeLater() tea.Cmd {
 	return tea.Tick(d, func(time.Time) tea.Msg {
 		return clearNoticeMsg{seq: seq}
 	})
+}
+
+// joinActionWarnings 合并操作摘要与告警列表；存在告警时升级为持久 noticeWarn。
+func joinActionWarnings(summary string, warnings []string) (text string, kind noticeKind, persistent bool) {
+	seen := make(map[string]struct{}, len(warnings))
+	cleaned := make([]string, 0, len(warnings))
+	for _, w := range warnings {
+		trimmed := strings.TrimSpace(w)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		cleaned = append(cleaned, trimmed)
+	}
+	if len(cleaned) == 0 {
+		return summary, noticeOK, false
+	}
+	return fmt.Sprintf("%s（含 %d 条告警：%s）", summary, len(cleaned), strings.Join(cleaned, "；")), noticeWarn, true
+}
+
+// runApplyAction 执行返回 (*service.ApplyResult, error) 的写操作并自动透传 ApplyResult.Warnings。
+func (m *Model) runApplyAction(label, summary string, refresh bool, fn func(context.Context) (*service.ApplyResult, error)) tea.Cmd {
+	return m.runActionWarnings(label, summary, refresh, func(ctx context.Context) ([]string, error) {
+		res, err := fn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if res == nil {
+			return nil, nil
+		}
+		return res.Warnings, nil
+	})
+}
+
+// runActionWarnings 执行返回 ([]string, error) 的写操作并自动透传告警切片。
+func (m *Model) runActionWarnings(label, summary string, refresh bool, fn func(context.Context) ([]string, error)) tea.Cmd {
+	tick := m.beginWrite(label, nil)
+	work := func() tea.Msg {
+		warnings, err := fn(context.Background())
+		if err != nil {
+			return actionDoneMsg{
+				summary: summary,
+				kind:    noticeErr,
+				refresh: refresh,
+				err:     err,
+			}
+		}
+		text, kind, persistent := joinActionWarnings(summary, warnings)
+		return actionDoneMsg{
+			summary:    text,
+			kind:       kind,
+			refresh:    refresh,
+			persistent: persistent,
+		}
+	}
+	if tick != nil {
+		return tea.Batch(tick, work)
+	}
+	return work
 }
 
 func (m *Model) runAction(label, summary string, refresh bool, fn func(context.Context) error) tea.Cmd {
