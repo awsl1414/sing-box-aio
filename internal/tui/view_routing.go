@@ -1348,32 +1348,6 @@ func (m *Model) moveSelectedRouteItem(delta int) tea.Cmd {
 	}
 }
 
-// renderRouteSplitPanes 在二级侧边栏工作区内使用 workspaceWideBreakpoint (88) 触发左右分栏，
-// 确保标准 120 列终端（mainW=97）下全部 6 个子页稳定左右并排并填满 mainH。
-func renderRouteSplitPanes(t uiTheme, totalW, targetH int, leftRatio float64, left, right paneSpec) string {
-	if totalW >= workspaceWideBreakpoint {
-		leftW, rightW := splitWidths(totalW, leftRatio, 0, 0)
-		leftBody := left.body
-		rightBody := right.body
-		var h int
-		if targetH > 0 {
-			h = targetH
-			leftBody = clampLinesCount(leftBody, paneBodyMaxLines(left.title, h))
-			rightBody = clampLinesCount(rightBody, paneBodyMaxLines(right.title, h))
-		} else {
-			leftNat := lipgloss.Height(t.renderCard(left.title, leftBody, leftW, left.active))
-			rightNat := lipgloss.Height(t.renderCard(right.title, rightBody, rightW, right.active))
-			h = max(leftNat, rightNat)
-		}
-		return joinSplit(
-			t.renderCardSized(left.title, leftBody, leftW, h, left.active),
-			t.renderCardSized(right.title, rightBody, rightW, h, right.active),
-		)
-	}
-	return t.renderCard(left.title, left.body, totalW, left.active) + "\n" +
-		t.renderCard(right.title, right.body, totalW, right.active)
-}
-
 func (m Model) renderRouting(w int) string {
 	ctx := m.layoutContext()
 	ctx.contentW = w
@@ -1547,7 +1521,7 @@ func (m Model) renderRouteProfile(w, h int) string {
 		}
 	}
 
-	return renderRouteSplitPanes(m.theme, w, h, routeProfRatio,
+	return renderWorkspaceSplitPanes(m.theme, w, h, routeProfRatio,
 		paneSpec{title: "当前生效分流与网络策略", body: leftBody, active: true},
 		paneSpec{title: "可用预设档位对比", body: strings.Join(rightLines, "\n")},
 	)
@@ -1675,7 +1649,7 @@ func (m Model) renderRouteRulesets(w, h int) string {
 		metaBody = metaBody + "\n\n" + hintLine
 	}
 
-	return renderRouteSplitPanes(m.theme, w, h, routeRSListRatio,
+	return renderWorkspaceSplitPanes(m.theme, w, h, routeRSListRatio,
 		paneSpec{title: "规则集本地缓存状态", body: leftBody, active: true},
 		paneSpec{title: "规则集源与同步调度配置", body: metaBody},
 	)
@@ -1742,7 +1716,7 @@ func (m Model) renderRouteServerRules(w, h int) string {
 		"",
 		m.theme.muted.Render("提示：按 a 上移/下移优先级 · 按 Del 安全删除"),
 	}
-	return renderRouteSplitPanes(m.theme, w, h, routeListRatio,
+	return renderWorkspaceSplitPanes(m.theme, w, h, routeListRatio,
 		paneSpec{title: "服务端出站分流规则", body: leftBody, active: true},
 		paneSpec{title: "规则详情 · " + sel.ID, body: strings.Join(detail, "\n")},
 	)
@@ -1810,7 +1784,7 @@ func (m Model) renderRouteCustomRules(w, h int) string {
 		"",
 		m.theme.muted.Render("提示：按 a 上移/下移优先级 · 按 Del 安全删除"),
 	}
-	return renderRouteSplitPanes(m.theme, w, h, routeListRatio,
+	return renderWorkspaceSplitPanes(m.theme, w, h, routeListRatio,
 		paneSpec{title: "高优先级自定义规则", body: leftBody, active: true},
 		paneSpec{title: "规则详情 · " + sel.ID, body: strings.Join(detail, "\n")},
 	)
@@ -1876,7 +1850,7 @@ func (m Model) renderRouteOutbounds(w, h int) string {
 		"",
 		m.theme.muted.Render("提示：按 Del 安全删除（凭据不会明文展示）"),
 	}
-	return renderRouteSplitPanes(m.theme, w, h, routeListRatio,
+	return renderWorkspaceSplitPanes(m.theme, w, h, routeListRatio,
 		paneSpec{title: "外部自定义出口", body: leftBody, active: true},
 		paneSpec{title: "出口详情 · " + sel.Tag, body: strings.Join(detail, "\n")},
 	)
@@ -1926,7 +1900,7 @@ func (m Model) renderRouteTunnelWARP(w, h int) string {
 		warpBody = warpBody + "\n\n" + warpBtn
 		cfBody = cfBody + "\n\n" + cfBtn
 	}
-	return renderRouteSplitPanes(m.theme, w, h, routeTunnelRatio,
+	return renderWorkspaceSplitPanes(m.theme, w, h, routeTunnelRatio,
 		paneSpec{title: "WARP 出口", body: warpBody, active: true},
 		paneSpec{title: "Cloudflare 固定隧道", body: cfBody},
 	)
