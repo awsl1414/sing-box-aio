@@ -311,9 +311,9 @@ func TestCLIBackwardCompatibleAliases(t *testing.T) {
 		mustOK(t, code, out, errOut, "cert provider "+alias)
 	}
 
-	// port hop rm / delete 兼容别名
+	// port hop rm / delete 兼容别名（使用 12000 段避开 DefaultState 15000–60000 随机端口与跳跃区间）
 	for i, alias := range []string{"rm", "delete"} {
-		rng := fmt.Sprintf("210%d0:210%d5", i, i)
+		rng := fmt.Sprintf("120%d0:120%d5", i, i)
 		code, out, errOut := env.exec("port", "hop", "add", "hysteria2", rng)
 		mustOK(t, code, out, errOut, "port hop add")
 		code, out, errOut = env.exec("port", "hop", alias, "hysteria2", rng)
