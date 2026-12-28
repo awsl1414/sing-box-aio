@@ -57,4 +57,4 @@
 - **WHEN** 检查 `internal/render/server.go`、`internal/cert/manager.go` 与 `internal/cli/proto_port.go`
 - **THEN** MUST NOT 存在 `mapACMEKeyType` 短名分支、`sub_server` 隐式归一与 `proto enable --random` 冗余 Flag
 - **AND** 全部删除子命令主命令统一为 `del`（保留 `rm`/`delete` 用户友好别名）
-- **AND** `internal/tui/theme.go` 的 `type theme = uiTheme` 因受限于并行 TUI 批次禁改 `view_dashboard.go`，暂保留并跟踪至 Wave 3（`b40-tui-polish-theme-and-consistency`）清除。
+- **AND** `internal/tui/theme.go` 的 `type theme = uiTheme` 兼容别名已清除完成。

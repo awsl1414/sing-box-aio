@@ -10,7 +10,7 @@
 The `Service` layer SHALL validate protocol port availability against both other enabled services in `state.json` (on matching TCP/UDP transport namespaces) and live host sockets via an injectable `Deps.PortAvailable(network, port)` hook defaulting to `net.Listen("tcp", ...)` and `net.ListenPacket("udp", ...)`.
 
 #### Scenario: Port occupied by host process is rejected
-- **WHEN** `PortSet`, `PortSetWithOptions`, `ProtoEnable`, or `ProtoEnableWithOptions` targets a port already bound on the required transport (TCP, UDP, or both) by an external host process and `force` is false
+- **WHEN** `PortSet`, `ProtoEnable`, `SubServerSetPort`, or `CoreAPIEnable` targets a port already bound on the required transport (TCP, UDP, or both) by an external host process (or overlapping `Hysteria2.HopPorts` / `TUICv5.ExtraPorts`) and `force` is false
 - **THEN** the operation SHALL fail with `ValidationError("port_in_use", ...)` without mutating `state.json` or running `Apply`.
 
 #### Scenario: Currently active protocol keeps its own port without false conflict
@@ -35,7 +35,7 @@ The `Service` layer SHALL provide `AllocateRandomPort(ctx, proto, preferCDN)` an
 - **THEN** it SHALL prefer free ports from the Cloudflare standard TLS pool (`443, 2053, 2083, 2087, 2096, 8443`) or non-TLS pool (`80, 8080, 8880, 2052, 2082, 2086, 2095` for non-TLS `vmess_ws`), falling back to `10000..60000` only if all CDN standard ports are unavailable.
 
 #### Scenario: Non-blocking warning for non-standard CDN ports
-- **WHEN** `vmess_ws` (with `cdn_host` or `cdn_address` configured) or `vless_httpupgrade_ech` is assigned a port outside the matching Cloudflare standard port pool
+- **WHEN** `vmess_ws` (with `cdn_host` or `cdn_addresses` configured) or `vless_httpupgrade_ech` is assigned a port outside the matching Cloudflare standard port pool
 - **THEN** the operation SHALL succeed and include a clear warning listing the recommended standard ports in `ApplyResult.Warnings` / `PortSetResult.Warnings`.
 
 #### Scenario: CLI and TUI expose random port allocation

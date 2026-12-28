@@ -33,15 +33,15 @@
 - **THEN** 表单支持逗号分隔的 `cdn_addresses` 输入，提交后经 `Service` 原子生效并在详情卡片展示。
 
 ### Requirement: 双栈输出模式、`client_ipv6` 开关与协议级 `ip_mode`
-系统 SHALL 通过 `Service.ServerNetworkSet` 统一管理 `state.Server.OutputIPMode`、`PreferOutputIP` 联动与 `ClientIPv6`，并支持在 `ProtoSet` / `ProtoSetExtended` 中配置协议级 `ip_mode`。
+系统 SHALL 通过 `Service.ServerNetworkSet` 统一管理 `state.Server.OutputIPMode` 与 `ClientIPv6`，并支持在 `ProtoSet` 中配置协议级 `ip_mode`。
 
 #### Scenario: CLI 设置 `output_ip_mode=both` 与 `client_ipv6=false`
 - **WHEN** 用户执行 `sbaio route client-opt set --output-ip-mode=both --client-ipv6=false`
 - **THEN** `state.json` 中 `server.output_ip_mode` 为 `"both"`、`server.client_ipv6` 为 `false`，且触发订阅缓存刷新（如配置 `--apply` 则同时执行原子 `Apply`）。
 
-#### Scenario: `output_ip_mode` 设为 `v4` 或 `v6` 时联动 `prefer_output_ip`
-- **WHEN** 调用 `Service.ServerNetworkSet` 将 `OutputIPMode` 设为 `"v6"`
-- **THEN** `state.Server.OutputIPMode` 与 `state.Server.PreferOutputIP` 同步更新为 `"v6"`。
+#### Scenario: `output_ip_mode` 校验仅接受合法枚举
+- **WHEN** 调用 `Service.ServerNetworkSet` 设置 `OutputIPMode` 为 `"v4"`、`"v6"` 或 `"both"`
+- **THEN** `state.Server.OutputIPMode` 更新为对应取值；其他值返回参数校验错误。
 
 #### Scenario: 协议级 `ip_mode` 覆写
 - **WHEN** 用户执行 `sbaio proto set hysteria2 --ip-mode both`
@@ -59,7 +59,7 @@
 - **THEN** `state.json` 中 `up_mbps=0`、`down_mbps=0`，恢复使用 `bbr_profile`。
 
 #### Scenario: 仅设置单侧非零带宽被拒绝
-- **WHEN** 调用 `ProtoSetExtended` 设置 `up_mbps=50` 而 `down_mbps` 仍为 `0`
+- **WHEN** 调用 `ProtoSet` 设置 `up_mbps=50` 而 `down_mbps` 仍为 `0`
 - **THEN** 返回校验错误，拒绝落盘。
 
 ### Requirement: 通用外部出口与无环 `detour` 链式落地
@@ -77,9 +77,9 @@
 系统 SHALL 根据调用入口输出真实的随机端口分配 flag 名称，避免用户误用不存在的参数。
 
 #### Scenario: `proto enable` 遇到宿主机或 state 端口占用
-- **WHEN** `ProtoEnableWithOptions` 检测到目标端口已被占用且未开启 `RandomPort`/`Force`
+- **WHEN** `ProtoEnable` 检测到目标端口已被占用且未开启 `RandomPort`/`Force`
 - **THEN** 返回的 `port_in_use` 错误消息包含 `--random-port`（而非 `--random`）。
 
 #### Scenario: `port set` 遇到宿主机或 state 端口占用
-- **WHEN** `PortSetWithOptions` 检测到目标端口已被占用且未开启 `Force`
+- **WHEN** `PortSet` 检测到目标端口已被占用且未开启 `Force`
 - **THEN** 返回的 `port_in_use` 错误消息包含 `--random`。

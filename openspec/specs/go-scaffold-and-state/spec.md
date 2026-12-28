@@ -26,7 +26,7 @@ The `internal/state` package SHALL define the full `state.json` schema specified
 
 #### Scenario: Default state initializes primary protocols and safe credentials
 - **WHEN** calling `DefaultState()`
-- **THEN** `schema_version` SHALL equal `1`, the default primary group (`vless_reality`, `hysteria2`, `anytls`) SHALL be enabled, the remaining 5 extension protocols SHALL be disabled, Hysteria-2 SHALL default to `obfs.type: "gecko"`, and generated tokens, passwords, UUIDs, and Reality key material placeholders SHALL be cryptographically random via `crypto/rand`.
+- **THEN** `schema_version` SHALL equal `1`, the default primary group (`vless_reality`, `hysteria2`, `anytls`) SHALL be enabled, the remaining 5 extension protocols SHALL be disabled, Hysteria-2 SHALL default to `obfs.type: ""` (no obfuscation; `gecko` and `salamander` are optional), and generated tokens, passwords, UUIDs, and Reality key material placeholders SHALL be cryptographically random via `crypto/rand`.
 
 #### Scenario: Default state passes validation
 - **WHEN** calling `Validate()` on a state returned by `DefaultState()`
@@ -35,9 +35,9 @@ The `internal/state` package SHALL define the full `state.json` schema specified
 ### Requirement: Atomic state persistence and permission hardening
 The `state.Store` SHALL persist `state.json` (default `/etc/sing-box-aio/state.json`) atomically with strict file permissions so crashes or write failures never corrupt existing state.
 
-#### Scenario: Saving creates private directory and atomic 0600 file
+#### Scenario: Saving creates managed directory, advisory flock sidecar, and atomic 0600 file
 - **WHEN** calling `Store.Save(st)` to a path whose parent directory does not yet exist
-- **THEN** the parent directory SHALL be created with mode `0700`, content SHALL be written to a temporary file in the same directory, `Chmod(0600)` and `Sync()` SHALL succeed, and `os.Rename` SHALL atomically replace the target path with final mode `0600`.
+- **THEN** the parent directory SHALL be created with mode `0755` (`app.SystemDirMode` from `internal/app/paths.go`, and existing `/etc/sing-box-aio` directories converge to `0755`), concurrent access SHALL be synchronized via `golang.org/x/sys/unix.Flock` on a `0600` sidecar lock file `<statePath>.lock` (`Load` uses `LOCK_SH`; `Save`/`WithLock`/`Update` use `LOCK_EX`), content SHALL be written to a temporary file in the same directory, `Chmod(0600)` and `Sync()` SHALL succeed, and `os.Rename` SHALL atomically replace the target path with final mode `0600`.
 
 #### Scenario: Loading missing file returns sentinel error
 - **WHEN** calling `Store.Load()` when the state file does not exist
@@ -54,12 +54,12 @@ The `state.Store` SHALL run schema migration hooks before unmarshaling and valid
 - **WHEN** loading or importing state data with `schema_version` greater than `CurrentSchemaVersion`
 - **THEN** migration SHALL return a validation error without modifying existing state on disk.
 
-#### Scenario: Legacy zero schema version migrates to version 1
-- **WHEN** migrating JSON with missing or `0` `schema_version`
-- **THEN** `Migrate(raw)` SHALL upgrade `schema_version` to `1` and preserve existing fields.
+#### Scenario: Missing or zero schema version is rejected
+- **WHEN** loading or importing JSON with missing or `0` `schema_version`
+- **THEN** `Migrate(raw)` SHALL return `ErrUnsupportedSchemaVersion` without performing implicit migration.
 
-#### Scenario: Validation rejects invalid server and cryptographic values
-- **WHEN** `Validate()` encounters an invalid `prefer_output_ip`, invalid protocol port, unknown certificate provider key type, or `ed25519` key type on certificate providers or Hysteria-2-bound providers
+#### Scenario: Validation rejects invalid server, certificate tag, and cryptographic values
+- **WHEN** `Validate()` encounters an invalid `output_ip_mode` or `client_ipv6`, invalid protocol port or `hysteria2.hop_ports`, invalid certificate tag (failing `ValidateCertTag`), reserved tag in `external_outbounds`, invalid `subscription.server.listen`, unknown certificate provider key type, or `ed25519` key type on certificate providers or Hysteria-2-bound providers
 - **THEN** `Validate()` SHALL return a descriptive validation error.
 
 ### Requirement: State export, import, and secret redaction
@@ -67,14 +67,14 @@ The `internal/state` package SHALL support full and redacted export, validated a
 
 #### Scenario: Redacted copy hides secrets without mutating original state
 - **WHEN** calling `st.RedactedCopy()`
-- **THEN** sensitive fields (`core.api.secret`, managed cert `access_key`/`secret_key`, protocol passwords/private keys/UUIDs/short IDs/obfs passwords/stls_password/ss_password, tunnel `token`, WARP `private_key`, subscription `server.token`, GitLab `token`, Telegram `bot_token`) SHALL be masked as `"***REDACTED***"` when non-empty, while the original `State` instance remains unchanged.
+- **THEN** sensitive fields (`core.api.secret`, managed cert `access_key`/`secret_key`, protocol passwords/private keys/UUIDs/short IDs/obfs passwords/stls_password/ss_password, tunnel `token`, WARP `private_key`, subscription `server.token`, GitLab `token`, Telegram `bot_token`) plus matching sensitive keys recursively inside `external_outbounds[].options` and `custom_override` (maps, `[]any`, and `[]string`) SHALL be masked as `"***REDACTED***"` when non-empty, while the original `State` instance remains unchanged.
 
-#### Scenario: Import validates before atomically replacing existing state
-- **WHEN** calling `Store.Import(r)` with invalid JSON or failing validation rules
+#### Scenario: Import validates size and schema before atomically replacing existing state
+- **WHEN** calling `Store.Import(r)` with input exceeding 10 MiB, invalid JSON, or failing validation rules
 - **THEN** `Import` SHALL return an error and MUST leave the existing `state.json` untouched.
 
 ### Requirement: Shared application error and exit code contract
-The `internal/app` package SHALL define stable exit codes (`ExitOK = 0`, `ExitSystem = 1`, `ExitUsage = 2`, `ExitValidation = 3`, `ExitNotFound = 4`), `AppError` carrying a machine-readable `code` and `exit_code`, and uniform JSON envelopes (`{"ok": true, "data": ...}` and `{"ok": false, "error": {"code": ..., "message": ...}}`).
+The `internal/app` package SHALL define stable exit codes (`ExitOK = 0`, `ExitSystem = 1`, `ExitUsage = 2`, `ExitValidation = 3`, `ExitNotFound = 4`, `ExitPermission = 5`), `AppError` carrying a machine-readable `code` and `exit_code`, and uniform JSON envelopes (`{"ok": true, "data": ...}` and `{"ok": false, "error": {"code": ..., "message": ...}}`) with nil-safe `WriteJSONError` and outer-message-preserving `AsAppError`.
 
 #### Scenario: Errors map deterministically to exit codes
 - **WHEN** a command returns a wrapped `AppError`

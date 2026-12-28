@@ -7,20 +7,20 @@
 ## Requirements
 
 ### Requirement: Default subscription renderer and service wiring bridge
-The `internal/service` package SHALL provide `DefaultSubscriptionRenderer`, `NewWiredService(statePath)`, `SubServerSetTLSWithCertRef`, `ProtoSetExtended`, and `ProtoResetAll` in `sub_bridge.go` without altering existing `service.go` behavior.
+The `internal/service` package SHALL provide `DefaultSubscriptionRenderer`, `NewWiredService(statePath)`, `SubServerSetTLS`, `ProtoSet`, and `ProtoResetAll` in `sub_bridge.go`.
 
 #### Scenario: DefaultSubscriptionRenderer produces complete bundle
 - **WHEN** `DefaultSubscriptionRenderer.RenderBundle(ctx, st)` is invoked on a valid state
 - **THEN** it SHALL return a `SubscriptionBundle` containing `SingBoxJSON`, `MihomoYAML`, `URIsText`, `URIsBase64`, `SummaryText`, and GitLab `Files` (`sing-box.json`, `mihomo.yaml`, `sub.txt`).
 
-#### Scenario: SubServerSetTLSWithCertRef configures cert_ref mode safely
-- **WHEN** calling `SubServerSetTLSWithCertRef(ctx, "cert_ref", "", publicURL)`
+#### Scenario: SubServerSetTLS configures cert_ref mode safely
+- **WHEN** calling `SubServerSetTLS(ctx, "cert_ref", "", publicURL)`
 - **THEN** it SHALL return a validation error with exit code `3`.
-- **WHEN** calling `SubServerSetTLSWithCertRef(ctx, "cert_ref", "managed-tag", publicURL)` where `"managed-tag"` exists in managed certificates
+- **WHEN** calling `SubServerSetTLS(ctx, "cert_ref", "managed-tag", publicURL)` where `"managed-tag"` exists in managed certificates
 - **THEN** `state.Subscription.Server.TLSMode` SHALL become `"cert_ref"` and `CertRef` SHALL become `"managed-tag"`.
 
 ### Requirement: Complete first-class CLI command tree with uniform JSON envelope and exit codes
-The `internal/cli` package SHALL register all top-level commands (`init`, `status`, `proto`, `port`, `cert`, `tunnel`, `route`, `sub`, `sub-server`, `core`, `state`, `uninstall`, `version`, `completion`) while preserving `Options` backward compatibility and adding an optional `ServiceFactory` hook.
+The `internal/cli` package SHALL register all top-level commands (`init`, `status`, `doctor`, `self-update`, `proto`, `port`, `cert`, `tunnel`, `route`, `sub`, `sub-server`, `core`, `state`, `uninstall`, `version`, `completion`) while preserving `Options` backward compatibility and adding an optional `ServiceFactory` hook.
 
 #### Scenario: Global --json envelope and stable exit codes
 - **WHEN** any subcommand succeeds with `--json`
@@ -36,33 +36,33 @@ The `internal/cli` package SHALL register all top-level commands (`init`, `statu
 
 #### Scenario: Proto and port commands cover all 8 protocols and UDP hopping
 - **WHEN** invoking `proto list`, `proto enable <name>`, `proto disable <name>`, `proto set <name> [flags]`, or `proto reset-uuid [--proto <name>]`
-- **THEN** `proto set` SHALL support `port`, `sni`, `uuid`, `password`, `path`, `cert-ref`, `obfs-type`, `obfs-password`, `obfs-min-packet-size`, `obfs-max-packet-size`, `bbr-profile`, `hop-interval-max`, `tls`, `cdn-host`, `cdn-address`, `username`, `quic`, `stls-password`, `ss-method`, `ss-password`, and `ech-enabled`.
+- **THEN** `proto set` SHALL support `port`, `sni`, `uuid`, `password`, `path`, `cert-ref`, `obfs-type`, `obfs-password`, `obfs-min-packet-size`, `obfs-max-packet-size`, `bbr-profile`, `hop-interval-max`, `tls`, `cdn-host`, `cdn-addresses`, `username`, `quic`, `stls-password`, `ss-method`, `ss-password`, and `ech-enabled`.
 - **WHEN** invoking `port set <proto> <port>` or `port hop add|del|list <proto> [port-or-range]`
 - **THEN** it SHALL delegate to `Service.PortSet` / `PortHopAdd` / `PortHopDel` / `PortHopList`.
 
 #### Scenario: Cert management commands cover lifecycle, remote imports, sync, and binding
-- **WHEN** invoking `cert list`, `cert inspect <tag>`, `cert self-sign`, `cert provider add|del|list`, `cert import local|http|webdav|s3 <tag>`, `cert sync`, `cert reload`, `cert schedule set|disable`, `cert bind <target> <tag>`, or `cert rm <tag> [--force]`
-- **THEN** each subcommand SHALL delegate cleanly to the corresponding `Service` method and enforce validation and JSON/human formatting.
+- **WHEN** invoking `cert list`, `cert inspect <tag>`, `cert self-sign`, `cert provider add|del|list`, `cert import local|http|webdav|s3 <tag>`, `cert set-domain <tag> <domain>`, `cert sync`, `cert reload`, `cert schedule set|disable`, `cert bind <target> <tag>`, or `cert del <tag> [--force]` (aliases `rm`, `delete`)
+- **THEN** each subcommand SHALL delegate cleanly to the corresponding `Service` method and enforce validation and JSON/human formatting, and `cert sync` SHALL exit with code `1` whenever any synced item reports an error while still printing or embedding the full sync report.
 
 #### Scenario: Tunnel and route commands cover cloudflared, rulesets, rules, WARP, outbounds, and IP strategy
-- **WHEN** invoking `tunnel cloudflared set|enable|disable` or `route preset|ruleset|server-rule|custom-rule|client-opt|warp|outbound|ip-strategy`
-- **THEN** each subcommand SHALL validate inputs, preserve `--scope server|client|both` on `custom-rule`, and delegate to the corresponding `Service` method.
+- **WHEN** invoking `tunnel cloudflared set|enable|disable` or `route preset|ruleset|server-rule|custom-rule|client-opt|warp|outbound|ip-strategy|nat64`
+- **THEN** each subcommand SHALL validate inputs, preserve `--scope server|client|both` on `custom-rule`, emit a unified `route client-opt set --json` payload (`profile`, `network`, `warnings`), and delegate to the corresponding `Service` method.
 
 #### Scenario: Subscription show supports all 5 output formats and push integrations
-- **WHEN** invoking `sub show --format <uri|sbox|mihomo|base64|qr> [--proto <name>] [--public-url <url>]`
+- **WHEN** invoking `sub show --format <uri|sbox|mihomo|base64|qr> [--ipv6=true|false] [--proto <name>] [--public-url <url>]`
 - **THEN** it SHALL render the corresponding client subscription format locally via `internal/render`, rejecting unknown formats with exit code `2`.
 - **WHEN** invoking `sub server enable|disable|rotate-token|set-port|set-tls`, `sub gitlab set|push|disable`, or `sub telegram set|push|disable`
 - **THEN** it SHALL delegate to `Service` and support `--cert-ref` and `--public-url` on `sub server set-tls`.
 
 #### Scenario: Core management and state override edit
-- **WHEN** invoking `core install|upgrade|start|stop|restart|reload|check|logs` or `core api enable|disable|dashboard`
-- **THEN** each subcommand SHALL delegate to `Service` and return structured status/output.
+- **WHEN** invoking `core install|upgrade|start|stop|restart|reload|check|sync-firewall|logs [-f]` or `core api enable|disable|dashboard`
+- **THEN** each subcommand SHALL delegate to `Service` and return structured status/output; `core logs -f` SHALL stream logs directly via `StreamCoreLogs` and reject `--follow --json` with exit code `2`.
 - **WHEN** invoking `state override edit` in a non-TTY environment
 - **THEN** it SHALL fail with exit code `2` and explain how to use `state override set <json-or-file>`.
 
 #### Scenario: Version and shell completion remain compatible
 - **WHEN** invoking `version` or `completion bash|zsh|fish`
-- **THEN** existing output and exit code contracts SHALL be preserved.
+- **THEN** existing output and exit code contracts SHALL be preserved, and completion scripts SHALL register completion aliases for `sbaio` alongside `sing-box-aio`.
 
 ### Requirement: Dangerous uninstall operation protection
 The `uninstall [--purge]` command SHALL guard against accidental destructive execution.

@@ -24,29 +24,29 @@ The `state.SubServerConfig` struct SHALL include `cert_ref`, `state.Validate` SH
 
 #### Scenario: All supported protocols and TLS certificate pinning render correctly
 - **WHEN** rendering with any combination of the 8 protocols (`vless_reality`, `hysteria2` with `gecko`/`server_ports`/`hop_interval`/`hop_interval_max`/`bbr_profile`, `anytls`, `tuic_v5`, `vmess_ws` with CDN overrides, `naive`, `shadowtls_ss2022`, `vless_httpupgrade_ech`) and `cloudflared`
-- **THEN** corresponding outbounds SHALL be emitted, self-signed or managed-cert nodes with a known SHA-256 fingerprint SHALL use standard `tls.certificate_sha256` (as a string array) instead of defaulting to `insecure: true`, and `hysteria2` port ranges SHALL be normalized with hyphens (`-`) without setting conflicting `server_port`.
+- **THEN** corresponding outbounds SHALL be emitted, self-signed or managed-cert direct non-CDN nodes (excluding `naive` and CDN/Cloudflared nodes) with a known SPKI fingerprint SHALL use `tls.certificate_public_key_sha256` (standard Base64 SPKI DER SHA-256 string array) instead of defaulting to `insecure: true`, CDN nodes SHALL omit origin certificate pinning and fall back to `cdn_host` when `cdn_addresses` is empty, `hysteria2` `up_mbps`/`down_mbps` SHALL use client perspective (emitted unchanged on clients and swapped on server inbound), and `hysteria2` port ranges SHALL be normalized with colons (`:`) in sing-box JSON (and hyphens `-` in Mihomo YAML and share URIs) without setting conflicting `server_port`.
 
 #### Scenario: Modern TUN, DNS, HTTP client, ruleset, and cache_file compliance
 - **WHEN** inspecting any rendered Sing-box client configuration
-- **THEN** `inbounds` SHALL contain a `tun` inbound omitting `stack` and a local `mixed` inbound; `dns` SHALL use object-format servers (`local`, `https`, `fakeip`), `fakeip-filter`, `evaluate` + `match_response`, and `optimistic: true`; top-level `http_clients`, `route.default_http_client`, and `route.default_domain_resolver` SHALL be configured; `route.rules` SHALL start with `action: "sniff"` and follow `private` → `custom_rules(client/both)` → preset → `final` priority; `experimental.cache_file` SHALL set `enabled: true`, `store_dns: true`, `store_fakeip: true`; and deprecated/removed keys (`stack`, `independent_cache`, `store_rdrc`, `download_detour`, `domain_strategy`, `sniff_override_destination`, `geoip`, `geosite`, `rule_set_ip_cidr_accept_empty`, `allowed_ips`, DNS outbound, boolean `fragment`/`record_fragment`) SHALL NOT appear anywhere in the JSON tree.
+- **THEN** `inbounds` SHALL contain a `tun` inbound omitting `stack` and a local `mixed` inbound; `dns` SHALL use object-format servers (`local`, `https`, `fakeip`), `fakeip-filter`, `evaluate` + `match_response` (including `match_response: "eval-local"` + `ip_is_private: true` -> `respond` to bypass LAN/split-horizon domains), `CustomRule.Domains` routed before `eval-local`, and `predefined` `NOERROR` blocking for non-private `AAAA` queries when `client_ipv6=false`, plus `optimistic: true`; top-level `http_clients`, `route.default_http_client`, and `route.default_domain_resolver` (with `strategy: "ipv4_only"` when `client_ipv6=false`) SHALL be configured; `route.rules` SHALL start with `action: "sniff"`, scope any pre-`cnip` `action: "resolve"` rule strictly to `inbound: ["mixed-in"]` (with `strategy: "ipv4_only"` when `client_ipv6=false`), emit OR semantics across matcher classes (`rule_set`, `domain_suffix`, `ip_cidr`), and follow `private` → `custom_rules(client/both)` → preset → `final` priority; `experimental.cache_file` SHALL set `enabled: true`, `store_dns: true`, `store_fakeip: true`; and deprecated/removed keys (`stack`, `independent_cache`, `store_rdrc`, `download_detour`, `domain_strategy`, `sniff_override_destination`, `geoip`, `geosite`, `rule_set_ip_cidr_accept_empty`, `allowed_ips`, DNS outbound, boolean `fragment`/`record_fragment`) SHALL NOT appear anywhere in the JSON tree.
 
 #### Scenario: Self-hosted mirror rewrites ruleset URLs
 - **WHEN** `routing.ruleset.mirror` is `"self-hosted"` with a `PublicBaseURL` (or `subscription.server.public_url`)
 - **THEN** every `.srs` `rule_set` URL SHALL point to `<publicBaseURL>/rules/<token>/<tag>.srs`.
 
 ### Requirement: Mihomo Meta YAML client configuration rendering
-`RenderClientMihomo(st, opts)` SHALL serialize structured Mihomo Meta YAML via `gopkg.in/yaml.v3` (without string concatenation) using `.mrs` binary rule providers synchronized with `internal/routing`.
+`RenderClientMihomo(st, opts)` SHALL serialize structured Mihomo Meta YAML via `go.yaml.in/yaml/v3` (without string concatenation) using `.mrs` binary rule providers synchronized with `internal/routing`.
 
 #### Scenario: Valid YAML with MRS rule providers and strict rule precedence
 - **WHEN** unmarshaling the output of `RenderClientMihomo` with `yaml.Unmarshal`
-- **THEN** it SHALL produce valid YAML containing compatible `proxies`, preset-appropriate `proxy-groups`, `dns` with `enhanced-mode: fake-ip` and `fake-ip-filter`, `rule-providers` where every entry specifies `format: mrs` (and `self-hosted` URLs rewrite to `<publicBaseURL>/rules/<token>/<tag>.mrs`), and `rules` strictly ordered `private` → `custom_rules(client/both)` → preset → `MATCH`.
+- **THEN** it SHALL produce valid YAML containing compatible `proxies`, preset-appropriate `proxy-groups`, zero-MMDB `sniffer` configuration, `dns` with `enhanced-mode: fake-ip`, `fake-ip-range: 198.18.0.1/16`, `fake-ip-filter`, `rule-set:private` routed to `system`, domestic DoH entries tagged `#DIRECT`, `https://8.8.8.8/dns-query` instead of `dns.google`, and `CustomRule.Domains` merged into `nameserver-policy`, `rule-providers` where every entry specifies `format: mrs` (and `self-hosted` URLs rewrite to `<publicBaseURL>/rules/<token>/<tag>.mrs`), and `rules` strictly ordered `private` → `custom_rules(client/both)` → preset → `MATCH`.
 
 ### Requirement: Share URI links, Base64 subscription, and terminal QR rendering
 The `internal/render` package SHALL provide `RenderShareLinks`, `RenderBase64Subscription`, and `RenderQRCode` supporting protocol filtering via `ClientRenderOptions.Protocols`.
 
 #### Scenario: Protocol-filtered links, Base64 round-trip, and compact UTF-8 QR
 - **WHEN** rendering share links for enabled protocols (optionally filtered by protocol name)
-- **THEN** `RenderShareLinks` SHALL emit standard URI schemes (`vless://`, `hysteria2://`, `anytls://`, `tuic://`, `vmess://`, `naive+https://`, `ss://`), `RenderBase64Subscription` SHALL return standard Base64 encoding of those links, and `RenderQRCode` SHALL return a non-empty compact UTF-8 half-block QR string containing block characters (`▀`/`▄`/`█`).
+- **THEN** `RenderShareLinks` SHALL emit standard URI schemes (`vless://`, `hysteria2://`, `anytls://`, `tuic://`, `vmess://`, `naive+https://` / `naive+quic://`, `ss://`)—omitting `sni` on non-TLS `vmess_ws`, preserving target host / deduplicating dual-stack `naive` URIs, emitting `ech=<ECHConfig>` only when configured (never `ech=1`) on `vless_httpupgrade_ech`, using SIP022 percent-escaped userinfo and strict SIP003 `plugin` escaping on `shadowtls_ss2022`, and omitting origin cert pinning on CDN nodes—`RenderBase64Subscription` SHALL return standard Base64 encoding of those links, and `RenderQRCode` SHALL return a non-empty compact UTF-8 half-block QR string containing block characters (`▀`/`▄`/`█`).
 
 ### Requirement: Independent HTTP/TLS subscription server with UA negotiation and self-hosted rules
 The `internal/subserver` package SHALL serve subscriptions and locally cached `.srs`/`.mrs` rulesets with thread-safe in-memory caching, `Refresh(st)` hot reload, strict 404 handling for invalid tokens or paths, and graceful `Shutdown(ctx)`.
@@ -61,22 +61,26 @@ The `internal/subserver` package SHALL serve subscriptions and locally cached `.
 - **WHEN** requesting `GET /sub/<token>` with any other `User-Agent`
 - **THEN** it SHALL return `200 OK` with `text/plain; charset=utf-8` and the Base64 subscription payload.
 
-#### Scenario: Explicit format routes
+#### Scenario: Explicit format routes and per-device IPv6 override
 - **WHEN** requesting `GET /sub/<token>/singbox.json`, `mihomo.yaml`, `links.txt`, or `base64.txt`
-- **THEN** the server SHALL return the corresponding format with the proper `Content-Type` header regardless of `User-Agent`.
+- **THEN** the server SHALL return the corresponding format with the proper `Content-Type` header regardless of `User-Agent`, plus `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`.
+- **WHEN** passing `?ipv6=true|false` or `?client_ipv6=true|false` on any subscription route with a valid token
+- **THEN** the server SHALL override the rendered client IPv6 setting for that response only; invalid or conflicting values SHALL return `400 Bad Request`, and an invalid token SHALL return `404 Not Found`.
 
 #### Scenario: Self-hosted ruleset serving with ETag and traversal protection
-- **WHEN** requesting `GET /rules/<token>/<name>.srs` or `.mrs` where `<name>` matches `^[a-z0-9_-]+$` and exists in `cache_dir`
-- **THEN** the server SHALL serve the file with an `ETag` header, and a subsequent request carrying matching `If-None-Match` SHALL receive `304 Not Modified`.
+- **WHEN** requesting `GET /rules/<token>/<name>.srs` or `.mrs` where `<name>` matches `^[a-zA-Z0-9][a-zA-Z0-9._-]*$` and points to a regular file (verified via `os.Lstat`, never following symlinks) in `cache_dir`
+- **THEN** the server SHALL serve the file with `Cache-Control: private, max-age=300`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, and an `ETag` header, and a subsequent request carrying matching `If-None-Match` SHALL receive `304 Not Modified`.
 - **WHEN** requesting a path containing traversal segments (`../`, `%2e%2e`, slashes, or disallowed extensions)
 - **THEN** the server SHALL reject it with `404 Not Found`.
 
 ### Requirement: Four TLS and reverse-proxy deployment modes with hot certificate reload
-`internal/subserver` SHALL support `none`, `self_signed`, `cert_ref`, and `behind_proxy` modes, dynamically reloading TLS certificates via `tls.Config.GetCertificate` without restart and deriving `PublicBaseURL` from forwarded headers in `behind_proxy` mode.
+`internal/subserver` SHALL support `none`, `self_signed`, `cert_ref`, and `behind_proxy` modes, dynamically reloading TLS certificates via `tls.Config.GetCertificate` without restart and deriving `PublicBaseURL` from forwarded headers only when `tls_mode` is `"behind_proxy"` and `public_url` is empty.
 
-#### Scenario: behind_proxy derives forwarded public base URL for self-hosted rulesets
-- **WHEN** `tls_mode` is `"behind_proxy"`, `routing.ruleset.mirror` is `"self-hosted"`, and a request arrives with `X-Forwarded-Proto: https` and `X-Forwarded-Host: sub.example.com`
+#### Scenario: behind_proxy derives forwarded public base URL when public_url is empty
+- **WHEN** `tls_mode` is `"behind_proxy"`, `public_url` is empty, `routing.ruleset.mirror` is `"self-hosted"`, and a request arrives with `X-Forwarded-Proto: https` and `X-Forwarded-Host: sub.example.com`
 - **THEN** the rendered client subscription SHALL reference `https://sub.example.com/rules/<token>/<tag>.{srs|mrs}`.
+- **WHEN** `public_url` is explicitly configured
+- **THEN** the configured `public_url` SHALL take precedence over `X-Forwarded-Host` and `X-Forwarded-Proto` headers.
 
 #### Scenario: Dynamic GetCertificate picks up renewed certificates without restart
 - **WHEN** `tls_mode` is `"self_signed"` or `"cert_ref"` and the underlying certificate/key files on disk are atomically replaced with a renewed pair

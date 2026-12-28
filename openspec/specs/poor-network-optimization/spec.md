@@ -18,7 +18,7 @@ The server renderer SHALL render `endpoints` of type `wireguard` (both WARP and 
 - **THEN** the rendered endpoint peer SHALL use those normalized CIDRs (defaulting to `["0.0.0.0/0", "::/0"]` when omitted), SHALL omit `peers[].tag`, and SHALL set `endpoint.detour` when `detour` is non-empty.
 
 ### Requirement: CDN multi-address expansion
-`VMessWSConfig`, `VLESSHTTPUpgradeECHEntry`, and `CloudflaredConfig` SHALL accept an optional `cdn_addresses` list while remaining backward compatible with legacy `cdn_address`.
+`VMessWSConfig`, `VLESSHTTPUpgradeECHEntry`, and `CloudflaredConfig` SHALL accept an optional `cdn_addresses` list and fall back to `cdn_host` when `cdn_addresses` is empty (no legacy `cdn_address` field).
 
 #### Scenario: Validation rejects empty or whitespace-containing CDN addresses
 - **WHEN** `cdn_addresses` contains an empty entry or an entry with whitespace characters
@@ -27,21 +27,21 @@ The server renderer SHALL render `endpoints` of type `wireguard` (both WARP and 
 #### Scenario: Multiple unique CDN addresses expand into separate nodes
 - **WHEN** `cdn_addresses` contains multiple distinct entries (deduplicated preserving order)
 - **THEN** Sing-box, Mihomo, and share-link renderers SHALL emit independent nodes named `<tag>-cdn-1`, `<tag>-cdn-2`, etc., and include all expanded nodes in proxy selection groups.
-- **WHEN** `cdn_addresses` resolves to a single address or falls back to legacy `cdn_address`
+- **WHEN** `cdn_addresses` resolves to a single address or falls back to `cdn_host`
 - **THEN** the renderer SHALL preserve the original `<tag>` without a `-cdn-N` suffix.
 
 ### Requirement: Dual-stack output split, anti-misselection groups, and client IPv6 switch
-The system SHALL support `server.output_ip_mode` (`""`, `"v4"`, `"v6"`, `"both"`), per-protocol `ip_mode`, and `server.client_ipv6 *bool` (`nil` defaults to `true`) across Sing-box and Mihomo client rendering.
+The system SHALL support `server.output_ip_mode` (`"v4"`, `"v6"`, `"both"`), per-protocol `ip_mode` (`""`, `"v4"`, `"v6"`, `"both"`), and `server.client_ipv6 *bool` (`nil` defaults to `true`) across Sing-box and Mihomo client rendering.
 
 #### Scenario: Invalid output_ip_mode or protocol ip_mode is rejected
-- **WHEN** `server.output_ip_mode` or any direct protocol `ip_mode` is set to a value outside `""`, `"v4"`, `"v6"`, `"both"`
+- **WHEN** `server.output_ip_mode` is set to a value outside `"v4"`, `"v6"`, `"both"` (including `""`), or any direct protocol `ip_mode` is set to a value outside `""`, `"v4"`, `"v6"`, `"both"`
 - **THEN** `state.Validate()` SHALL reject the configuration.
 
-#### Scenario: Dual-stack both mode isolates Auto-v4 and Auto-v6 without fallback outbound
+#### Scenario: Dual-stack both mode isolates IPv4 and IPv6 auto groups without fallback outbound
 - **WHEN** the server has both IPv4 and IPv6 addresses and effective mode is `"both"`
 - **THEN** direct protocols SHALL render `<tag>-v4` and `<tag>-v6` nodes (degrading automatically on single-stack servers).
-- **THEN** Sing-box SHALL NOT emit any `"type": "fallback"` outbound, SHALL set `idle_timeout: "30m"` and `tolerance: 150` on all `urltest` outbounds, and SHALL create separate `Auto-v4` and `Auto-v6` `urltest` groups (plus `Auto-CDN` when CDN preferred nodes are present) listed before individual nodes in the main `proxy` selector.
-- **THEN** Mihomo `Fallback` group SHALL place IPv4 and CDN nodes strictly before IPv6 nodes.
+- **THEN** Sing-box SHALL NOT emit any `"type": "fallback"` outbound, SHALL set `idle_timeout: "30m"` and `tolerance: 150` on all `urltest` outbounds, and SHALL create separate `⚡ 自动选择 (IPv4)` and `⚡ 自动选择 (IPv6)` `urltest` groups (plus `☁️ CDN 优选` when CDN preferred nodes are present) listed before individual nodes in the main `🚀 节点选择` selector.
+- **THEN** Mihomo `🔄 故障转移` group SHALL place IPv4 and CDN nodes strictly before IPv6 nodes.
 
 #### Scenario: Client IPv6 switch disables client IPv6 dataplane
 - **WHEN** `server.client_ipv6` is explicitly set to `false`
@@ -55,9 +55,9 @@ The system SHALL support `server.output_ip_mode` (`""`, `"v4"`, `"v6"`, `"both"`
 - **WHEN** either `up_mbps` or `down_mbps` is negative, or only one of them is greater than zero
 - **THEN** `state.Validate()` and protocol validation SHALL return a validation error.
 
-#### Scenario: Symmetric positive Brutal bandwidth renders on server and clients
-- **WHEN** `up_mbps > 0` and `down_mbps > 0`
-- **THEN** Sing-box server and client SHALL emit integer `up_mbps` and `down_mbps` without setting `ignore_client_bandwidth: true`, and Mihomo SHALL emit `up: "<N> Mbps"` and `down: "<N> Mbps"`.
+#### Scenario: Positive Brutal bandwidth renders client perspective on clients and swaps on server
+- **WHEN** `up_mbps > 0` and `down_mbps > 0` (representing client upload and download perspective)
+- **THEN** Sing-box client SHALL emit `up_mbps = state.up_mbps` and `down_mbps = state.down_mbps`, Mihomo client SHALL emit `up: "<state.up_mbps> Mbps"` and `down: "<state.down_mbps> Mbps"`, and Sing-box server inbound SHALL swap them (`up_mbps = state.down_mbps`, `down_mbps = state.up_mbps`) without setting `ignore_client_bandwidth: true`.
 - **WHEN** both `up_mbps` and `down_mbps` are `0`
 - **THEN** existing `bbr_profile` rendering SHALL remain unchanged.
 
@@ -76,4 +76,4 @@ The system SHALL support `server.output_ip_mode` (`""`, `"v4"`, `"v6"`, `"both"`
 - **WHEN** `state.RedactedCopy()` executes on a state containing external outbound `options`
 - **THEN** `uuid`, `password`, `private_key`, `preshared_key`, `pre_shared_key`, `obfs_password`, `secret`, and `token` SHALL be masked while non-secret fields remain intact.
 - **WHEN** `RenderServerConfig` builds external outbounds
-- **THEN** `wireguard` SHALL remain in top-level `endpoints`, all other supported types SHALL render in `outbounds` with compliant `sing-box 1.14+` fields and optional `detour`, and deprecated fields such as `domain_strategy` SHALL be stripped.
+- **THEN** `wireguard` SHALL remain in top-level `endpoints`, all other supported types SHALL render in `outbounds` with compliant `sing-box 1.14+` fields and optional `detour`, and deprecated keys such as `domain_strategy` MUST be rejected at validation time (never silently stripped during rendering).

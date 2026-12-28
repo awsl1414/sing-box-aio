@@ -56,11 +56,10 @@ jobs:
       - name: Sync generated Agent directories
         run: make sync
 
-      - name: Run make verify
+      - name: Run make verify with race detector
+        env:
+          VERIFY_RACE: '1'
         run: make verify
-
-      - name: Run Go tests with race detector
-        run: go test -race ./...
 
       - name: Cache official sing-box binary
         id: cache-sing-box

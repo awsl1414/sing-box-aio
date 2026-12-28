@@ -38,6 +38,8 @@
       "go.sum": "allow",
       "Makefile": "allow",
       "README.md": "allow",
+      "README.en.md": "allow",
+      ".github/**": "allow",
       "package.json": "allow",
       "pnpm-lock.yaml": "allow",
       "rulesync.jsonc": "allow",

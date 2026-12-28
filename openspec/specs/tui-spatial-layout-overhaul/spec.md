@@ -6,12 +6,12 @@
 
 ## Requirements
 
-### Requirement: Responsive canvas width cap and full-width chrome
-The TUI layout SHALL render header, divider, main tab bar, and footer across the full terminal width `w`, while capping the main body content canvas at `min(w, 168)` and horizontally centering it when `w > 168`.
+### Requirement: Full-viewport responsive canvas and full-width chrome
+The TUI layout SHALL render header, divider, main tab bar, main body content canvas, and footer across the full terminal width `w` (superseding the earlier 168-column body cap; see `tui-full-viewport-adaptive-layout`).
 
-#### Scenario: Ultra-wide terminal centers capped content canvas
+#### Scenario: Ultra-wide terminal fills full viewport width
 - **WHEN** the terminal width is `220` and height is `55`
-- **THEN** the header and footer SHALL span the terminal chrome while the main body cards are constrained within the `168`-column canvas width and centered with balanced left and right margins.
+- **THEN** the header, body cards, and footer SHALL span the available terminal viewport width without imposing a 168-column cap.
 
 ### Requirement: Strict viewport height budget keeping footer visible
 The `Model` SHALL compute `availBodyHeight()` by subtracting the exact rendered heights of header, tab bar, optional notice banner, and footer from `m.height`, synchronize `subViewport`, `logViewport`, and `coreOverride` dimensions accordingly, and keep non-modal body output within `availBodyHeight()`.
