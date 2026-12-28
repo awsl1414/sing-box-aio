@@ -128,14 +128,15 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 		if wsPath == "" {
 			wsPath = "/ws"
 		}
-		sni, _, _ := resolveClientCertInfo(st, cfg.CertRef)
 		hostHeader := strings.TrimSpace(cfg.CDNHost)
-		if hostHeader != "" {
-			sni = hostHeader
-		}
+		sni := ""
 		tlsVal := ""
 		if cfg.TLS {
 			tlsVal = "tls"
+			sni, _, _ = resolveClientCertInfo(st, cfg.CertRef)
+			if hostHeader != "" {
+				sni = hostHeader
+			}
 		}
 		makeVMessLink := func(label, addr string) (string, error) {
 			payload := map[string]string{
@@ -151,7 +152,9 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 				"host": hostHeader,
 				"path": wsPath,
 				"tls":  tlsVal,
-				"sni":  sni,
+			}
+			if cfg.TLS && sni != "" {
+				payload["sni"] = sni
 			}
 			raw, err := json.Marshal(payload)
 			if err != nil {
@@ -159,7 +162,7 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 			}
 			return "vmess://" + base64.StdEncoding.EncodeToString(raw), nil
 		}
-		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, ""); len(cdnAddrs) > 0 {
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNHost); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				link, err := makeVMessLink(nodeLabel(st, opts, cdnNodeSuffix("vmess-ws", i, len(cdnAddrs))), addr)
 				if err != nil {
@@ -184,31 +187,51 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 		if cfg.QUIC {
 			scheme = "naive+quic"
 		}
-		for _, target := range resolveClientStackTargets(st, opts, "") {
+		overrideAddr := strings.TrimSpace(opts.ServerAddress)
+		targets := resolveClientStackTargets(st, opts, "")
+		seenHosts := make(map[string]struct{}, len(targets))
+		for _, target := range targets {
 			host := target.addr
-			if sni != "" {
+			suffix := target.suffix
+			if overrideAddr == "" && sni != "" {
 				host = sni
+				if len(targets) > 1 {
+					suffix = ""
+				}
 			}
+			hostPort := formatHostPort(host, cfg.Port)
+			if _, dup := seenHosts[hostPort]; dup {
+				continue
+			}
+			seenHosts[hostPort] = struct{}{}
 			u := url.URL{
 				Scheme:   scheme,
 				User:     url.UserPassword(cfg.Username, cfg.Password),
-				Host:     formatHostPort(host, cfg.Port),
-				Fragment: nodeLabel(st, opts, "naive"+target.suffix),
+				Host:     hostPort,
+				Fragment: nodeLabel(st, opts, "naive"+suffix),
 			}
 			links = append(links, u.String())
 		}
 	}
 
 	if cfg := st.Protocols.ShadowTLSSS2022; cfg.Enabled && allowsProto(filter, "shadowtls_ss2022") {
-		userinfo := base64.RawURLEncoding.EncodeToString([]byte(cfg.SSMethod + ":" + cfg.SSPassword))
-		pluginOpts := fmt.Sprintf(`{"version":"3","password":%q,"host":%q}`, cfg.STLSPassword, cfg.SNI)
-		pluginStr := "shadow-tls;" + base64.RawURLEncoding.EncodeToString([]byte(pluginOpts))
+		pluginStr := fmt.Sprintf("shadow-tls;version=3;host=%s;password=%s",
+			escapeSIP003Option(cfg.SNI),
+			escapeSIP003Option(cfg.STLSPassword),
+		)
+		var user *url.Userinfo
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.SSMethod)), "2022-blake3-") {
+			user = url.UserPassword(cfg.SSMethod, cfg.SSPassword)
+		} else {
+			userinfo := base64.RawURLEncoding.EncodeToString([]byte(cfg.SSMethod + ":" + cfg.SSPassword))
+			user = url.User(userinfo)
+		}
 		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
 			q := url.Values{}
 			q.Set("plugin", pluginStr)
 			u := url.URL{
 				Scheme:   "ss",
-				User:     url.User(userinfo),
+				User:     user,
 				Host:     formatHostPort(target.addr, cfg.Port),
 				RawQuery: q.Encode(),
 				Fragment: nodeLabel(st, opts, "shadowtls-ss2022"+target.suffix),
@@ -227,7 +250,8 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 		if hostHeader != "" {
 			sni = hostHeader
 		}
-		makeHULink := func(label, addr string) string {
+		echConfig := strings.TrimSpace(cfg.ECHConfig)
+		makeHULink := func(label, addr string, isCDN bool) string {
 			q := url.Values{}
 			q.Set("encryption", "none")
 			q.Set("security", "tls")
@@ -239,11 +263,11 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 			if sni != "" {
 				q.Set("sni", sni)
 			}
-			if sha != "" {
+			if !isCDN && sha != "" {
 				q.Set("pinSHA256", sha)
 			}
-			if cfg.ECHEnabled {
-				q.Set("ech", "1")
+			if cfg.ECHEnabled && echConfig != "" {
+				q.Set("ech", echConfig)
 			}
 			u := url.URL{
 				Scheme:   "vless",
@@ -254,13 +278,13 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 			}
 			return u.String()
 		}
-		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, ""); len(cdnAddrs) > 0 {
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNHost); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
-				links = append(links, makeHULink(nodeLabel(st, opts, cdnNodeSuffix("vless-hu-ech", i, len(cdnAddrs))), addr))
+				links = append(links, makeHULink(nodeLabel(st, opts, cdnNodeSuffix("vless-hu-ech", i, len(cdnAddrs))), addr, true))
 			}
 		} else {
 			for _, target := range resolveClientStackTargets(st, opts, "") {
-				links = append(links, makeHULink(nodeLabel(st, opts, "vless-hu-ech"+target.suffix), target.addr))
+				links = append(links, makeHULink(nodeLabel(st, opts, "vless-hu-ech"+target.suffix), target.addr, false))
 			}
 		}
 	}
@@ -320,6 +344,10 @@ func RenderShareLinks(st *state.State, opts ClientRenderOptions) ([]string, erro
 }
 
 // RenderBase64Subscription 返回换行拼接分享链接的标准 Base64 订阅文本。
+func escapeSIP003Option(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `;`, `\;`, `=`, `\=`).Replace(s)
+}
+
 func RenderBase64Subscription(st *state.State, opts ClientRenderOptions) (string, error) {
 	links, err := RenderShareLinks(st, opts)
 	if err != nil {

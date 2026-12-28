@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -881,7 +882,7 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 			preset:          "minimal",
 			wantDirectSets:  []string{"cn"},
 			wantFakeIPSets:  []string{"proxy"},
-			wantMHPolicyKey: "rule-set:private,cn",
+			wantMHPolicyKey: "rule-set:cn",
 			clientIPv6:      true,
 			wantQueryTypes:  []string{"A", "AAAA"},
 			wantTUNExclude:  wantTUNExcludeV4V6,
@@ -893,7 +894,7 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 			preset:          "balanced",
 			wantDirectSets:  []string{"cn"},
 			wantFakeIPSets:  []string{"ai", "media", "proxy"},
-			wantMHPolicyKey: "rule-set:private,cn",
+			wantMHPolicyKey: "rule-set:cn",
 			clientIPv6:      false,
 			wantQueryTypes:  []string{"A"},
 			wantTUNExclude:  wantTUNExcludeV4,
@@ -906,7 +907,7 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 			preset:          "full",
 			wantDirectSets:  []string{"apple", "cn", "google", "microsoft"},
 			wantFakeIPSets:  []string{"ai", "disney", "games", "media", "netflix", "proxy", "youtube"},
-			wantMHPolicyKey: "rule-set:private,apple,cn,google,microsoft",
+			wantMHPolicyKey: "rule-set:apple,cn,google,microsoft",
 			clientIPv6:      true,
 			wantQueryTypes:  []string{"A", "AAAA"},
 			wantTUNExclude:  wantTUNExcludeV4V6,
@@ -919,7 +920,7 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 			preset:          "balanced",
 			wantDirectSets:  []string{"cn"},
 			wantFakeIPSets:  []string{"ai", "media", "proxy"},
-			wantMHPolicyKey: "rule-set:private,cn",
+			wantMHPolicyKey: "rule-set:cn",
 			clientIPv6:      true,
 			wantQueryTypes:  []string{"A", "AAAA"},
 			wantTUNExclude:  wantTUNExcludeV4V6,
@@ -1102,10 +1103,11 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 				t.Errorf("mihomo dns must not emit geoip: %+v", dns)
 			}
 			wantDomesticDoH := []string{"https://223.5.5.5/dns-query", "https://doh.pub/dns-query"}
+			wantPolicyDomesticDoH := []string{"https://223.5.5.5/dns-query#DIRECT", "https://doh.pub/dns-query#DIRECT"}
 			wantDefaultDNS := []string{"223.5.5.5", "119.29.29.29"}
 			wantOverseasDoH := []string{
 				"https://1.1.1.1/dns-query#" + ClientGroupProxy,
-				"https://dns.google/dns-query#" + ClientGroupProxy,
+				"https://8.8.8.8/dns-query#" + ClientGroupProxy,
 			}
 			assertYAMLStringSlice := func(field string, raw any, want []string) {
 				t.Helper()
@@ -1127,10 +1129,11 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 			assertYAMLStringSlice("dns.direct-nameserver", dns["direct-nameserver"], wantDomesticDoH)
 			assertYAMLStringSlice("dns.nameserver", dns["nameserver"], wantOverseasDoH)
 			policy := dns["nameserver-policy"].(map[string]any)
-			if len(policy) != 1 {
-				t.Errorf("mihomo dns.nameserver-policy expected 1 entry, got %+v", policy)
+			if len(policy) != 2 {
+				t.Errorf("mihomo dns.nameserver-policy expected 2 entries, got %+v", policy)
 			}
-			assertYAMLStringSlice("dns.nameserver-policy["+tc.wantMHPolicyKey+"]", policy[tc.wantMHPolicyKey], wantDomesticDoH)
+			assertYAMLStringSlice("dns.nameserver-policy[rule-set:private]", policy["rule-set:private"], []string{"system"})
+			assertYAMLStringSlice("dns.nameserver-policy["+tc.wantMHPolicyKey+"]", policy[tc.wantMHPolicyKey], wantPolicyDomesticDoH)
 
 			providers := mh["rule-providers"].(map[string]any)
 			for name, rawProv := range providers {
@@ -2544,4 +2547,246 @@ func TestRenderClientMihomoFakeIPRangeSnifferAndPerRenderIPv6(t *testing.T) {
 	if mhOn["ipv6"] != true || mhOn["dns"].(map[string]any)["ipv6"] != true {
 		t.Errorf("mihomo ClientIPv6=true override failed: ipv6=%v dns.ipv6=%v", mhOn["ipv6"], mhOn["dns"].(map[string]any)["ipv6"])
 	}
+}
+
+func TestClientRemediationFixes(t *testing.T) {
+	// 1. resolveHopIntervals rejects invalid/non-positive durations.
+	for _, bad := range []string{"", "not-a-duration", "0s", "-5s"} {
+		if iv, mx := resolveHopIntervals(bad); iv != "" || mx != "" {
+			t.Errorf("resolveHopIntervals(%q) = (%q, %q), want (\"\", \"\")", bad, iv, mx)
+		}
+	}
+
+	// 2. resolveCloudflaredMultiParams returns ok=false when neither VMessWS nor VLESSHTTPUpgradeECH is enabled.
+	stCF, err := state.DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	stCF.Tunnel.Cloudflared.Enabled = true
+	stCF.Tunnel.Cloudflared.Domain = "cf.example.com"
+	if _, _, _, _, _, ok := resolveCloudflaredMultiParams(stCF); ok {
+		t.Fatal("resolveCloudflaredMultiParams must return ok=false without WS/HTTPUpgrade backend")
+	}
+
+	// 3. Sing-box: mixed-in scoped resolve with ipv4_only, eval-local ip_is_private respond,
+	// default_domain_resolver strategy ipv4_only, CustomRule.Domains in DNS, CDN omits pin & falls back to CDNHost,
+	// naive omits pin.
+	st := makeFullClientTestState(t)
+	v6Off := false
+	st.Server.ClientIPv6 = &v6Off
+	st.Server.IPv4 = "203.0.113.10"
+	st.Server.IPv6 = "2001:db8::10"
+	st.Server.OutputIPMode = "both"
+	st.Routing.CustomRules = []state.CustomRule{
+		{ID: "cd", Scope: "client", Outbound: "direct", Domains: []string{"lan.corp"}, Enabled: true},
+		{ID: "cp", Scope: "both", Outbound: "proxy", Domains: []string{"app.overseas"}, Enabled: true},
+	}
+	st.Protocols.VMessWS.Enabled = true
+	st.Protocols.VMessWS.TLS = true
+	st.Protocols.VMessWS.CertRef = "self_signed"
+	st.Protocols.VMessWS.CDNHost = "cdn.vmess.example"
+	st.Protocols.VMessWS.CDNAddresses = nil
+	st.Protocols.VLESSHTTPUpgradeECH.Enabled = true
+	st.Protocols.VLESSHTTPUpgradeECH.CertRef = "self_signed"
+	st.Protocols.VLESSHTTPUpgradeECH.CDNHost = "cdn.hu.example"
+	st.Protocols.VLESSHTTPUpgradeECH.CDNAddresses = nil
+	st.Protocols.VLESSHTTPUpgradeECH.ECHEnabled = true
+	st.Protocols.VLESSHTTPUpgradeECH.ECHConfig = ""
+	st.Protocols.Naive.Enabled = true
+	st.Protocols.Naive.CertRef = "self_signed"
+
+	sbRaw, err := RenderClientSingBox(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox: %v", err)
+	}
+	sbDoc := assertClientSingBoxZeroDeprecation(t, sbRaw)
+
+	ddr := sbDoc["route"].(map[string]any)["default_domain_resolver"].(map[string]any)
+	if ddr["strategy"] != "ipv4_only" {
+		t.Errorf("default_domain_resolver.strategy = %v, want ipv4_only", ddr["strategy"])
+	}
+	var sawScopedResolve bool
+	for _, item := range sbDoc["route"].(map[string]any)["rules"].([]any) {
+		m := item.(map[string]any)
+		if m["action"] == "resolve" && m["server"] == "dns-local" {
+			sawScopedResolve = true
+			inb, _ := m["inbound"].([]any)
+			if len(inb) != 1 || inb[0] != "mixed-in" || m["strategy"] != "ipv4_only" {
+				t.Errorf("pre-cnip resolve rule = %+v, want inbound=[mixed-in] strategy=ipv4_only", m)
+			}
+		}
+	}
+	if !sawScopedResolve {
+		t.Error("missing scoped pre-cnip resolve rule")
+	}
+
+	dnsRules := sbDoc["dns"].(map[string]any)["rules"].([]any)
+	var sawEvalPriv, sawCustomDirect, sawCustomProxyFake, sawCustomProxyRemote bool
+	for i, item := range dnsRules {
+		m := item.(map[string]any)
+		if m["tag"] == "eval-local" && i+1 < len(dnsRules) {
+			next := dnsRules[i+1].(map[string]any)
+			if next["match_response"] == "eval-local" && next["ip_is_private"] == true && next["action"] == "respond" {
+				sawEvalPriv = true
+			}
+		}
+		if ds, ok := m["domain_suffix"].([]any); ok {
+			if slices.Contains(toStringSliceForTest(ds), "lan.corp") && m["server"] == "dns-local" {
+				sawCustomDirect = true
+			}
+			if slices.Contains(toStringSliceForTest(ds), "app.overseas") && m["server"] == "dns-fakeip" {
+				sawCustomProxyFake = true
+			}
+			if slices.Contains(toStringSliceForTest(ds), "app.overseas") && m["server"] == "dns-remote" {
+				sawCustomProxyRemote = true
+			}
+		}
+	}
+	if !sawEvalPriv || !sawCustomDirect || !sawCustomProxyFake || !sawCustomProxyRemote {
+		t.Errorf("missing DNS rules: evalPriv=%t customDirect=%t customProxyFake=%t customProxyRemote=%t",
+			sawEvalPriv, sawCustomDirect, sawCustomProxyFake, sawCustomProxyRemote)
+	}
+
+	for _, item := range sbDoc["outbounds"].([]any) {
+		m := item.(map[string]any)
+		switch m["tag"] {
+		case "sg01-vmess-ws":
+			if m["server"] != "cdn.vmess.example" {
+				t.Errorf("vmess CDNHost fallback server = %v, want cdn.vmess.example", m["server"])
+			}
+			if _, hasPin := m["tls"].(map[string]any)["certificate_public_key_sha256"]; hasPin {
+				t.Error("CDN vmess_ws must omit origin pin")
+			}
+		case "sg01-vless-hu-ech":
+			if m["server"] != "cdn.hu.example" {
+				t.Errorf("vless-hu CDNHost fallback server = %v, want cdn.hu.example", m["server"])
+			}
+			if _, hasPin := m["tls"].(map[string]any)["certificate_public_key_sha256"]; hasPin {
+				t.Error("CDN vless_httpupgrade_ech must omit origin pin")
+			}
+		case "sg01-naive-v4", "sg01-naive-v6":
+			if _, hasPin := m["tls"].(map[string]any)["certificate_public_key_sha256"]; hasPin {
+				t.Errorf("naive %s must omit origin pin in sing-box", m["tag"])
+			}
+		}
+	}
+
+	// 4. Mihomo: CustomRule.Domains in NameserverPolicy, CDN omits fingerprint & uses CDNHost.
+	mhRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo: %v", err)
+	}
+	var mh map[string]any
+	if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
+		t.Fatalf("yaml.Unmarshal mihomo: %v", err)
+	}
+	policy := mh["dns"].(map[string]any)["nameserver-policy"].(map[string]any)
+	if _, ok := policy["+.lan.corp"]; !ok {
+		t.Errorf("mihomo nameserver-policy missing +.lan.corp: %+v", policy)
+	}
+	if _, ok := policy["+.app.overseas"]; !ok {
+		t.Errorf("mihomo nameserver-policy missing +.app.overseas: %+v", policy)
+	}
+	for _, rawP := range mh["proxies"].([]any) {
+		p := rawP.(map[string]any)
+		switch p["name"] {
+		case "sg01-vmess-ws":
+			if p["server"] != "cdn.vmess.example" {
+				t.Errorf("mihomo vmess server = %v, want cdn.vmess.example", p["server"])
+			}
+			if _, hasFP := p["fingerprint"]; hasFP {
+				t.Error("mihomo CDN vmess_ws must omit fingerprint")
+			}
+		case "sg01-vless-hu-ech":
+			if p["server"] != "cdn.hu.example" {
+				t.Errorf("mihomo vless-hu server = %v, want cdn.hu.example", p["server"])
+			}
+			if _, hasFP := p["fingerprint"]; hasFP {
+				t.Error("mihomo CDN vless_httpupgrade_ech must omit fingerprint")
+			}
+		}
+	}
+
+	// 5. Share URIs: vmess no TLS omits sni; naive deduplicates dual-stack & respects ServerAddress;
+	// vless_httpupgrade_ech omits ech=1 & omits pin on CDN; shadowtls_ss2022 uses SIP022 + SIP003.
+	st.Protocols.VMessWS.TLS = false
+	st.Protocols.VMessWS.CDNHost = ""
+	st.Protocols.Naive.CertRef = "acme-main"
+	st.Protocols.ShadowTLSSS2022.Enabled = true
+	st.Protocols.ShadowTLSSS2022.STLSPassword = "p;w=1\\2"
+	st.Protocols.ShadowTLSSS2022.SSMethod = "2022-blake3-aes-128-gcm"
+	st.Protocols.ShadowTLSSS2022.SSPassword = base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
+
+	links, err := RenderShareLinks(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderShareLinks: %v", err)
+	}
+	var naiveCount int
+	for _, l := range links {
+		switch {
+		case strings.HasPrefix(l, "vmess://"):
+			rawJSON, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(l, "vmess://"))
+			if err != nil {
+				t.Fatalf("decode vmess link: %v", err)
+			}
+			var payload map[string]string
+			if err := json.Unmarshal(rawJSON, &payload); err != nil {
+				t.Fatalf("unmarshal vmess payload: %v", err)
+			}
+			if payload["tls"] == "" && payload["sni"] != "" {
+				t.Errorf("plaintext vmess URI must omit sni, got %q", payload["sni"])
+			}
+		case strings.HasPrefix(l, "naive+"):
+			naiveCount++
+		case strings.HasPrefix(l, "vless://") && strings.Contains(l, "type=httpupgrade"):
+			if strings.Contains(l, "ech=1") || strings.Contains(l, "pinSHA256=") {
+				t.Errorf("CDN vless-hu URI must not contain ech=1 or pinSHA256: %s", l)
+			}
+		case strings.HasPrefix(l, "ss://"):
+			u, err := url.Parse(l)
+			if err != nil {
+				t.Fatalf("parse ss URI: %v", err)
+			}
+			if u.User.Username() != "2022-blake3-aes-128-gcm" {
+				t.Errorf("SS2022 URI must use SIP022 plain userinfo, got %q", u.User.String())
+			}
+			plugin := u.Query().Get("plugin")
+			wantPrefix := `shadow-tls;version=3;host=` + st.Protocols.ShadowTLSSS2022.SNI + `;password=p\;w\=1\\2`
+			if plugin != wantPrefix {
+				t.Errorf("SS2022 plugin = %q, want %q", plugin, wantPrefix)
+			}
+		}
+	}
+	if naiveCount != 1 {
+		t.Errorf("dual-stack naive with SNI override should deduplicate to 1 URI, got %d", naiveCount)
+	}
+
+	// With explicit ECHConfig, vless-hu emits ech=<config>.
+	st.Protocols.VLESSHTTPUpgradeECH.ECHConfig = "ECHCFGDATA"
+	huLinks, err := RenderShareLinks(st, ClientRenderOptions{Protocols: []string{"vless_httpupgrade_ech"}})
+	if err != nil {
+		t.Fatalf("RenderShareLinks hu: %v", err)
+	}
+	if len(huLinks) != 1 || !strings.Contains(huLinks[0], "ech=ECHCFGDATA") {
+		t.Errorf("expected ech=ECHCFGDATA in hu link, got %v", huLinks)
+	}
+
+	// With explicit ServerAddress, naive uses ServerAddress.
+	naiveLinks, err := RenderShareLinks(st, ClientRenderOptions{Protocols: []string{"naive"}, ServerAddress: "198.51.100.99"})
+	if err != nil {
+		t.Fatalf("RenderShareLinks naive override: %v", err)
+	}
+	if len(naiveLinks) != 1 || !strings.Contains(naiveLinks[0], "@198.51.100.99:") {
+		t.Errorf("naive must respect opts.ServerAddress, got %v", naiveLinks)
+	}
+}
+
+func toStringSliceForTest(in []any) []string {
+	out := make([]string, 0, len(in))
+	for _, x := range in {
+		if s, ok := x.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }

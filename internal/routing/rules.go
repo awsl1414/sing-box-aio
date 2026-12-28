@@ -3,6 +3,7 @@ package routing
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -55,16 +56,6 @@ var reservedOutboundTags = map[string]struct{}{
 	OutboundWARP:   {},
 }
 
-var clientPresetOutbounds = map[string]struct{}{
-	"ai":       {},
-	"media":    {},
-	"netflix":  {},
-	"disney":   {},
-	"youtube":  {},
-	"telegram": {},
-	"games":    {},
-}
-
 // RuleSpec 描述经优先级排序后的单条生效分流规则。
 type RuleSpec struct {
 	ID       string
@@ -99,11 +90,7 @@ func AddExternalOutbound(st *state.State, ob state.ExternalOutbound) error {
 		return fmt.Errorf("%w: external outbound server_port %d out of range", ErrInvalidRule, ob.ServerPort)
 	}
 	switch ob.Type {
-	case "socks", "http":
-		if ob.Server == "" || ob.ServerPort == 0 {
-			return fmt.Errorf("%w: %s outbound %q requires server and server_port", ErrInvalidRule, ob.Type, ob.Tag)
-		}
-	case "wireguard", "vless", "hysteria2", "anytls", "shadowsocks":
+	case "socks", "http", "wireguard", "vless", "hysteria2", "anytls", "shadowsocks":
 		if err := state.ValidateExternalOutbound(ob); err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidRule, err)
 		}
@@ -216,6 +203,9 @@ func AddServerRule(st *state.State, rule state.ServerRule) error {
 	if !hasMatcher(rule.RuleSets, rule.Domains, rule.IPCIDRs) {
 		return fmt.Errorf("%w: server rule %q must specify at least one rule_set, domain, or ip_cidr", ErrInvalidRule, rule.ID)
 	}
+	if err := validateRuleMatchers("server rule", rule.ID, rule.RuleSets, rule.IPCIDRs); err != nil {
+		return err
+	}
 	if !IsValidOutbound(st, ScopeServer, rule.Outbound) {
 		return fmt.Errorf("%w: server rule %q references unavailable outbound %q", ErrInvalidRule, rule.ID, rule.Outbound)
 	}
@@ -304,6 +294,9 @@ func AddCustomRule(st *state.State, rule state.CustomRule) error {
 	if !hasMatcher(rule.RuleSets, rule.Domains, rule.IPCIDRs) {
 		return fmt.Errorf("%w: custom rule %q must specify at least one rule_set, domain, or ip_cidr", ErrInvalidRule, rule.ID)
 	}
+	if err := validateRuleMatchers("custom rule", rule.ID, rule.RuleSets, rule.IPCIDRs); err != nil {
+		return err
+	}
 	if !IsValidOutbound(st, rule.Scope, rule.Outbound) {
 		return fmt.Errorf("%w: custom rule %q references unavailable outbound %q for scope %q", ErrInvalidRule, rule.ID, rule.Outbound, rule.Scope)
 	}
@@ -383,37 +376,38 @@ func IsValidOutbound(st *state.State, scope, tag string) bool {
 	case OutboundDirect, OutboundBlock, OutboundReject:
 		return true
 	case OutboundWARP:
-		return (scope == ScopeServer || scope == ScopeBoth) && st.Routing.WARP.Enabled
+		return scope == ScopeServer && st.Routing.WARP.Enabled
 	case OutboundProxy:
 		return scope == ScopeClient
 	}
 	if scope == ScopeClient {
-		if _, ok := clientPresetOutbounds[t]; ok {
-			return true
+		for _, g := range PresetRules(st.Routing.ClientProfile.Preset, st.Routing.ClientProfile.BlockAds) {
+			if g.Action == "fakeip_filter" || g.Name == "private" {
+				continue
+			}
+			if g.Outbound == t {
+				return true
+			}
 		}
+		return false
 	}
-	for _, ob := range st.Routing.ExternalOutbounds {
-		if ob.Tag == t {
-			return true
+	if scope == ScopeServer {
+		for _, ob := range st.Routing.ExternalOutbounds {
+			if ob.Tag == t {
+				return true
+			}
 		}
 	}
 	return false
 }
 
 // EffectiveServerRules 输出严格排序后的服务端生效规则链：
-// private/privateip 保护 -> 已启用的 custom_rules(server/both) -> 已启用的 server_rules -> final(direct)。
+// 已启用的 custom_rules(server/both) -> 已启用的 server_rules -> 内置 private 安全兜底 -> final(direct)。
 func EffectiveServerRules(st *state.State) []RuleSpec {
 	if st == nil {
 		return nil
 	}
 	rules := make([]RuleSpec, 0, 2+len(st.Routing.CustomRules)+len(st.Routing.ServerRules))
-	rules = append(rules, RuleSpec{
-		ID:       "builtin-private",
-		Name:     "private",
-		Source:   SourcePrivate,
-		Outbound: OutboundDirect,
-		RuleSets: []string{"private", "privateip"},
-	})
 
 	for _, cr := range st.Routing.CustomRules {
 		if !cr.Enabled || (cr.Scope != ScopeServer && cr.Scope != ScopeBoth) {
@@ -444,6 +438,13 @@ func EffectiveServerRules(st *state.State) []RuleSpec {
 			IPCIDRs:  slices.Clone(sr.IPCIDRs),
 		})
 	}
+
+	rules = append(rules, RuleSpec{
+		ID:       "builtin-private",
+		Name:     "private",
+		Source:   SourcePrivate,
+		Outbound: OutboundDirect,
+	})
 
 	rules = append(rules, RuleSpec{
 		ID:       "builtin-final",
@@ -516,6 +517,20 @@ func EffectiveClientRules(st *state.State) []RuleSpec {
 
 func hasMatcher(ruleSets, domains, ipCIDRs []string) bool {
 	return len(ruleSets) > 0 || len(domains) > 0 || len(ipCIDRs) > 0
+}
+
+func validateRuleMatchers(kind, id string, ruleSets, ipCIDRs []string) error {
+	for _, tag := range ruleSets {
+		if err := ValidateRulesetTag(tag); err != nil {
+			return fmt.Errorf("%w: %s %q has invalid rule_set %q: %v", ErrInvalidRule, kind, id, tag, err)
+		}
+	}
+	for _, cidr := range ipCIDRs {
+		if _, err := netip.ParsePrefix(cidr); err != nil {
+			return fmt.Errorf("%w: %s %q has invalid ip_cidr %q: %v", ErrInvalidRule, kind, id, cidr, err)
+		}
+	}
+	return nil
 }
 
 func cleanStringSlice(in []string) []string {

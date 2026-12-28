@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/awsl1414/sing-box-aio/internal/app"
 	"github.com/awsl1414/sing-box-aio/internal/state"
 )
 
@@ -46,7 +47,7 @@ const (
 	KindIP = "ip"
 
 	// DefaultCacheDir 是规则集本地缓存默认目录。
-	DefaultCacheDir = "/var/lib/sing-box-aio/rulesets"
+	DefaultCacheDir = app.DefaultRulesetCacheDir
 )
 
 const (
@@ -295,8 +296,18 @@ func rewriteRawGitHubToJSDelivr(rawURL string) (string, error) {
 	if len(parts) < 4 {
 		return "", fmt.Errorf("%w: cannot convert raw github url %q to jsdelivr", ErrInvalidRuleset, rawURL)
 	}
-	owner, repo, ref := parts[0], parts[1], parts[2]
-	rest := strings.Join(parts[3:], "/")
+	owner, repo := parts[0], parts[1]
+	var ref, rest string
+	if parts[2] == "refs" && (parts[3] == "heads" || parts[3] == "tags") {
+		if len(parts) < 6 {
+			return "", fmt.Errorf("%w: cannot convert raw github url %q to jsdelivr", ErrInvalidRuleset, rawURL)
+		}
+		ref = parts[4]
+		rest = strings.Join(parts[5:], "/")
+	} else {
+		ref = parts[2]
+		rest = strings.Join(parts[3:], "/")
+	}
 	return fmt.Sprintf("https://cdn.jsdelivr.net/gh/%s/%s@%s/%s", owner, repo, ref, rest), nil
 }
 

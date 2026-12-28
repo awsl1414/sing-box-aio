@@ -368,7 +368,7 @@ func resolveHopIntervals(hopIntervalMax string) (interval, maxInterval string) {
 	}
 	d, err := time.ParseDuration(maxStr)
 	if err != nil || d <= 0 {
-		return "30s", maxStr
+		return "", ""
 	}
 	if d < 30*time.Second {
 		return maxStr, maxStr
@@ -476,6 +476,42 @@ func collectClientDirectDomainRuleSets(st *state.State) []string {
 	return out
 }
 
+// collectClientCustomDomainRules 从已启用的客户端/双端 CustomRules 中提取域名后缀，
+// 按 direct 与 proxy 拆分（跳过 block/reject 规则），保留首条规则归属并排序去重。
+func collectClientCustomDomainRules(st *state.State) (directDomains, proxyDomains []string) {
+	if st == nil {
+		return nil, nil
+	}
+	seen := make(map[string]struct{})
+	for _, cr := range st.Routing.CustomRules {
+		if !cr.Enabled || (cr.Scope != routing.ScopeClient && cr.Scope != routing.ScopeBoth) {
+			continue
+		}
+		ob := strings.ToLower(strings.TrimSpace(cr.Outbound))
+		if ob == routing.OutboundBlock || ob == routing.OutboundReject {
+			continue
+		}
+		for _, raw := range cr.Domains {
+			d := strings.TrimSpace(raw)
+			if d == "" {
+				continue
+			}
+			if _, dup := seen[d]; dup {
+				continue
+			}
+			seen[d] = struct{}{}
+			if ob == routing.OutboundDirect {
+				directDomains = append(directDomains, d)
+			} else {
+				proxyDomains = append(proxyDomains, d)
+			}
+		}
+	}
+	slices.Sort(directDomains)
+	slices.Sort(proxyDomains)
+	return directDomains, proxyDomains
+}
+
 func resolveClientRulesets(st *state.State, opts ClientRenderOptions, tags []string) ([]routing.ResolvedRuleset, error) {
 	baseURL := strings.TrimSpace(opts.PublicBaseURL)
 	if baseURL == "" {
@@ -528,14 +564,7 @@ func resolveCloudflaredMultiParams(st *state.State) (host string, edgeAddrs []st
 		}
 		return host, edgeAddrs, st.Protocols.VLESSHTTPUpgradeECH.UUID, p, "vless-httpupgrade", true
 	default:
-		u := strings.TrimSpace(st.Protocols.VLESSReality.UUID)
-		if u == "" {
-			u = strings.TrimSpace(st.Protocols.VMessWS.UUID)
-		}
-		if u == "" {
-			return "", nil, "", "", "", false
-		}
-		return host, edgeAddrs, u, "/ws", "vless-ws", true
+		return "", nil, "", "", "", false
 	}
 }
 

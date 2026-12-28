@@ -783,9 +783,9 @@ func TestRulesCRUDMoveAndPriority(t *testing.T) {
 		t.Fatalf("move cr-both: %v", err)
 	}
 
-	// 服务端规则优先级契约：private -> custom(server/both) -> server_rules -> final(direct)。
+	// 服务端规则优先级契约：custom(server/both) -> server_rules -> private 安全兜底 -> final(direct)。
 	effSrv := EffectiveServerRules(st)
-	wantSrvIDs := []string{"builtin-private", "cr-both", "cr-srv", "sr-home", "sr-warp", "builtin-final"}
+	wantSrvIDs := []string{"cr-both", "cr-srv", "sr-home", "sr-warp", "builtin-private", "builtin-final"}
 	gotSrvIDs := make([]string, len(effSrv))
 	for i, r := range effSrv {
 		gotSrvIDs[i] = r.ID
@@ -793,8 +793,9 @@ func TestRulesCRUDMoveAndPriority(t *testing.T) {
 	if !reflect.DeepEqual(gotSrvIDs, wantSrvIDs) {
 		t.Fatalf("EffectiveServerRules order=%v, want %v", gotSrvIDs, wantSrvIDs)
 	}
-	if effSrv[0].Source != SourcePrivate || effSrv[0].Outbound != OutboundDirect {
-		t.Fatalf("unexpected first server rule: %+v", effSrv[0])
+	privRule := effSrv[len(effSrv)-2]
+	if privRule.Source != SourcePrivate || privRule.Outbound != OutboundDirect {
+		t.Fatalf("unexpected builtin private server rule: %+v", privRule)
 	}
 	if effSrv[len(effSrv)-1].Source != SourceFinal || !effSrv[len(effSrv)-1].Final || effSrv[len(effSrv)-1].Outbound != OutboundDirect {
 		t.Fatalf("unexpected final server rule: %+v", effSrv[len(effSrv)-1])
@@ -977,5 +978,198 @@ func TestExternalOutboundDetourChainsAndTypes(t *testing.T) {
 	}
 	if err := DeleteExternalOutbound(st, "base-ss"); err != nil {
 		t.Fatalf("delete base-ss: %v", err)
+	}
+}
+
+func TestWARPEndpointZeroPortFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"config": {
+				"client_id": "AQID",
+				"peers": [{
+					"endpoint": {
+						"v4": "162.159.192.1:0",
+						"host": "engage.cloudflareclient.com:2408"
+					}
+				}],
+				"interface": {
+					"addresses": {
+						"v4": "172.16.0.2",
+						"v6": "2606:4700:110::2"
+					}
+				}
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	cfg, err := RegisterWARP(context.Background(), WARPRegisterOptions{
+		HTTPClient:  srv.Client(),
+		EndpointURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("RegisterWARP with :0 v4 endpoint failed: %v", err)
+	}
+	if cfg.Endpoint != "162.159.192.1:2408" {
+		t.Fatalf("cfg.Endpoint = %q, want 162.159.192.1:2408", cfg.Endpoint)
+	}
+
+	cases := []struct {
+		v4, host, want string
+	}{
+		{"162.159.192.1:0", "engage.cloudflareclient.com:4500", "162.159.192.1:4500"},
+		{"162.159.192.1:0", "", "162.159.192.1:2408"},
+		{"162.159.192.1:500", "engage.cloudflareclient.com:2408", "162.159.192.1:500"},
+		{"", "engage.cloudflareclient.com:1701", "engage.cloudflareclient.com:1701"},
+		{"", "", DefaultWARPEndpoint},
+	}
+	for _, tc := range cases {
+		if got := resolveWARPEndpoint(tc.v4, tc.host); got != tc.want {
+			t.Errorf("resolveWARPEndpoint(%q, %q) = %q, want %q", tc.v4, tc.host, got, tc.want)
+		}
+	}
+}
+
+func TestIsValidOutboundScopesAndDynamicPresets(t *testing.T) {
+	st := newTestState(t)
+	st.Routing.WARP.Enabled = true
+	st.Routing.ExternalOutbounds = []state.ExternalOutbound{
+		{Tag: "ext-socks", Type: "socks", Server: "198.51.100.1", ServerPort: 1080},
+	}
+
+	if !IsValidOutbound(st, ScopeServer, OutboundWARP) {
+		t.Fatal("warp must be valid for ScopeServer when enabled")
+	}
+	if IsValidOutbound(st, ScopeBoth, OutboundWARP) || IsValidOutbound(st, ScopeClient, OutboundWARP) {
+		t.Fatal("warp must be rejected for ScopeBoth and ScopeClient")
+	}
+	if !IsValidOutbound(st, ScopeServer, "ext-socks") {
+		t.Fatal("external outbound must be valid for ScopeServer")
+	}
+	if IsValidOutbound(st, ScopeBoth, "ext-socks") || IsValidOutbound(st, ScopeClient, "ext-socks") {
+		t.Fatal("external outbound must be rejected for ScopeBoth and ScopeClient")
+	}
+
+	st.Routing.ClientProfile.Preset = PresetMinimal
+	if IsValidOutbound(st, ScopeClient, "ai") || IsValidOutbound(st, ScopeClient, "netflix") {
+		t.Fatal("ai/netflix must be rejected under minimal preset")
+	}
+	st.Routing.ClientProfile.Preset = PresetBalanced
+	if !IsValidOutbound(st, ScopeClient, "ai") || IsValidOutbound(st, ScopeClient, "netflix") {
+		t.Fatal("balanced preset must allow ai and reject netflix")
+	}
+	st.Routing.ClientProfile.Preset = PresetFull
+	if !IsValidOutbound(st, ScopeClient, "netflix") || !IsValidOutbound(st, ScopeClient, "games") {
+		t.Fatal("full preset must allow netflix and games")
+	}
+}
+
+func TestAddOutboundDeprecatedKeysAndRuleValidation(t *testing.T) {
+	st := newTestState(t)
+	for _, obType := range []string{"socks", "http"} {
+		err := AddExternalOutbound(st, state.ExternalOutbound{
+			Tag:        "bad-" + obType,
+			Type:       obType,
+			Server:     "198.51.100.1",
+			ServerPort: 1080,
+			Options:    map[string]any{"domain_strategy": "ipv4_only"},
+		})
+		if err == nil {
+			t.Fatalf("expected deprecated domain_strategy rejected for %s", obType)
+		}
+	}
+
+	if err := AddServerRule(st, state.ServerRule{ID: "bad-rs", Outbound: OutboundDirect, RuleSets: []string{"../evil"}, Enabled: true}); err == nil {
+		t.Fatal("expected invalid ruleset tag rejected in AddServerRule")
+	}
+	if err := AddServerRule(st, state.ServerRule{ID: "bad-cidr", Outbound: OutboundDirect, IPCIDRs: []string{"not-a-cidr"}, Enabled: true}); err == nil {
+		t.Fatal("expected invalid CIDR rejected in AddServerRule")
+	}
+	if err := AddCustomRule(st, state.CustomRule{ID: "bad-crs", Scope: ScopeClient, Outbound: OutboundDirect, RuleSets: []string{"a/b"}, Enabled: true}); err == nil {
+		t.Fatal("expected invalid ruleset tag rejected in AddCustomRule")
+	}
+	if err := AddCustomRule(st, state.CustomRule{ID: "bad-ccidr", Scope: ScopeServer, Outbound: OutboundDirect, IPCIDRs: []string{"999.0.0.1/24"}, Enabled: true}); err == nil {
+		t.Fatal("expected invalid CIDR rejected in AddCustomRule")
+	}
+}
+
+func TestRewriteRawGitHubRefsHeadsAndTags(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{
+			"https://raw.githubusercontent.com/acme/rules/refs/heads/main/sing/ai.srs",
+			"https://cdn.jsdelivr.net/gh/acme/rules@main/sing/ai.srs",
+		},
+		{
+			"https://raw.githubusercontent.com/acme/rules/refs/tags/v1.2.3/meta/ai.mrs",
+			"https://cdn.jsdelivr.net/gh/acme/rules@v1.2.3/meta/ai.mrs",
+		},
+		{
+			"https://raw.githubusercontent.com/acme/rules/main/sing/ai.srs",
+			"https://cdn.jsdelivr.net/gh/acme/rules@main/sing/ai.srs",
+		},
+	}
+	for _, tc := range cases {
+		got, err := rewriteRawGitHubToJSDelivr(tc.in)
+		if err != nil {
+			t.Fatalf("rewriteRawGitHubToJSDelivr(%q): %v", tc.in, err)
+		}
+		if got != tc.want {
+			t.Fatalf("rewriteRawGitHubToJSDelivr(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if _, err := rewriteRawGitHubToJSDelivr("https://raw.githubusercontent.com/acme/rules/refs/heads/main"); err == nil {
+		t.Fatal("expected error for incomplete refs/heads path")
+	}
+}
+
+func TestSyncRulesetsDedupAndPreserveETag(t *testing.T) {
+	var hits atomic.Int32
+	payload := []byte("srs-payload")
+	firstReq := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if firstReq {
+			w.Header().Set("ETag", `"etag-1"`)
+			firstReq = false
+		}
+		// Second request intentionally omits ETag while returning identical bytes.
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	st := newTestState(t)
+	st.Routing.Ruleset = state.RulesetConfig{
+		Provider: ProviderCustom,
+		Mirror:   MirrorGitHub,
+		CustomTemplates: state.RulesetTemplates{
+			SRS: srv.URL + "/{tag}.srs",
+			MRS: srv.URL + "/{tag}.mrs",
+		},
+		CacheDir: t.TempDir(),
+	}
+	opts := SyncOptions{
+		HTTPClient: srv.Client(),
+		CacheDir:   st.Routing.Ruleset.CacheDir,
+		Tags:       []string{"ai", "ai", " ai "},
+		Formats:    []string{"srs", ".SRS"},
+	}
+	rep1, err := SyncRulesets(context.Background(), st, opts)
+	if err != nil {
+		t.Fatalf("first SyncRulesets: %v", err)
+	}
+	if rep1.Total != 1 || hits.Load() != 1 || rep1.Items[0].ETag != `"etag-1"` {
+		t.Fatalf("unexpected first report: total=%d hits=%d item=%+v", rep1.Total, hits.Load(), rep1.Items)
+	}
+
+	rep2, err := SyncRulesets(context.Background(), st, opts)
+	if err != nil {
+		t.Fatalf("second SyncRulesets: %v", err)
+	}
+	if rep2.Items[0].Status != StatusNotModified || rep2.Items[0].ETag != `"etag-1"` {
+		t.Fatalf("expected not_modified preserving previous ETag, got %+v", rep2.Items[0])
 	}
 }

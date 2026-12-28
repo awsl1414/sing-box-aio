@@ -49,7 +49,7 @@ func RenderClientSingBox(st *state.State, opts ClientRenderOptions) ([]byte, err
 		},
 		"inbounds":     buildClientSingBoxInbounds(ipv6Enabled),
 		"outbounds":    outbounds,
-		"route":        buildClientSingBoxRoute(st, resolvedSets),
+		"route":        buildClientSingBoxRoute(st, resolvedSets, ipv6Enabled),
 		"experimental": buildClientSingBoxExperimental(),
 	}
 
@@ -129,6 +129,29 @@ func buildClientSingBoxDNS(st *state.State, ipv6Enabled bool) map[string]any {
 	if ipv6Enabled {
 		fakeIPQueryTypes = []string{"A", "AAAA"}
 	}
+	customDirectDomains, customProxyDomains := collectClientCustomDomainRules(st)
+	if len(customDirectDomains) > 0 {
+		rules = append(rules, map[string]any{
+			"domain_suffix": customDirectDomains,
+			"action":        "route",
+			"server":        "dns-local",
+		})
+	}
+	if len(customProxyDomains) > 0 {
+		rules = append(rules,
+			map[string]any{
+				"domain_suffix": customProxyDomains,
+				"query_type":    fakeIPQueryTypes,
+				"action":        "route",
+				"server":        "dns-fakeip",
+			},
+			map[string]any{
+				"domain_suffix": customProxyDomains,
+				"action":        "route",
+				"server":        "dns-remote",
+			},
+		)
+	}
 	rules = append(rules, map[string]any{
 		"rule_set": collectClientDirectDomainRuleSets(st),
 		"action":   "route",
@@ -157,6 +180,11 @@ func buildClientSingBoxDNS(st *state.State, ipv6Enabled bool) map[string]any {
 			"action":     "evaluate",
 			"server":     "dns-local",
 			"tag":        "eval-local",
+		},
+		map[string]any{
+			"match_response": "eval-local",
+			"ip_is_private":  true,
+			"action":         "respond",
 		},
 		map[string]any{
 			"match_response": "eval-local",
@@ -331,7 +359,7 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 		if wsPath == "" {
 			wsPath = "/ws"
 		}
-		makeVMess := func(tag, addr string) map[string]any {
+		makeVMess := func(tag, addr string, isCDN bool) map[string]any {
 			transport := map[string]any{
 				"type": "ws",
 				"path": wsPath,
@@ -355,25 +383,28 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 				if host := strings.TrimSpace(cfg.CDNHost); host != "" {
 					sni = host
 				}
+				if isCDN {
+					pin = ""
+				}
 				ob["tls"] = buildClientTLS(sni, pin, nil)
 			}
 			return ob
 		}
-		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, ""); len(cdnAddrs) > 0 {
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNHost); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				tag := nodeLabel(st, opts, cdnNodeSuffix("vmess-ws", i, len(cdnAddrs)))
-				appendNode(tag, "", true, makeVMess(tag, addr))
+				appendNode(tag, "", true, makeVMess(tag, addr, true))
 			}
 		} else {
 			for _, target := range resolveClientStackTargets(st, opts, "") {
 				tag := nodeLabel(st, opts, "vmess-ws"+target.suffix)
-				appendNode(tag, target.stack, false, makeVMess(tag, target.addr))
+				appendNode(tag, target.stack, false, makeVMess(tag, target.addr, false))
 			}
 		}
 	}
 
 	if cfg := st.Protocols.Naive; cfg.Enabled && allowsProto(filter, "naive") {
-		sni, _, pin := resolveClientCertInfo(st, cfg.CertRef)
+		sni, _, _ := resolveClientCertInfo(st, cfg.CertRef)
 		for _, target := range resolveClientStackTargets(st, opts, "") {
 			tag := nodeLabel(st, opts, "naive"+target.suffix)
 			appendNode(tag, target.stack, false, map[string]any{
@@ -388,7 +419,8 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 					"enabled": true,
 					"version": 2,
 				},
-				"tls": buildClientTLS(sni, pin, nil),
+				// NaiveProxy uses public CA certs; omit pinning to align with Mihomo and support auto-renewal.
+				"tls": buildClientTLS(sni, "", nil),
 			})
 		}
 	}
@@ -433,7 +465,7 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 		if huPath == "" {
 			huPath = "/hu"
 		}
-		makeHU := func(tag, addr string) map[string]any {
+		makeHU := func(tag, addr string, isCDN bool) map[string]any {
 			transport := map[string]any{
 				"type": "httpupgrade",
 				"path": huPath,
@@ -444,6 +476,9 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 			sni, _, pin := resolveClientCertInfo(st, cfg.CertRef)
 			if host := strings.TrimSpace(cfg.CDNHost); host != "" {
 				sni = host
+			}
+			if isCDN {
+				pin = ""
 			}
 			tls := buildClientTLS(sni, pin, nil)
 			if cfg.ECHEnabled {
@@ -468,15 +503,15 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 				"tls":         tls,
 			}
 		}
-		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, ""); len(cdnAddrs) > 0 {
+		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNHost); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				tag := nodeLabel(st, opts, cdnNodeSuffix("vless-hu-ech", i, len(cdnAddrs)))
-				appendNode(tag, "", true, makeHU(tag, addr))
+				appendNode(tag, "", true, makeHU(tag, addr, true))
 			}
 		} else {
 			for _, target := range resolveClientStackTargets(st, opts, "") {
 				tag := nodeLabel(st, opts, "vless-hu-ech"+target.suffix)
-				appendNode(tag, target.stack, false, makeHU(tag, target.addr))
+				appendNode(tag, target.stack, false, makeHU(tag, target.addr, false))
 			}
 		}
 	}
@@ -685,7 +720,7 @@ func clientSingBoxDefaultHTTPClient(st *state.State) string {
 	return DefaultProxyHTTPClientTag
 }
 
-func buildClientSingBoxRoute(st *state.State, resolvedSets []routing.ResolvedRuleset) map[string]any {
+func buildClientSingBoxRoute(st *state.State, resolvedSets []routing.ResolvedRuleset, ipv6Enabled bool) map[string]any {
 	rules := []map[string]any{
 		{"action": "sniff"},
 		{"protocol": "dns", "action": "hijack-dns"},
@@ -695,16 +730,20 @@ func buildClientSingBoxRoute(st *state.State, resolvedSets []routing.ResolvedRul
 		if r.Final {
 			continue
 		}
-		// 仅在预设 cnip 兜底规则前本地解析：已知国内外域名已在前序匹配完，
-		// 可确保 HTTP/SOCKS/Mixed 代理模式下冷门国内站与 TUN 模式一致命中 cnip 直连。
+		// 仅对 mixed-in 在预设 cnip 兜底规则前本地解析，防止 tun-in 覆盖未收录海外域名为污染 IP。
 		if r.Source == routing.SourcePreset && slices.Contains(r.RuleSets, "cnip") {
-			rules = append(rules, map[string]any{
-				"action": "resolve",
-				"server": "dns-local",
-			})
+			resolveRule := map[string]any{
+				"inbound": []string{"mixed-in"},
+				"action":  "resolve",
+				"server":  "dns-local",
+			}
+			if !ipv6Enabled {
+				resolveRule["strategy"] = "ipv4_only"
+			}
+			rules = append(rules, resolveRule)
 		}
-		if rule, ok := buildMatchRule(r.RuleSets, r.Domains, r.IPCIDRs, clientSingBoxOutbound(r.Outbound)); ok {
-			rules = append(rules, rule)
+		if matched := buildMatchRule(r.RuleSets, r.Domains, r.IPCIDRs, clientSingBoxOutbound(r.Outbound)); len(matched) > 0 {
+			rules = append(rules, matched...)
 		}
 	}
 
@@ -718,15 +757,20 @@ func buildClientSingBoxRoute(st *state.State, resolvedSets []routing.ResolvedRul
 		})
 	}
 
+	ddr := map[string]any{
+		"server": "dns-local",
+	}
+	if !ipv6Enabled {
+		ddr["strategy"] = "ipv4_only"
+	}
+
 	return map[string]any{
-		"default_domain_resolver": map[string]any{
-			"server": "dns-local",
-		},
-		"default_http_client":   clientSingBoxDefaultHTTPClient(st),
-		"auto_detect_interface": true,
-		"rules":                 rules,
-		"rule_set":              ruleSets,
-		"final":                 ClientGroupFinal,
+		"default_domain_resolver": ddr,
+		"default_http_client":     clientSingBoxDefaultHTTPClient(st),
+		"auto_detect_interface":   true,
+		"rules":                   rules,
+		"rule_set":                ruleSets,
+		"final":                   ClientGroupFinal,
 	}
 }
 

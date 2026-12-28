@@ -195,15 +195,9 @@ func RegisterWARP(ctx context.Context, opts WARPRegisterOptions) (state.WARPConf
 		return state.WARPConfig{}, fmt.Errorf("%w: %v; please import WARP credentials manually", ErrWARP, err)
 	}
 
-	endpoint := ""
+	endpoint := DefaultWARPEndpoint
 	if len(parsed.Config.Peers) > 0 {
-		endpoint = strings.TrimSpace(parsed.Config.Peers[0].Endpoint.V4)
-		if endpoint == "" {
-			endpoint = strings.TrimSpace(parsed.Config.Peers[0].Endpoint.Host)
-		}
-	}
-	if endpoint == "" {
-		endpoint = DefaultWARPEndpoint
+		endpoint = resolveWARPEndpoint(parsed.Config.Peers[0].Endpoint.V4, parsed.Config.Peers[0].Endpoint.Host)
 	}
 
 	return ImportWARP(privKey, localV4, localV6, endpoint, reserved)
@@ -286,6 +280,56 @@ func normalizeWARPAddress(raw string, wantV6 bool) (string, error) {
 		return netip.PrefixFrom(addr, 128).String(), nil
 	}
 	return netip.PrefixFrom(addr, 32).String(), nil
+}
+
+func resolveWARPEndpoint(v4, host string) string {
+	v4 = strings.TrimSpace(v4)
+	host = strings.TrimSpace(host)
+	v4Host, v4Port := splitEndpointHostPort(v4)
+	hostHost, hostPort := splitEndpointHostPort(host)
+	if v4Host != "" && isValidWARPPort(v4Port) {
+		return net.JoinHostPort(v4Host, v4Port)
+	}
+	port := "2408"
+	if isValidWARPPort(hostPort) {
+		port = hostPort
+	}
+	targetHost := v4Host
+	if targetHost == "" {
+		targetHost = hostHost
+	}
+	if targetHost == "" {
+		if v4 != "" {
+			return v4
+		}
+		if host != "" {
+			return host
+		}
+		return DefaultWARPEndpoint
+	}
+	return net.JoinHostPort(targetHost, port)
+}
+
+func splitEndpointHostPort(ep string) (host, port string) {
+	if ep == "" {
+		return "", ""
+	}
+	h, p, err := net.SplitHostPort(ep)
+	if err == nil {
+		return strings.TrimSpace(h), strings.TrimSpace(p)
+	}
+	if addr, err := netip.ParseAddr(ep); err == nil {
+		return addr.String(), ""
+	}
+	return "", ""
+}
+
+func isValidWARPPort(portStr string) bool {
+	if portStr == "" || portStr == "0" {
+		return false
+	}
+	port, err := strconv.Atoi(portStr)
+	return err == nil && port >= 1 && port <= 65535
 }
 
 func validateEndpoint(ep string) error {

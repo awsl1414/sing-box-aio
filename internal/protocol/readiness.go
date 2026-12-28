@@ -86,6 +86,8 @@ func DomainCertTags(st *state.State) []string {
 	return out
 }
 
+var defaultRegistry = NewRegistry()
+
 // CheckReadiness 作为单一事实源校验指定协议的启用前置边界与客户端兼容性。
 func CheckReadiness(st *state.State, name string) ReadinessReport {
 	proto := strings.TrimSpace(strings.ToLower(name))
@@ -93,7 +95,7 @@ func CheckReadiness(st *state.State, name string) ReadinessReport {
 		Protocol: proto,
 		Status:   ReadinessNeedsConfig,
 	}
-	if d, ok := NewRegistry().Get(proto); ok {
+	if d, ok := defaultRegistry.Get(proto); ok {
 		report.DisplayName = d.DisplayName
 	} else {
 		report.DisplayName = name
@@ -128,6 +130,8 @@ func CheckReadiness(st *state.State, name string) ReadinessReport {
 		report.addCheck("认证密码", strings.TrimSpace(cfg.Password) != "", "密码不能为空")
 		obfsOK, obfsDetail := checkHy2Obfs(cfg.Obfs)
 		report.addCheck("混淆配置", obfsOK, obfsDetail)
+		bwOK, bwDetail := checkHy2BandwidthAndBBR(cfg)
+		report.addCheck("带宽与 BBR 配置", bwOK, bwDetail)
 		certRef := strings.TrimSpace(cfg.CertRef)
 		if certRef == "" {
 			certRef = "self_signed"
@@ -248,6 +252,9 @@ func CheckReadiness(st *state.State, name string) ReadinessReport {
 		report.addCheck("HTTPUpgrade 路径", pathOK, "路径必须以 '/' 开头")
 		certOK, certDetail := checkCertForProtocol(st, strings.TrimSpace(cfg.CertRef), true, true)
 		report.addCheck("显式 TLS 证书绑定", certOK, certDetail)
+		if cfg.ECHEnabled {
+			report.addCheck("ECH 私钥", strings.TrimSpace(cfg.ECHKey) != "", "启用 ECH 时必须配置非空 ech_key")
+		}
 		guideCert := "self_signed"
 		if tags := DomainCertTags(st); len(tags) > 0 {
 			guideCert = tags[0]
@@ -273,28 +280,32 @@ func portDetail(port int) string {
 }
 
 func checkHy2Obfs(obfs state.Hysteria2Obfs) (bool, string) {
+	if err := validateHysteria2Obfs(obfs); err != nil {
+		return false, err.Error()
+	}
 	switch obfs.Type {
 	case "":
 		return true, "无混淆（全客户端通用）"
 	case "salamander":
-		if strings.TrimSpace(obfs.Password) == "" {
-			return false, "salamander 混淆密码不能为空"
-		}
 		return true, "salamander（跨客户端混淆）"
 	case "gecko":
-		if strings.TrimSpace(obfs.Password) == "" {
-			return false, "gecko 混淆密码不能为空"
-		}
-		if obfs.MinPacketSize < 0 || obfs.MaxPacketSize < 0 {
-			return false, "gecko 包长必须为非负整数"
-		}
-		if obfs.MinPacketSize > 0 && obfs.MaxPacketSize > 0 && obfs.MinPacketSize > obfs.MaxPacketSize {
-			return false, "gecko 最小包长不能大于最大包长"
-		}
 		return true, "gecko（仅 sing-box 1.14+ 支持）"
 	default:
 		return false, fmt.Sprintf("不支持的混淆类型 %q", obfs.Type)
 	}
+}
+
+func checkHy2BandwidthAndBBR(cfg state.Hysteria2Config) (bool, string) {
+	if err := validateHysteria2BandwidthAndBBR(cfg); err != nil {
+		return false, err.Error()
+	}
+	if cfg.UpMbps > 0 && cfg.DownMbps > 0 {
+		return true, fmt.Sprintf("Brutal %d/%d Mbps", cfg.UpMbps, cfg.DownMbps)
+	}
+	if cfg.BBRProfile != "" {
+		return true, fmt.Sprintf("BBR profile: %s", cfg.BBRProfile)
+	}
+	return true, "默认拥塞控制"
 }
 
 func checkSS2022Key(method, password string) (bool, string) {
@@ -321,10 +332,24 @@ func checkCertForProtocol(st *state.State, certRef string, allowSelfSigned, forb
 		if !allowSelfSigned {
 			return false, "不支持内置自签证书 self_signed，请绑定真实域名证书"
 		}
+		ss := st.Certificates.SelfSigned
+		if strings.TrimSpace(ss.CertPath) == "" || strings.TrimSpace(ss.KeyPath) == "" {
+			return false, "内置自签证书 self_signed 缺少 cert_path 或 key_path"
+		}
 		return true, "已绑定内置自签证书 self_signed"
 	}
 	for _, p := range st.Certificates.Providers {
 		if p.Tag == ref {
+			hasDomain := false
+			for _, d := range p.Domains {
+				if strings.TrimSpace(d) != "" {
+					hasDomain = true
+					break
+				}
+			}
+			if !hasDomain {
+				return false, fmt.Sprintf("证书 Provider %q 缺少有效域名（domains 不能为空）", ref)
+			}
 			if forbidEd25519 && strings.Contains(strings.ToLower(p.KeyType), "ed25519") {
 				return false, fmt.Sprintf("证书 %q 使用了 Ed25519 算法，QUIC 拟态下会导致握手失败，请改用 ECDSA P-256 或 RSA", ref)
 			}
@@ -333,8 +358,17 @@ func checkCertForProtocol(st *state.State, certRef string, allowSelfSigned, forb
 	}
 	for _, m := range st.Certificates.Managed {
 		if m.Tag == ref {
-			if forbidEd25519 && isCertFileEd25519(m.CertPath) {
-				return false, fmt.Sprintf("托管证书 %q 使用了 Ed25519 算法，QUIC 拟态下会导致握手失败，请改用 ECDSA P-256 或 RSA", ref)
+			if strings.TrimSpace(m.CertPath) == "" || strings.TrimSpace(m.KeyPath) == "" {
+				return false, fmt.Sprintf("托管证书 %q 缺少 cert_path 或 key_path", ref)
+			}
+			if forbidEd25519 {
+				isEd, err := isCertFileEd25519(m.CertPath)
+				if err != nil {
+					return false, fmt.Sprintf("托管证书 %q 算法校验失败：%v", ref, err)
+				}
+				if isEd {
+					return false, fmt.Sprintf("托管证书 %q 使用了 Ed25519 算法，QUIC 拟态下会导致握手失败，请改用 ECDSA P-256 或 RSA", ref)
+				}
 			}
 			return true, fmt.Sprintf("已绑定托管域名证书: %s", ref)
 		}
@@ -342,23 +376,23 @@ func checkCertForProtocol(st *state.State, certRef string, allowSelfSigned, forb
 	return false, fmt.Sprintf("证书引用 %q 不存在，请先在证书中心添加或改选已有证书", ref)
 }
 
-func isCertFileEd25519(certPath string) bool {
+func isCertFileEd25519(certPath string) (bool, error) {
 	p := strings.TrimSpace(certPath)
 	if p == "" {
-		return false
+		return false, fmt.Errorf("cert_path 为空")
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("读取证书失败: %w", err)
 	}
 	block, _ := pem.Decode(raw)
 	if block == nil {
-		return false
+		return false, fmt.Errorf("解析证书 PEM 失败")
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("解析 X.509 证书失败: %w", err)
 	}
 	_, isEd := cert.PublicKey.(ed25519.PublicKey)
-	return isEd
+	return isEd, nil
 }
