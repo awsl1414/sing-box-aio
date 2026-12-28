@@ -7,7 +7,7 @@
 ## Requirements
 
 ### Requirement: Default state allocates non-conflicting cryptographic random high ports
-`state.DefaultState()` MUST keep `VLESSReality.Port = 443` and allocate mutually distinct `crypto/rand` ports in `10000..60000` (skipping common reserved ports) for `Hysteria2`, `AnyTLS`, `TUICv5`, `Naive`, `ShadowTLSSS2022`, and `Subscription.Server.Listen`. `Hysteria2.HopPorts` MUST be a random high `"start:end"` range (width `5000..10000`) excluding `Hysteria2.Port` and `TUICv5.Port`, and CDN defaults MUST pick from non-80/443 Cloudflare pools.
+`state.DefaultState()` MUST keep `VLESSReality.Port = 443` and allocate mutually distinct `crypto/rand` ports in `10000..60000` (skipping common reserved ports) for `Hysteria2`, `AnyTLS`, `TUICv5`, `Naive`, `ShadowTLSSS2022`, and `Subscription.Server.Listen` (using dual-stack `":<port>"` format). `Hysteria2.HopPorts` MUST be a random high `"start:end"` range (width `5000..10000`) excluding `Hysteria2.Port` and `TUICv5.Port`, and CDN defaults MUST pick from non-80/443 Cloudflare pools.
 
 #### Scenario: Generated default state is valid and free of legacy fixed ports
 - **WHEN** `state.DefaultState()` is invoked multiple times

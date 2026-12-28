@@ -32,16 +32,16 @@
 - **WHEN** 用户在 TUI 中编辑 `vmess_ws`、`vless_httpupgrade_ech` 或 `cloudflared`
 - **THEN** 表单支持逗号分隔的 `cdn_addresses` 输入，提交后经 `Service` 原子生效并在详情卡片展示。
 
-### Requirement: 双栈输出模式、`client_ipv6` 开关与协议级 `ip_mode`
-系统 SHALL 通过 `Service.ServerNetworkSet` 统一管理 `state.Server.OutputIPMode` 与 `ClientIPv6`，并支持在 `ProtoSet` 中配置协议级 `ip_mode`。
+### Requirement: 双栈输出模式、三态 `client_ipv6` 开关与协议级 `ip_mode`
+系统 SHALL 通过 `Service.ServerNetworkSet` 统一管理 `state.Server.OutputIPMode`（`"auto"` / `"v4"` / `"v6"` / `"both"`，默认 `"auto"`）与三态字符串 `ClientIPv6`（`"auto"` / `"true"` / `"false"`，默认 `"auto"`），并支持在 `ProtoSet` 中配置协议级 `ip_mode`。
 
-#### Scenario: CLI 设置 `output_ip_mode=both` 与 `client_ipv6=false`
+#### Scenario: CLI 设置 `output_ip_mode` 为 `both` 与 `client_ipv6` 为 `false`
 - **WHEN** 用户执行 `sbaio route client-opt set --output-ip-mode=both --client-ipv6=false`
-- **THEN** `state.json` 中 `server.output_ip_mode` 为 `"both"`、`server.client_ipv6` 为 `false`，且触发订阅缓存刷新（如配置 `--apply` 则同时执行原子 `Apply`）。
+- **THEN** `state.json` 中 `server.output_ip_mode` 为 `"both"`、`server.client_ipv6` 为 `"false"`，且触发订阅缓存刷新（如配置 `--apply` 则同时执行原子 `Apply`）。
 
-#### Scenario: `output_ip_mode` 校验仅接受合法枚举
-- **WHEN** 调用 `Service.ServerNetworkSet` 设置 `OutputIPMode` 为 `"v4"`、`"v6"` 或 `"both"`
-- **THEN** `state.Server.OutputIPMode` 更新为对应取值；其他值返回参数校验错误。
+#### Scenario: `output_ip_mode` 与 `client_ipv6` 校验仅接受合法枚举
+- **WHEN** 调用 `Service.ServerNetworkSet` 设置 `OutputIPMode` 为 `"auto"`、`"v4"`、`"v6"` 或 `"both"`，或设置 `ClientIPv6` 为 `"auto"`、`"true"` 或 `"false"`
+- **THEN** `state.Server.OutputIPMode` 与 `state.Server.ClientIPv6` 更新为对应字符串取值；空串或其他非法值返回参数校验错误。
 
 #### Scenario: 协议级 `ip_mode` 覆写
 - **WHEN** 用户执行 `sbaio proto set hysteria2 --ip-mode both`
@@ -78,7 +78,7 @@
 
 #### Scenario: `proto enable` 遇到宿主机或 state 端口占用
 - **WHEN** `ProtoEnable` 检测到目标端口已被占用且未开启 `RandomPort`/`Force`
-- **THEN** 返回的 `port_in_use` 错误消息包含 `--random-port`（而非 `--random`）。
+- **THEN** 返回的 `*service.ProtoPortConflictError`（包装 `port_in_use` `*app.AppError` 并携带 `Protocol`、`Network`、`Port`、`Owner`、`SuggestedPort`）错误消息包含 `--random-port`（而非 `--random`）。
 
 #### Scenario: `port set` 遇到宿主机或 state 端口占用
 - **WHEN** `PortSet` 检测到目标端口已被占用且未开启 `Force`

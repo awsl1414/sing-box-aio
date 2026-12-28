@@ -48,6 +48,7 @@
 | **二级页面上下文自包含与分组演进** | 已完成 | 补齐全仓二级表单/菜单/确认框现状摘要条、Tab 6 对称双卡先检后升更新流与同屏单点提示去重；双核策略分组正名为 `🎯 国内直连`、新增独立 `🐟 漏网之鱼` 兜底组并按需生成 `🛑 广告拦截` | `tui-context-and-upgrade-ux`、`client-proxy-groups-v2` |
 | **双端协议 UoT v2、DNS 零泄漏与 TUN 私网排除** | 已完成 | `sing-box` `NaiveProxy` 与双端 `ShadowTLS v3 + SS2022` 补齐 UDP over TCP v2；`sing-box` DNS 消除海外域名 `HTTPS`/`SOA` 等非 `A`/`AAAA` 泄漏与投毒并对称纳入 `full` 预设国内子集；`tun-in` 排除安全私网与组网网段避开 TUN/FakeIP 冲突；精简 ECH 冗余 `query_server_name` | `b44-client-protocol-dns-tun-fixes` |
 | **全仓架构深度治理与按设备 IPv6 订阅** | 已完成 | 订阅支持按设备 `?ipv6=false|true` 覆写、修复 Mihomo `fake-ip-range` (`198.18.0.1/16`) 与补齐零 MMDB `sniffer`、`sing-box` 纯 IPv4 阻断 `AAAA` 及 `eval-local` 私网直连；根治全仓 16 项 P0 与 50+ 项 P1/P2（`buildMatchRule` OR 语义、WARP `:0` 端口、Hy2 上下行方向、CDN 零源站钉扎、状态 `flock` 与递归脱敏、防火墙/Alpine BusyBox 定时任务、`subserver` 与 `selfupdate` 原子安全、TUI 实时 `*Model` 回调/读写锁/纯 `View()` 重写、CLI 流式 `core logs -f` 与 `sbaio` 补全、OpenSpec 与文档全量同步） | 全仓深度审计整改（`v0.3.0`） |
+| **自适应 IPv4/IPv6 订阅与全 6 页 TUI 深度优化** | 进行中（下一版本） | `state.json` 升级三态 `client_ipv6` 与四态 `output_ip_mode`（默认 `auto`）及双栈 `:<port>` 默认监听；`sub-server` 移除历史参数别名、补齐源 IP 协议栈识别/全格式缓存约束/诊断响应头与 Mihomo YAML 顶部注释；GitLab 固定补齐 `*-v4.*` 静态产物；`Service.Status()` 接入 `nftables` `policy drop` 短超时告警；CLI 升级 `--ipv6`/`--ip-mode`；TUI 引入跨页持久告警原语，并推进全 6 页交互深度优化（Tab 2 端口冲突恢复菜单、Tab 5 `v` 键设备模式一键切换、Tab 6 `pin` 升级自动重启回滚等） | 详见 [ARCHITECTURE.md](./ARCHITECTURE.md) §5.2–5.4 与 [openspec/specs/](../openspec/specs/) |
 
 ---
 

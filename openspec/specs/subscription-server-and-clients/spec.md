@@ -28,7 +28,7 @@ The `state.SubServerConfig` struct SHALL include `cert_ref`, `state.Validate` SH
 
 #### Scenario: Modern TUN, DNS, HTTP client, ruleset, and cache_file compliance
 - **WHEN** inspecting any rendered Sing-box client configuration
-- **THEN** `inbounds` SHALL contain a `tun` inbound omitting `stack` and a local `mixed` inbound; `dns` SHALL use object-format servers (`local`, `https`, `fakeip`), `fakeip-filter`, `evaluate` + `match_response` (including `match_response: "eval-local"` + `ip_is_private: true` -> `respond` to bypass LAN/split-horizon domains), `CustomRule.Domains` routed before `eval-local`, and `predefined` `NOERROR` blocking for non-private `AAAA` queries when `client_ipv6=false`, plus `optimistic: true`; top-level `http_clients`, `route.default_http_client`, and `route.default_domain_resolver` (with `strategy: "ipv4_only"` when `client_ipv6=false`) SHALL be configured; `route.rules` SHALL start with `action: "sniff"`, scope any pre-`cnip` `action: "resolve"` rule strictly to `inbound: ["mixed-in"]` (with `strategy: "ipv4_only"` when `client_ipv6=false`), emit OR semantics across matcher classes (`rule_set`, `domain_suffix`, `ip_cidr`), and follow `private` → `custom_rules(client/both)` → preset → `final` priority; `experimental.cache_file` SHALL set `enabled: true`, `store_dns: true`, `store_fakeip: true`; and deprecated/removed keys (`stack`, `independent_cache`, `store_rdrc`, `download_detour`, `domain_strategy`, `sniff_override_destination`, `geoip`, `geosite`, `rule_set_ip_cidr_accept_empty`, `allowed_ips`, DNS outbound, boolean `fragment`/`record_fragment`) SHALL NOT appear anywhere in the JSON tree.
+- **THEN** `inbounds` SHALL contain a `tun` inbound omitting `stack` and a local `mixed` inbound; `dns` SHALL use object-format servers (`local`, `https`, `fakeip`), `fakeip-filter`, `evaluate` + `match_response` (including `match_response: "eval-local"` + `ip_is_private: true` -> `respond` to bypass LAN/split-horizon domains), `CustomRule.Domains` routed before `eval-local`, and `predefined` `NOERROR` blocking for non-private `AAAA` queries when `client_ipv6` resolves to `false`, plus `optimistic: true`; top-level `http_clients`, `route.default_http_client`, and `route.default_domain_resolver` (with `strategy: "ipv4_only"` when `client_ipv6` resolves to `false`) SHALL be configured; `route.rules` SHALL start with `action: "sniff"`, scope any pre-`cnip` `action: "resolve"` rule strictly to `inbound: ["mixed-in"]` (with `strategy: "ipv4_only"` when `client_ipv6` resolves to `false`), emit OR semantics across matcher classes (`rule_set`, `domain_suffix`, `ip_cidr`), and follow `private` → `custom_rules(client/both)` → preset → `final` priority; `experimental.cache_file` SHALL set `enabled: true`, `store_dns: true`, `store_fakeip: true`; and deprecated/removed keys (`stack`, `independent_cache`, `store_rdrc`, `download_detour`, `domain_strategy`, `sniff_override_destination`, `geoip`, `geosite`, `rule_set_ip_cidr_accept_empty`, `allowed_ips`, DNS outbound, boolean `fragment`/`record_fragment`) SHALL NOT appear anywhere in the JSON tree.
 
 #### Scenario: Self-hosted mirror rewrites ruleset URLs
 - **WHEN** `routing.ruleset.mirror` is `"self-hosted"` with a `PublicBaseURL` (or `subscription.server.public_url`)
@@ -48,8 +48,8 @@ The `internal/render` package SHALL provide `RenderShareLinks`, `RenderBase64Sub
 - **WHEN** rendering share links for enabled protocols (optionally filtered by protocol name)
 - **THEN** `RenderShareLinks` SHALL emit standard URI schemes (`vless://`, `hysteria2://`, `anytls://`, `tuic://`, `vmess://`, `naive+https://` / `naive+quic://`, `ss://`)—omitting `sni` on non-TLS `vmess_ws`, preserving target host / deduplicating dual-stack `naive` URIs, emitting `ech=<ECHConfig>` only when configured (never `ech=1`) on `vless_httpupgrade_ech`, using SIP022 percent-escaped userinfo and strict SIP003 `plugin` escaping on `shadowtls_ss2022`, and omitting origin cert pinning on CDN nodes—`RenderBase64Subscription` SHALL return standard Base64 encoding of those links, and `RenderQRCode` SHALL return a non-empty compact UTF-8 half-block QR string containing block characters (`▀`/`▄`/`█`).
 
-### Requirement: Independent HTTP/TLS subscription server with UA negotiation and self-hosted rules
-The `internal/subserver` package SHALL serve subscriptions and locally cached `.srs`/`.mrs` rulesets with thread-safe in-memory caching, `Refresh(st)` hot reload, strict 404 handling for invalid tokens or paths, and graceful `Shutdown(ctx)`.
+### Requirement: Independent HTTP/TLS subscription server with UA negotiation, dual-stack adaptation, and self-hosted rules
+The `internal/subserver` package SHALL default to dual-stack listening on `:<port>`, serve subscriptions and locally cached `.srs`/`.mrs` rulesets with thread-safe in-memory caching, `Refresh(st)` hot reload, strict 404 handling for invalid tokens or paths, and graceful `Shutdown(ctx)`.
 
 #### Scenario: Strict token auth and User-Agent content negotiation
 - **WHEN** requesting an unknown path or wrong token
@@ -61,11 +61,23 @@ The `internal/subserver` package SHALL serve subscriptions and locally cached `.
 - **WHEN** requesting `GET /sub/<token>` with any other `User-Agent`
 - **THEN** it SHALL return `200 OK` with `text/plain; charset=utf-8` and the Base64 subscription payload.
 
-#### Scenario: Explicit format routes and per-device IPv6 override
+#### Scenario: Explicit format routes, canonical query parameters, and diagnostic headers
 - **WHEN** requesting `GET /sub/<token>/singbox.json`, `mihomo.yaml`, `links.txt`, or `base64.txt`
-- **THEN** the server SHALL return the corresponding format with the proper `Content-Type` header regardless of `User-Agent`, plus `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`.
-- **WHEN** passing `?ipv6=true|false` or `?client_ipv6=true|false` on any subscription route with a valid token
-- **THEN** the server SHALL override the rendered client IPv6 setting for that response only; invalid or conflicting values SHALL return `400 Bad Request`, and an invalid token SHALL return `404 Not Found`.
+- **THEN** the server SHALL return the corresponding format with the proper `Content-Type` header regardless of `User-Agent`, plus `Cache-Control: no-store`, `Vary: User-Agent, X-Forwarded-For, X-Real-IP`, `X-Sub-Client-IP-Family`, `X-Sub-Effective-IPv6`, `X-Sub-Effective-IP-Mode`, `Referrer-Policy: no-referrer`, and `X-Content-Type-Options: nosniff`.
+- **AND** `mihomo` YAML 响应顶部 SHALL 注入单行注释 `# sing-box-aio: client_ip_family=<ipv4|ipv6> effective_ipv6=<true|false> effective_ip_mode=<v4|v6|both>`。
+- **WHEN** passing `?ipv6=auto|true|false`（兼容简写 `1/0/on/off/yes/no`）、`?ip_mode=auto|v4|v6|both`、`?proto=<协议列表>` 或 `?format=sbox|sing-box|singbox|mihomo|clash|uri|base64` on any subscription route with a valid token
+- **THEN** the server SHALL override the rendered parameters for that response only; invalid values SHALL return `400 Bad Request`, legacy query aliases SHALL NOT be parsed, and an invalid token SHALL return `404 Not Found`.
+
+#### Scenario: Source IP family detection and adaptive network precedence
+- **WHEN** `resolveClientIPFamily(r, behindProxy)` evaluates a request under `behind_proxy` mode
+- **THEN** it SHALL inspect the first non-empty entry of `X-Forwarded-For`, then `X-Real-IP`, then `r.RemoteAddr`; under non-proxy modes it MUST strictly ignore forwarded headers and inspect only `r.RemoteAddr`.
+- **AND** IPv4-mapped IPv6 addresses (`::ffff:x.x.x.x`) SHALL be unmapped to `"ipv4"`, and only global unicast IPv6 addresses SHALL resolve to `"ipv6"` (loopback, ULA/private, link-local, multicast, and unspecified IPv6 SHALL conservatively resolve to `"ipv4"`).
+- **WHEN** `resolveEffectiveNetwork` computes effective settings
+- **THEN** precedence SHALL be explicit query parameter > explicit `state.json` setting > `auto` adaptation (`ipv4` client → `ipv6=false`, `ip_mode="v4"`; `ipv6` client → `ipv6=true`, `ip_mode="both"`), and `"both"` SHALL converge to `"v4"` or `"v6"` on single-stack hosts.
+
+#### Scenario: Unified cache gating across all four subscription formats
+- **WHEN** serving `singbox`, `mihomo`, `links`, or `base64`
+- **THEN** the server SHALL reuse the pre-rendered in-memory snapshot cache ONLY when `protoFilter` is empty, effective `ipv6` and `ip_mode` match the snapshot defaults, and (for `self-hosted` mirror) request `baseURL` matches `snap.publicURL`; otherwise it SHALL render dynamically per request.
 
 #### Scenario: Self-hosted ruleset serving with ETag and traversal protection
 - **WHEN** requesting `GET /rules/<token>/<name>.srs` or `.mrs` where `<name>` matches `^[a-zA-Z0-9][a-zA-Z0-9._-]*$` and points to a regular file (verified via `os.Lstat`, never following symlinks) in `cache_dir`

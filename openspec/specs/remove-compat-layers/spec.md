@@ -43,15 +43,15 @@
 - **THEN** `Tunnel.Cloudflared.CDNAddresses` SHALL 默认为 `[]string{"cloudflare-ech.com"}`，且渲染函数 `resolveCDNAddresses(list, fallback)` 仅接受列表与默认值参数
 
 ### Requirement: 节点 IP 输出模式统一为必填 `Server.OutputIPMode`
-`state.ServerConfig` SHALL 仅持久化 `OutputIPMode` 字段（合法值严格为 `"v4"`、`"v6"`、`"both"`），移除 `ServerConfig.PreferOutputIP`；`sys.HostInfo.PreferOutputIP` 仅保留作为宿主机公网探测瞬时返回值供 `Init` 初始化 `OutputIPMode`。
+`state.ServerConfig` SHALL 仅持久化 `OutputIPMode` 字段（合法值严格为 `"auto"`、`"v4"`、`"v6"`、`"both"`，默认 `"auto"`），移除 `ServerConfig.PreferOutputIP`；`sys.HostInfo.PreferOutputIP` 仅保留作为宿主机公网探测瞬时返回值。
 
 #### Scenario: 校验拒绝空值与非法 OutputIPMode
 - **WHEN** 调用 `state.Validate()` 校验 `server.output_ip_mode` 为 `""` 或 `"dual"` 的状态对象
 - **THEN** `Validate()` SHALL 返回包含 `server.output_ip_mode` 的校验错误
 
-#### Scenario: CLI 与 TUI 仅提供明确三选一选项
+#### Scenario: CLI 与 TUI 仅提供明确四选一选项
 - **WHEN** 用户通过 `route client-opt set --output-ip-mode` 或 TUI 网络输出表单配置节点 IP 输出方式
-- **THEN** 系统仅接受并展示 `"v4"`（仅 IPv4）、`"v6"`（仅 IPv6）与 `"both"`（双栈分离），不再提供含糊的「跟随系统默认偏好」选项
+- **THEN** 系统仅接受并展示 `"auto"`（自适应）、`"v4"`（仅 IPv4）、`"v6"`（仅 IPv6）与 `"both"`（双栈分离），不再提供含糊的「跟随系统默认偏好」选项
 
 ### Requirement: GitLab 订阅推送收敛为单一方法签名
 `service.Service` SHALL 仅暴露 `SubGitLabPush(ctx context.Context, opts GitLabPushOptions) (*GitLabPushOutput, error)`，移除旧包装函数与 `SubGitLabPushWithOptions` 名称。

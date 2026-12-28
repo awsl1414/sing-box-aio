@@ -26,7 +26,7 @@ The `internal/state` package SHALL define the full `state.json` schema specified
 
 #### Scenario: Default state initializes primary protocols and safe credentials
 - **WHEN** calling `DefaultState()`
-- **THEN** `schema_version` SHALL equal `1`, the default primary group (`vless_reality`, `hysteria2`, `anytls`) SHALL be enabled, the remaining 5 extension protocols SHALL be disabled, Hysteria-2 SHALL default to `obfs.type: ""` (no obfuscation; `gecko` and `salamander` are optional), and generated tokens, passwords, UUIDs, and Reality key material placeholders SHALL be cryptographically random via `crypto/rand`.
+- **THEN** `schema_version` SHALL equal `1`, `server.output_ip_mode` SHALL default to `"auto"`, `server.client_ipv6` SHALL default to `"auto"`, `subscription.server.listen` SHALL default to dual-stack `":<port>"`, the default primary group (`vless_reality`, `hysteria2`, `anytls`) SHALL be enabled, the remaining 5 extension protocols SHALL be disabled, Hysteria-2 SHALL default to `obfs.type: ""` (no obfuscation; `gecko` and `salamander` are optional), and generated tokens, passwords, UUIDs, and Reality key material placeholders SHALL be cryptographically random via `crypto/rand`.
 
 #### Scenario: Default state passes validation
 - **WHEN** calling `Validate()` on a state returned by `DefaultState()`
@@ -59,7 +59,7 @@ The `state.Store` SHALL run schema migration hooks before unmarshaling and valid
 - **THEN** `Migrate(raw)` SHALL return `ErrUnsupportedSchemaVersion` without performing implicit migration.
 
 #### Scenario: Validation rejects invalid server, certificate tag, and cryptographic values
-- **WHEN** `Validate()` encounters an invalid `output_ip_mode` or `client_ipv6`, invalid protocol port or `hysteria2.hop_ports`, invalid certificate tag (failing `ValidateCertTag`), reserved tag in `external_outbounds`, invalid `subscription.server.listen`, unknown certificate provider key type, or `ed25519` key type on certificate providers or Hysteria-2-bound providers
+- **WHEN** `Validate()` encounters an invalid `output_ip_mode` (must be `"auto"`, `"v4"`, `"v6"`, or `"both"`) or `client_ipv6` (must be `""`, `"auto"`, `"true"`, or `"false"`), invalid protocol port or `hysteria2.hop_ports`, invalid certificate tag (failing `ValidateCertTag`), reserved tag in `external_outbounds`, invalid `subscription.server.listen`, unknown certificate provider key type, or `ed25519` key type on certificate providers or Hysteria-2-bound providers
 - **THEN** `Validate()` SHALL return a descriptive validation error.
 
 ### Requirement: State export, import, and secret redaction

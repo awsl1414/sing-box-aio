@@ -52,6 +52,7 @@ The `internal/sys` package SHALL manage firewall port allowances and UDP multi-p
 - **THEN** `Apply` SHALL submit an atomic `nft -f -` script containing `add table inet sing_box_aio`, `delete table inet sing_box_aio`, and recreated `input` and `prerouting` chains (including `udp dport <from>-<to> redirect to :<target>`), MUST NOT contain `flush ruleset`, and `Cleanup` SHALL delete only `table inet sing_box_aio` idempotently.
 - **WHEN** `nft -j list ruleset` reveals external `policy drop` `input` chains
 - **THEN** `DetectNFTDropChains` SHALL report them as warnings without mutating external user tables.
+- **AND** `Service.Status()` SHALL invoke `detectNFTDropChainWarnings` with a 2-second timeout when the firewall backend is `nftables` and `SysRunner` is non-nil (silently returning `nil` on errors or non-root environments) and append any findings to `StatusReport.Warnings`.
 
 #### Scenario: firewalld reload order, atomic iptables-restore, and pure-nftables DNAT fallback
 - **WHEN** applying rules with `firewalld`

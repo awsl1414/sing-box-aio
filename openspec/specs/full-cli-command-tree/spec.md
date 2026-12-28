@@ -11,7 +11,7 @@ The `internal/service` package SHALL provide `DefaultSubscriptionRenderer`, `New
 
 #### Scenario: DefaultSubscriptionRenderer produces complete bundle
 - **WHEN** `DefaultSubscriptionRenderer.RenderBundle(ctx, st)` is invoked on a valid state
-- **THEN** it SHALL return a `SubscriptionBundle` containing `SingBoxJSON`, `MihomoYAML`, `URIsText`, `URIsBase64`, `SummaryText`, and GitLab `Files` (`sing-box.json`, `mihomo.yaml`, `sub.txt`).
+- **THEN** it SHALL return a `SubscriptionBundle` containing `SingBoxJSON`, `MihomoYAML`, `URIsText`, `URIsBase64`, `SummaryText`, and GitLab `Files` (`sing-box.json`, `mihomo.yaml`, `sub.txt`, plus non-empty `links.txt`, and fixed IPv4-only artifacts `sing-box-v4.json`, `mihomo-v4.yaml`, `sub-v4.txt`, and non-empty `links-v4.txt`).
 
 #### Scenario: SubServerSetTLS configures cert_ref mode safely
 - **WHEN** calling `SubServerSetTLS(ctx, "cert_ref", "", publicURL)`
@@ -49,8 +49,8 @@ The `internal/cli` package SHALL register all top-level commands (`init`, `statu
 - **THEN** each subcommand SHALL validate inputs, preserve `--scope server|client|both` on `custom-rule`, emit a unified `route client-opt set --json` payload (`profile`, `network`, `warnings`), and delegate to the corresponding `Service` method.
 
 #### Scenario: Subscription show supports all 5 output formats and push integrations
-- **WHEN** invoking `sub show --format <uri|sbox|mihomo|base64|qr> [--ipv6=true|false] [--proto <name>] [--public-url <url>]`
-- **THEN** it SHALL render the corresponding client subscription format locally via `internal/render`, rejecting unknown formats with exit code `2`.
+- **WHEN** invoking `sub show --format <uri|sbox|mihomo|base64|qr> [--ipv6 <auto|true|false>] [--ip-mode <auto|v4|v6|both>] [--proto <name>] [--public-url <url>]`
+- **THEN** it SHALL render the corresponding client subscription format locally via `internal/render`, rejecting unknown formats, invalid `--ipv6`, or invalid `--ip-mode` values with exit code `2`.
 - **WHEN** invoking `sub server enable|disable|rotate-token|set-port|set-tls`, `sub gitlab set|push|disable`, or `sub telegram set|push|disable`
 - **THEN** it SHALL delegate to `Service` and support `--cert-ref` and `--public-url` on `sub server set-tls`.
 
