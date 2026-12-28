@@ -1003,18 +1003,36 @@ func (m Model) renderCerts(w int) string {
 			m.theme.kv("最后同步", orDash(sel.LastSyncAt)),
 		)
 		if sel.LastError != "" {
-			rightLines = append(rightLines, m.theme.kv("同步错误", m.theme.errText.Render(sel.LastError)))
+			rightLines = append(rightLines, m.theme.kv("同步错误", m.theme.errText.Render(wrapTextVisual(sel.LastError, valMaxW))))
 		}
 		if sel.InspectError != "" {
-			rightLines = append(rightLines, m.theme.kv("体检错误", m.theme.errText.Render(sel.InspectError)))
+			rightLines = append(rightLines, m.theme.kv("体检错误", m.theme.errText.Render(wrapTextVisual(sel.InspectError, valMaxW))))
 		}
-		rightLines = append(rightLines, "", m.theme.renderDivider(max(rightInnerW, 18)))
 	}
-	rightLines = append(rightLines, schedLines...)
+
+	var rightBody string
+	if w >= wideBreakpoint {
+		schedBlock := m.theme.renderDivider(max(rightInnerW, 18)) + "\n" + strings.Join(schedLines, "\n")
+		schedH := lipgloss.Height(schedBlock)
+		detailBudget := max(ctx.bodyH-cardChromeLines-schedH-1, 4)
+		certDetailBody := ""
+		if len(rightLines) > 0 {
+			certDetailBody = clampLinesCount(strings.Join(rightLines, "\n"), detailBudget)
+		} else {
+			certDetailBody = m.theme.muted.Render("暂无证书记录")
+		}
+		rightBody = pinBottomInCard(certDetailBody, schedBlock, ctx.bodyH, true)
+	} else {
+		if len(rightLines) > 0 {
+			rightLines = append(rightLines, "", m.theme.renderDivider(max(rightInnerW, 18)))
+		}
+		rightLines = append(rightLines, schedLines...)
+		rightBody = strings.Join(rightLines, "\n")
+	}
 
 	return renderSplitPanes(m.theme, w, ctx.bodyH, certLeftRatio,
 		paneSpec{title: "统一证书看板", body: leftBody, active: true},
-		paneSpec{title: rightTitle, body: strings.Join(rightLines, "\n")},
+		paneSpec{title: rightTitle, body: rightBody},
 	)
 }
 

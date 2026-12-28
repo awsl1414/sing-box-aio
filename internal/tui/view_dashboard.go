@@ -639,23 +639,23 @@ func (m Model) renderDashboard(w int) string {
 	leftBotInnerW := viewportContentWidth(leftBotW)
 	rightBotInnerW := viewportContentWidth(rightBotW)
 
-	// 已启用协议与端口（列宽随实际宽度自适应展开，宽屏不无谓截断）。
+	// 已启用协议与端口（列宽基于全部协议计算，启停任意协议时端口/传输列位置保持稳定）。
 	enabledCount := 0
 	var enabledProtos []service.ProtocolSummary
 	protoNameW := 16
 	portColW := 10
 	for _, p := range st.Protocols {
-		if !p.Enabled {
-			continue
-		}
-		enabledCount++
-		enabledProtos = append(enabledProtos, p)
 		if lw := lipgloss.Width(p.DisplayName); lw > protoNameW {
 			protoNameW = lw
 		}
 		if pw := lipgloss.Width(fmt.Sprintf("端口: %d", p.Port)); pw > portColW {
 			portColW = pw
 		}
+		if !p.Enabled {
+			continue
+		}
+		enabledCount++
+		enabledProtos = append(enabledProtos, p)
 	}
 	maxNameAllowed := max(leftBotInnerW-30, 14)
 	if protoNameW > maxNameAllowed {
@@ -697,12 +697,8 @@ func (m Model) renderDashboard(w int) string {
 	subURLDisplay := orDash(subAddrVal)
 	if subAddrVal != "" {
 		urlMaxW := max(rightBotInnerW-10, 20)
-		// 高度紧凑（如 100×30 且带证书预警横幅）时单行截断，避免长 URL 折行挤掉底边与按钮（完整链接在「5 订阅与通知」展示）。
-		if ctx.bodyH >= 28 {
-			subURLDisplay = wrapTextVisual(subAddrVal, urlMaxW)
-		} else {
-			subURLDisplay = truncateVisual(subAddrVal, urlMaxW)
-		}
+		// 始终单行截断，避免随高度变化在折行与截断间跳变（完整链接在「5 订阅与通知」展示）。
+		subURLDisplay = truncateVisual(subAddrVal, urlMaxW)
 	}
 	tierText := "-"
 	outputModeText := "-"
