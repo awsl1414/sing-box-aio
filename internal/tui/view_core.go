@@ -93,7 +93,7 @@ func (m *Model) openCoreActionMenu() tea.Cmd {
 		actionItem{Group: "常规运维", Label: "执行配置静态校验", Desc: "检查当前配置是否存在错误或弃用项", Value: "check"},
 		actionItem{Group: "常规运维", Label: "同步自有防火墙规则", Desc: "按当前 state.json 同步防火墙（不重载内核）", Value: "sync_firewall"},
 		actionItem{Group: "版本与更新", Label: "升级 sing-box 内核", Desc: fmt.Sprintf("当前 %s · 校验配置并重启代理服务", m.coreVersionLabel()), Value: "install"},
-		actionItem{Group: "版本与更新", Label: "检查 sing-box-aio 更新", Desc: fmt.Sprintf("当前 %s · 原子替换，不中断代理连接", m.currentAppVersion()), Value: "check_update"},
+		actionItem{Group: "版本与更新", Label: "检查 sing-box-aio 更新", Desc: fmt.Sprintf("当前 %s · 原子替换，不中断代理连接", formatVersionLabel(m.currentAppVersion())), Value: "check_update"},
 		actionItem{Group: "版本与更新", Label: "切换 sing-box-aio 版本", Desc: "指定版本号或预发布渠道安装", Value: "version_switch"},
 		actionItem{Group: "配置与维护", Label: "配置管理接口与 Web 面板", Desc: "管理实时连接数与流量查看接口", Value: "api"},
 		actionItem{Group: "配置与维护", Label: "导出配置快照", Desc: "默认启用敏感字段脱敏", Value: "export"},
@@ -279,7 +279,7 @@ func (m Model) coreBinaryPath() string {
 
 func (m Model) coreToolContext() string {
 	return fmt.Sprintf("当前版本: %s · 订阅服务: %s",
-		m.currentAppVersion(),
+		formatVersionLabel(m.currentAppVersion()),
 		m.subServiceStatusLabel(),
 	)
 }
@@ -1014,7 +1014,11 @@ func formatLogContent(raw string, compact bool, wrapWidth int) string {
 }
 
 func (m *Model) applyLogViewportContent() {
+	wasAtBottom := m.logViewport.TotalLineCount() > 0 && m.logViewport.AtBottom()
 	m.logViewport.SetContent(formatLogContent(m.logContent, !m.logRawMode, m.logViewport.Width()))
+	if wasAtBottom {
+		m.logViewport.GotoBottom()
+	}
 }
 
 var coreLogsLineOptions = []int{120, 300, 500}
@@ -1158,7 +1162,7 @@ func (m Model) renderCore(w int) string {
 					leftLines = append(leftLines, m.theme.kv("防火墙后端", m.status.FirewallBackend))
 				}
 				leftW, rightW := mainW, mainW
-				if mainW >= wideBreakpoint {
+				if mainW >= workspaceWideBreakpoint {
 					leftW, rightW = splitWidths(mainW, 0.50, 0, 0)
 				}
 				if m.status != nil {
@@ -1195,7 +1199,7 @@ func (m Model) renderCore(w int) string {
 					subBadge = m.theme.statusBadge("run", "运行中")
 				}
 				rightLines := []string{
-					m.theme.kv("当前版本", m.currentAppVersion()),
+					m.theme.kv("当前版本", formatVersionLabel(m.currentAppVersion())),
 					m.theme.kv("程序路径", m.coreBinaryPath()),
 					m.theme.kv("订阅服务", subBadge),
 					"",
@@ -1211,13 +1215,13 @@ func (m Model) renderCore(w int) string {
 				rightFooter := toolBtns + "\n" + rightHint
 				rightBody := strings.Join(rightLines, "\n")
 
-				if mainW >= wideBreakpoint {
+				if mainW >= workspaceWideBreakpoint {
 					leftBody = pinBottomInCard(leftBody, leftFooter, mainH, true)
 					rightBody = pinBottomInCard(rightBody, rightFooter, mainH, true)
 				} else {
 					leftLines = append(leftLines, svcBtns)
 					rightLines = []string{
-						m.theme.kv("当前版本", m.currentAppVersion()),
+						m.theme.kv("当前版本", formatVersionLabel(m.currentAppVersion())),
 						m.theme.kv("程序路径", m.coreBinaryPath()),
 						m.theme.kv("订阅服务", subBadge),
 						m.theme.muted.Render("边界：内核升级重启代理；工具更新校验 SHA-256 不中断连接"),
@@ -1226,7 +1230,7 @@ func (m Model) renderCore(w int) string {
 					leftBody = strings.Join(leftLines, "\n")
 					rightBody = strings.Join(rightLines, "\n")
 				}
-				return renderSplitPanes(m.theme, mainW, mainH, 0.50,
+				return renderWorkspaceSplitPanes(m.theme, mainW, mainH, 0.50,
 					paneSpec{title: "sing-box 代理内核与服务", body: leftBody, active: true},
 					paneSpec{title: "sing-box-aio 管理工具与版本", body: rightBody},
 				)
@@ -1267,14 +1271,14 @@ func (m Model) renderCore(w int) string {
 					}
 				}
 				leftW := mainW
-				if mainW >= wideBreakpoint {
+				if mainW >= workspaceWideBreakpoint {
 					leftW, _ = splitWidths(mainW, coreDetailRatio, 0, 0)
 				}
 				apiBtn := renderToolbarWrap(viewportContentWidth(leftW),
 					m.zones.mark("core:api", m.theme.btnPrimary("配置 API / 面板")),
 				)
 				leftBody := strings.Join(leftLines, "\n")
-				if mainW >= wideBreakpoint {
+				if mainW >= workspaceWideBreakpoint {
 					leftBody = pinBottomInCard(leftBody, apiBtn, mainH, true)
 				} else {
 					leftBody = leftBody + "\n\n" + apiBtn
@@ -1285,7 +1289,7 @@ func (m Model) renderCore(w int) string {
 					"  • 若需公网访问，请务必配置反向代理 HTTPS 与强访问密钥",
 					"  • 关闭管理接口不影响任何代理节点正常工作",
 				}
-				return renderSplitPanes(m.theme, mainW, mainH, coreDetailRatio,
+				return renderWorkspaceSplitPanes(m.theme, mainW, mainH, coreDetailRatio,
 					paneSpec{title: "管理接口 (Control API) 与 Web 面板", body: leftBody, active: true},
 					paneSpec{title: "面板访问与安全指引", body: strings.Join(rightLines, "\n")},
 				)
@@ -1293,17 +1297,17 @@ func (m Model) renderCore(w int) string {
 			case coreSubState:
 				meta := m.coreStateMetaContent()
 				leftW := mainW
-				if mainW >= wideBreakpoint {
+				if mainW >= workspaceWideBreakpoint {
 					leftW, _ = splitWidths(mainW, coreStateRatio, 0, 0)
 				}
 				stateBtns := renderToolbarWrap(viewportContentWidth(leftW),
 					m.zones.mark("core:export", m.theme.btnPrimary("导出备份")),
 					m.zones.mark("core:override", m.theme.btnSecondary("编辑覆写")),
 				)
-				if mainW >= wideBreakpoint {
+				if mainW >= workspaceWideBreakpoint {
 					metaBody := pinBottomInCard(meta, stateBtns, mainH, true)
 					ovContent := clampLinesCount(m.coreOverride.View(), viewportBoxHeight(mainH, 0))
-					return renderSplitPanes(m.theme, mainW, mainH, coreStateRatio,
+					return renderWorkspaceSplitPanes(m.theme, mainW, mainH, coreStateRatio,
 						paneSpec{title: "配置维护与安全卸载", body: metaBody},
 						paneSpec{title: "高级自定义 JSON 覆写预览", body: ovContent, active: true},
 					)

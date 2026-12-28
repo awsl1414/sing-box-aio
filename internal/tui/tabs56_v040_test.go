@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -63,8 +64,9 @@ func TestTab5DeviceModeCycleAndFiveWaySync(t *testing.T) {
 		if opts.OutputIPMode != tc.wantMode {
 			t.Fatalf("step %d: OutputIPMode=%q, want %q", i, opts.OutputIPMode, tc.wantMode)
 		}
-		if m.qrCacheKey != baseURL+tc.wantQuery {
-			t.Fatalf("step %d: qrCacheKey=%q, want %q", i, m.qrCacheKey, baseURL+tc.wantQuery)
+		wantQRKey := fmt.Sprintf("v%d:%s", m.subQRMinVersion(), baseURL+tc.wantQuery)
+		if m.qrCacheKey != wantQRKey {
+			t.Fatalf("step %d: qrCacheKey=%q, want %q", i, m.qrCacheKey, wantQRKey)
 		}
 		// Copy button label matches format + URL presence.
 		m.subFmt = subFmtSingBox

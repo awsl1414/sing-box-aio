@@ -26,6 +26,21 @@ var subFormatLabels = [subFmtCount]string{
 	"终端 QR 二维码",
 }
 
+var subFormatCompactLabels = [subFmtCount]string{
+	"sing-box",
+	"Mihomo",
+	"URI",
+	"Base64",
+	"二维码",
+}
+
+var subDeviceModeQueries = [subModeCount]string{
+	"",
+	"?ipv6=auto&ip_mode=auto",
+	"?ipv6=false&ip_mode=v4",
+	"?ipv6=true&ip_mode=both",
+}
+
 var subDeviceModeLabels = [subModeCount]string{
 	"默认",
 	"自适应",
@@ -52,16 +67,10 @@ func (m Model) subModeLabel() string {
 }
 
 func (m Model) subModeQuery() string {
-	switch m.subMode {
-	case subModeAuto:
-		return "?ipv6=auto&ip_mode=auto"
-	case subModeIPv4Only:
-		return "?ipv6=false&ip_mode=v4"
-	case subModeDualStack:
-		return "?ipv6=true&ip_mode=both"
-	default:
-		return ""
+	if m.subMode >= 0 && m.subMode < subModeCount {
+		return subDeviceModeQueries[m.subMode]
 	}
+	return ""
 }
 
 func (m Model) subRenderOptions() render.ClientRenderOptions {
@@ -91,6 +100,7 @@ func (m *Model) cycleSubDeviceMode() {
 	m.subMode = (m.subMode + 1) % subModeCount
 	m.gitlabShowQR = false
 	m.refreshSubPreview()
+	m.syncViewports()
 }
 
 func (m Model) subCopyButtonLabel() string {
@@ -817,16 +827,60 @@ func (m *Model) openTelegramForm() tea.Cmd {
 	return m.openForm(af)
 }
 
-func (m *Model) cacheQRFor(target string) (string, error) {
+// subQRMinVersion 计算 4 个设备模式订阅 URL 中所需的最大 QR 版本号，
+// 使切换设备模式时二维码矩阵与外框保持 0 列 0 行跳变。
+func (m Model) subQRMinVersion() int {
+	base := strings.TrimSpace(service.ResolveSubscriptionURL(m.rawState))
+	if base == "" {
+		return 0
+	}
+	maxVer := 0
+	for _, q := range subDeviceModeQueries {
+		v, err := render.QRVersionForContent(base + q)
+		if err == nil && v > maxVer {
+			maxVer = v
+		}
+	}
+	return maxVer
+}
+
+func (m Model) subQRKeyFor(target string, fallbackURI bool) (minVer int, key string) {
+	trimmed := strings.TrimSpace(target)
+	if trimmed == "" {
+		return 0, ""
+	}
+	if !fallbackURI {
+		minVer = m.subQRMinVersion()
+	}
+	return minVer, fmt.Sprintf("v%d:%s", minVer, trimmed)
+}
+
+func (m Model) subReservedURLRows(leftInnerW int) int {
+	base := strings.TrimSpace(service.ResolveSubscriptionURL(m.rawState))
+	if base == "" {
+		return 1
+	}
+	maxRows := 1
+	for _, q := range subDeviceModeQueries {
+		rows := len(strings.Split(wrapTextVisual(base+q, leftInnerW), "\n"))
+		if rows > maxRows {
+			maxRows = rows
+		}
+	}
+	return min(maxRows, 3)
+}
+
+func (m *Model) cacheQRFor(target string, minVer int) (string, error) {
 	trimmed := strings.TrimSpace(target)
 	if trimmed == "" {
 		return "", nil
 	}
-	if m.qrCacheKey == trimmed {
+	key := fmt.Sprintf("v%d:%s", minVer, trimmed)
+	if m.qrCacheKey == key {
 		return m.qrCacheVal, m.qrCacheErr
 	}
-	qr, err := render.RenderQRCode(trimmed)
-	m.qrCacheKey = trimmed
+	qr, err := render.RenderQRCodeWithVersion(trimmed, minVer)
+	m.qrCacheKey = key
 	m.qrCacheVal = qr
 	m.qrCacheErr = err
 	return qr, err
@@ -859,9 +913,10 @@ func (m *Model) refreshSubPreview() {
 		return
 	}
 	opts := m.subRenderOptions()
-	qrTarget, _, qrTargetErr := m.resolveSubQRTarget()
+	qrTarget, qrFallback, qrTargetErr := m.resolveSubQRTarget()
+	qrMinVer, _ := m.subQRKeyFor(qrTarget, qrFallback)
 	if qrTargetErr == nil && qrTarget != "" {
-		_, _ = m.cacheQRFor(qrTarget)
+		_, _ = m.cacheQRFor(qrTarget, qrMinVer)
 	}
 
 	var (
@@ -894,7 +949,7 @@ func (m *Model) refreshSubPreview() {
 			content = "（暂无可用于生成二维码的订阅地址或分享链接）"
 		} else {
 			var qr string
-			qr, err = m.cacheQRFor(qrTarget)
+			qr, err = m.cacheQRFor(qrTarget, qrMinVer)
 			content = qrTarget + "\n\n" + qr
 		}
 	}
@@ -986,11 +1041,23 @@ func formatSubPreview(raw string, fmtType subFormat, wrap bool, wrapWidth int) s
 }
 
 func (m *Model) applySubViewportContent() {
+	hadContent := m.subViewport.TotalLineCount() > 0
+	wasAtBottom := hadContent && m.subViewport.AtBottom()
+	wasAtTop := !hadContent || m.subViewport.AtTop()
+	prevOffset := m.subViewport.YOffset()
 	if m.gitlabShowQR && len(m.gitlabLinks) > 0 {
 		m.subViewport.SetContent(m.subPreview)
-		return
+	} else {
+		m.subViewport.SetContent(formatSubPreview(m.subPreview, m.subFmt, !m.subRawMode, m.subViewport.Width()))
 	}
-	m.subViewport.SetContent(formatSubPreview(m.subPreview, m.subFmt, !m.subRawMode, m.subViewport.Width()))
+	switch {
+	case wasAtTop:
+		m.subViewport.GotoTop()
+	case wasAtBottom:
+		m.subViewport.GotoBottom()
+	default:
+		m.subViewport.SetYOffset(prevOffset)
+	}
 }
 
 func (m Model) qrModalTarget() (title, target, qr string, err error) {
@@ -1000,7 +1067,7 @@ func (m Model) qrModalTarget() (title, target, qr string, err error) {
 				continue
 			}
 			q := l.QR
-			if strings.TrimSpace(q) == "" && m.qrCacheKey == strings.TrimSpace(l.URL) {
+			if strings.TrimSpace(q) == "" && m.qrCacheKey == fmt.Sprintf("v0:%s", strings.TrimSpace(l.URL)) {
 				q = m.qrCacheVal
 				err = m.qrCacheErr
 			}
@@ -1016,7 +1083,7 @@ func (m Model) qrModalTarget() (title, target, qr string, err error) {
 	if target == "" || err != nil {
 		return title, target, "", err
 	}
-	if m.qrCacheKey == target {
+	if _, key := m.subQRKeyFor(target, fallbackURI); m.qrCacheKey == key {
 		return title, target, strings.TrimRight(m.qrCacheVal, "\n"), m.qrCacheErr
 	}
 	return title, target, "", nil
@@ -1030,7 +1097,7 @@ func (m *Model) openQRModal() tea.Cmd {
 				continue
 			}
 			if strings.TrimSpace(l.QR) == "" {
-				if _, err := m.cacheQRFor(u); err != nil {
+				if _, err := m.cacheQRFor(u, 0); err != nil {
 					m.setNotice(noticeErr, formatTUIError("生成二维码失败", err))
 					return m.clearNoticeLater()
 				}
@@ -1039,7 +1106,7 @@ func (m *Model) openQRModal() tea.Cmd {
 			return nil
 		}
 	}
-	target, _, lErr := m.resolveSubQRTarget()
+	target, fallbackURI, lErr := m.resolveSubQRTarget()
 	if lErr != nil {
 		m.setNotice(noticeErr, formatTUIError("生成二维码失败", lErr))
 		return m.clearNoticeLater()
@@ -1048,7 +1115,8 @@ func (m *Model) openQRModal() tea.Cmd {
 		m.setNotice(noticeWarn, "当前暂无可用于生成二维码的订阅链接或分享链接")
 		return m.clearNoticeLater()
 	}
-	qr, err := m.cacheQRFor(target)
+	minVer, _ := m.subQRKeyFor(target, fallbackURI)
+	qr, err := m.cacheQRFor(target, minVer)
 	if err != nil {
 		m.setNotice(noticeErr, formatTUIError("生成二维码失败", err))
 		return m.clearNoticeLater()
@@ -1243,12 +1311,8 @@ func (m Model) subTopCardLines(leftW int) []string {
 	subURL := orDash(m.subEndpointURL())
 	var leftLines []string
 	pushEnabled := false
-	modeDisplay := m.subModeLabel()
-	if q := m.subModeQuery(); q != "" {
-		modeDisplay += "（" + q + "）"
-	} else {
-		modeDisplay += "（跟随全局）"
-	}
+	reservedURLRows := m.subReservedURLRows(leftInnerW)
+	urlBlock := m.theme.accent.Render(padLinesHeight(wrapTextVisual(subURL, leftInnerW), reservedURLRows))
 	if m.status != nil {
 		sub := m.status.Subscription
 		pushEnabled = sub.GitLabEnabled || sub.TelegramEnabled
@@ -1267,10 +1331,12 @@ func (m Model) subTopCardLines(leftW int) []string {
 				m.rawState.Routing.ClientProfile.BlockAds,
 			)
 		}
+		leftLines = append(leftLines, urlBlock)
+		if reservedURLRows < 3 {
+			leftLines = append(leftLines, "")
+		}
 		leftLines = append(leftLines,
-			m.theme.accent.Render(wrapTextVisual(subURL, leftInnerW)),
-			"",
-			m.theme.kv("服务状态", fmt.Sprintf("%s · 模式 %s", svcBadge, m.theme.accent.Render(modeDisplay))),
+			m.theme.kv("服务状态", fmt.Sprintf("%s · 模式 %s", svcBadge, m.theme.accent.Render(m.subModeLabel()))),
 			m.theme.kv("分流档位", m.theme.accent.Render(tierText)),
 			m.theme.kv("监听地址", displaySubListenAddr(sub.Listen)),
 			m.theme.kv("安全模式", fmt.Sprintf("%s · GL %s · TG %s",
@@ -1290,13 +1356,13 @@ func (m Model) subTopCardLines(leftW int) []string {
 	} else {
 		leftLines = append(leftLines,
 			m.theme.muted.Render("未加载订阅状态"),
-			m.theme.kv("设备模式", m.theme.accent.Render(modeDisplay)),
+			m.theme.kv("设备模式", m.theme.accent.Render(m.subModeLabel())),
 		)
 	}
 
 	btns := []string{
-		m.zones.mark("sub:copy", m.theme.btnPrimary(m.subCopyButtonLabel())),
-		m.zones.mark("sub:mode", m.theme.btnSecondary("模式:"+m.subModeLabel()+" v")),
+		m.zones.mark("sub:copy", m.theme.btnPrimaryWidth(m.subCopyButtonLabel(), 14)),
+		m.zones.mark("sub:mode", m.theme.btnSecondaryWidth("模式:"+m.subModeLabel()+" v", 15)),
 		m.zones.mark("sub:qr-zoom", m.theme.btnSecondary("放大二维码 z")),
 		m.zones.mark("sub:preset", m.theme.btnSecondary("切换分流档位")),
 	}
@@ -1361,7 +1427,8 @@ func (m Model) renderSubscription(w int) string {
 		} else {
 			headerUsed := lipgloss.Height(strings.Join(leftLines, "\n")) + 2 + cardChromeLines // 空行 + 分割线 + 卡片边框标题
 			qrAreaH := max(availH-headerUsed, 0)
-			if m.qrCacheKey == qrTarget && m.qrCacheErr == nil && strings.TrimSpace(m.qrCacheVal) != "" {
+			_, qrKey := m.subQRKeyFor(qrTarget, qrFallback)
+			if m.qrCacheKey == qrKey && m.qrCacheErr == nil && strings.TrimSpace(m.qrCacheVal) != "" {
 				qrTrim := strings.TrimRight(m.qrCacheVal, "\n")
 				qrBlock := lipgloss.JoinVertical(lipgloss.Center, m.theme.tableHead.Render(qrHeading), qrTrim)
 				if qrAreaH >= lipgloss.Height(qrBlock) && leftInnerW >= lipgloss.Width(qrBlock) {
@@ -1373,13 +1440,17 @@ func (m Model) renderSubscription(w int) string {
 		}
 	}
 
+	tabLabels := subFormatLabels
+	if rightInnerW < 71 {
+		tabLabels = subFormatCompactLabels
+	}
 	fmtTabs := make([]string, 0, subFmtCount)
 	for i := range subFmtCount {
 		var pill string
 		if i == m.subFmt {
-			pill = m.theme.subActive.Render(subFormatLabels[i])
+			pill = m.theme.subActive.Render(tabLabels[i])
 		} else {
-			pill = m.theme.subIdle.Render(subFormatLabels[i])
+			pill = m.theme.subIdle.Render(tabLabels[i])
 		}
 		fmtTabs = append(fmtTabs, m.zones.mark(fmt.Sprintf("sub:fmt:%d", i), pill))
 	}

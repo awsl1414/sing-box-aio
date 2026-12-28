@@ -230,9 +230,9 @@ func TestSubscriptionQRDedupeAndFullscreenModal(t *testing.T) {
 	m.refreshSubPreview()
 
 	subURL := m.subEndpointURL()
-	qrRaw, err := render.RenderQRCode(subURL)
+	qrRaw, err := render.RenderQRCodeWithVersion(subURL, m.subQRMinVersion())
 	if err != nil {
-		t.Fatalf("RenderQRCode failed: %v", err)
+		t.Fatalf("RenderQRCodeWithVersion failed: %v", err)
 	}
 	qrFirstLine := strings.Split(strings.TrimRight(qrRaw, "\n"), "\n")[0]
 	cleanWide := stripDesignANSI(m.View().Content)
