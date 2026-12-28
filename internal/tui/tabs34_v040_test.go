@@ -410,7 +410,8 @@ func TestCloudflaredWarningsAndPostQuantumForceOff(t *testing.T) {
 	m.rawState.Routing.WARP.PrivateKey = "test-priv-key"
 
 	tunnelView := stripDesignANSI(m.renderRouteTunnelWARP(100, 30))
-	if !strings.Contains(tunnelView, cloudflaredBackendWarning) {
+	// 100 列下按 workspaceWideBreakpoint 左右分栏，告警文案按右卡宽度完整折行；提取右卡正文后应完整包含。
+	if !strings.Contains(extractRightPaneCompact(tunnelView), strings.ReplaceAll(cloudflaredBackendWarning, " ", "")) {
 		t.Errorf("expected cloudflared backend warning in status card:\n%s", tunnelView)
 	}
 	if !strings.Contains(tunnelView, "已注册凭据") {

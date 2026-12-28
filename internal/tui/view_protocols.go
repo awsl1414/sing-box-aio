@@ -992,7 +992,7 @@ func (m Model) renderProtocols(w int) string {
 		toggleLabel = "配置并启用 Space"
 	}
 	protoBtns := renderToolbarWrap(tableInnerW,
-		m.zones.mark("proto:toggle", m.theme.btnPrimary(toggleLabel)),
+		m.zones.mark("proto:toggle", m.theme.btnPrimaryWidth(toggleLabel, 16)),
 		m.zones.mark("proto:edit", m.theme.btnSecondary("编辑参数 e")),
 		m.zones.mark("proto:randport", m.theme.btnSecondary("换随机端口")),
 		m.zones.mark("proto:menu", m.theme.btnSecondary("更多操作 a")),
@@ -1103,11 +1103,21 @@ func (m Model) renderProtocols(w int) string {
 			}
 		}
 	}
+	detailTitle := "协议详情 · " + sel.DisplayName
 	detailBody := strings.Join(detailLines, "\n")
+	if w >= wideBreakpoint {
+		maxDetailLines := paneBodyMaxLines(detailTitle, ctx.bodyH)
+		rendered := strings.Split(detailBody, "\n")
+		if len(rendered) > maxDetailLines && maxDetailLines >= 2 {
+			hidden := len(rendered) - (maxDetailLines - 1)
+			detailBody = strings.Join(rendered[:maxDetailLines-1], "\n") + "\n" +
+				m.theme.muted.Render(fmt.Sprintf("… 另有 %d 行详情（请增大终端高度查看）", hidden))
+		}
+	}
 
 	return renderSplitPanes(m.theme, w, ctx.bodyH, protoLeftRatio,
 		paneSpec{title: "协议与端口列表", body: leftBody, active: true},
-		paneSpec{title: "协议详情 · " + sel.DisplayName, body: detailBody},
+		paneSpec{title: detailTitle, body: detailBody},
 	)
 }
 

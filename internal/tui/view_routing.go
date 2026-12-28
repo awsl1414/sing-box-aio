@@ -1348,6 +1348,32 @@ func (m *Model) moveSelectedRouteItem(delta int) tea.Cmd {
 	}
 }
 
+// renderRouteSplitPanes 在二级侧边栏工作区内使用 workspaceWideBreakpoint (88) 触发左右分栏，
+// 确保标准 120 列终端（mainW=97）下全部 6 个子页稳定左右并排并填满 mainH。
+func renderRouteSplitPanes(t uiTheme, totalW, targetH int, leftRatio float64, left, right paneSpec) string {
+	if totalW >= workspaceWideBreakpoint {
+		leftW, rightW := splitWidths(totalW, leftRatio, 0, 0)
+		leftBody := left.body
+		rightBody := right.body
+		var h int
+		if targetH > 0 {
+			h = targetH
+			leftBody = clampLinesCount(leftBody, paneBodyMaxLines(left.title, h))
+			rightBody = clampLinesCount(rightBody, paneBodyMaxLines(right.title, h))
+		} else {
+			leftNat := lipgloss.Height(t.renderCard(left.title, leftBody, leftW, left.active))
+			rightNat := lipgloss.Height(t.renderCard(right.title, rightBody, rightW, right.active))
+			h = max(leftNat, rightNat)
+		}
+		return joinSplit(
+			t.renderCardSized(left.title, leftBody, leftW, h, left.active),
+			t.renderCardSized(right.title, rightBody, rightW, h, right.active),
+		)
+	}
+	return t.renderCard(left.title, left.body, totalW, left.active) + "\n" +
+		t.renderCard(right.title, right.body, totalW, right.active)
+}
+
 func (m Model) renderRouting(w int) string {
 	ctx := m.layoutContext()
 	ctx.contentW = w
@@ -1358,12 +1384,16 @@ func (m Model) renderRouting(w int) string {
 	}
 	switch m.routeSub {
 	case routeSubProfile:
-		if m.rawState != nil && m.rawState.Routing.ClientProfile.Preset != "" {
+		if m.rawState != nil && strings.TrimSpace(m.rawState.Routing.ClientProfile.Preset) != "" {
 			summary = append(summary, "档位 "+displayRoutePreset(m.rawState.Routing.ClientProfile.Preset))
+		} else {
+			summary = append(summary, "档位 -")
 		}
 	case routeSubRulesets:
 		if m.rulesets != nil {
 			summary = append(summary, fmt.Sprintf("规则集 %d 项", len(m.rulesets.Items)))
+		} else {
+			summary = append(summary, "规则集 -")
 		}
 	case routeSubServerRules:
 		summary = append(summary, fmt.Sprintf("规则 %d 条", len(m.serverRules)))
@@ -1381,6 +1411,8 @@ func (m Model) renderRouting(w int) string {
 			cfText = "开"
 		}
 		summary = append(summary, fmt.Sprintf("WARP:%s 隧道:%s", warpText, cfText))
+	default:
+		summary = append(summary, "-")
 	}
 
 	labels := routeSubLabels[:]
@@ -1440,7 +1472,7 @@ func (m Model) renderRouteProfile(w, h int) string {
 		nat64Line += " (" + nat64DNS + ")"
 	}
 	leftW := w
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		leftW, _ = splitWidths(w, routeProfRatio, 0, 0)
 	}
 	leftInnerW := viewportContentWidth(leftW)
@@ -1463,20 +1495,20 @@ func (m Model) renderRouteProfile(w, h int) string {
 		m.zones.mark("route:ipmode", m.theme.btnSecondary("客户端网络策略")),
 	)
 	dirWord := "下方"
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		dirWord = "右侧"
 	}
 	hintLine := m.theme.muted.Render(fmt.Sprintf("提示：可直接点击%s档位卡切换，或按 a 查看更多操作", dirWord))
 	footerBlock := profBtns + "\n" + hintLine
 	leftBody := strings.Join(leftLines, "\n")
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		leftBody = pinBottomInCard(leftBody, footerBlock, h, true)
 	} else {
 		leftBody = leftBody + "\n\n" + footerBlock
 	}
 
 	rightW := w
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		_, rightW = splitWidths(w, routeProfRatio, 0, 0)
 	}
 	rightCardW := max(rightW-cardHorizChrome, 24)
@@ -1485,7 +1517,7 @@ func (m Model) renderRouteProfile(w, h int) string {
 	if len(m.presets) == 0 {
 		rightLines = append(rightLines, centerBlock(m.theme.muted.Render("暂无可用预设信息"), viewportContentWidth(rightW), max(h-cardChromeLines, 3)))
 	} else {
-		compactPresets := w < wideBreakpoint && h < 30
+		compactPresets := w < workspaceWideBreakpoint && m.height < 30
 		for idx, p := range m.presets {
 			active := p.Name == preset
 			badge := m.theme.statusBadge("stop", "点击切换")
@@ -1515,7 +1547,7 @@ func (m Model) renderRouteProfile(w, h int) string {
 		}
 	}
 
-	return renderSplitPanes(m.theme, w, h, routeProfRatio,
+	return renderRouteSplitPanes(m.theme, w, h, routeProfRatio,
 		paneSpec{title: "当前生效分流与网络策略", body: leftBody, active: true},
 		paneSpec{title: "可用预设档位对比", body: strings.Join(rightLines, "\n")},
 	)
@@ -1527,7 +1559,7 @@ func (m Model) renderRouteRulesets(w, h int) string {
 		return m.theme.renderCardSized("规则集中心", empty, w, h, true)
 	}
 	leftW, rightW := w, w
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		leftW, rightW = splitWidths(w, routeRSListRatio, 0, 0)
 	}
 	leftInnerW := viewportContentWidth(leftW)
@@ -1554,6 +1586,10 @@ func (m Model) renderRouteRulesets(w, h int) string {
 		m.theme.kv("自动刷新", fmt.Sprintf("%s（%s）", boolText(m.theme, cfg.Schedule.Enabled, "已启用", "已禁用"), orDash(cfg.Schedule.Interval))),
 	}
 
+	rsBtns := renderToolbarWrap(leftInnerW,
+		m.zones.mark("route:rs:sync", m.theme.btnPrimary("立即同步规则集")),
+		m.zones.mark("route:rs:source", m.theme.btnSecondary("切换源/镜像")),
+	)
 	head := "  " +
 		padVisualRight("规则集名", nameColW) + " " +
 		padVisualRight("类型", 7) + " " +
@@ -1564,7 +1600,30 @@ func (m Model) renderRouteRulesets(w, h int) string {
 		head += " 回退源"
 	}
 	lines := []string{m.theme.tableHead.Render(head)}
-	for i, it := range m.rulesets.Items {
+	totalItems := len(m.rulesets.Items)
+	startIdx, endIdx := 0, totalItems
+	showScrollHint := false
+	if w >= workspaceWideBreakpoint && totalItems > 0 {
+		innerH := max(h-cardChromeLines, 3)
+		btnH := lipgloss.Height(rsBtns)
+		listBudget := max(innerH-btnH-2, 1)
+		if totalItems > listBudget {
+			visRows := max(listBudget-1, 1)
+			cur := safeIndex(m.routeCursor, totalItems)
+			startIdx = cur - visRows/2
+			if startIdx < 0 {
+				startIdx = 0
+			}
+			endIdx = startIdx + visRows
+			if endIdx > totalItems {
+				endIdx = totalItems
+				startIdx = max(endIdx-visRows, 0)
+			}
+			showScrollHint = true
+		}
+	}
+	for i := startIdx; i < endIdx; i++ {
+		it := m.rulesets.Items[i]
 		prefix := "  "
 		if i == m.routeCursor {
 			prefix = "▸ "
@@ -1588,6 +1647,9 @@ func (m Model) renderRouteRulesets(w, h int) string {
 		}
 		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
+	if showScrollHint {
+		lines = append(lines, m.theme.muted.Render(fmt.Sprintf("显示 %d–%d / 共 %d", startIdx+1, endIdx, totalItems)))
+	}
 	if len(m.rulesets.Items) > 0 {
 		sel := m.rulesets.Items[safeIndex(m.routeCursor, len(m.rulesets.Items))]
 		metaLines = append(metaLines,
@@ -1599,25 +1661,21 @@ func (m Model) renderRouteRulesets(w, h int) string {
 			m.theme.kv("SRS / MRS 缓存", fmt.Sprintf("%s / %s", boolLabel(sel.SRSCached), boolLabel(sel.MRSCached))),
 		)
 	}
-	rsBtns := renderToolbarWrap(leftInnerW,
-		m.zones.mark("route:rs:sync", m.theme.btnPrimary("立即同步规则集")),
-		m.zones.mark("route:rs:source", m.theme.btnSecondary("切换源/镜像")),
-	)
 	leftBody := strings.Join(lines, "\n")
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		leftBody = pinBottomInCard(leftBody, rsBtns, h, true)
 	} else {
 		leftBody = leftBody + "\n\n" + rsBtns
 	}
 	hintLine := m.theme.muted.Render("提示：按 a 可配置规则集自动刷新周期")
 	metaBody := strings.Join(metaLines, "\n")
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		metaBody = pinBottomInCard(metaBody, hintLine, h, true)
 	} else {
 		metaBody = metaBody + "\n\n" + hintLine
 	}
 
-	return renderSplitPanes(m.theme, w, h, routeRSListRatio,
+	return renderRouteSplitPanes(m.theme, w, h, routeRSListRatio,
 		paneSpec{title: "规则集本地缓存状态", body: leftBody, active: true},
 		paneSpec{title: "规则集源与同步调度配置", body: metaBody},
 	)
@@ -1625,11 +1683,11 @@ func (m Model) renderRouteRulesets(w, h int) string {
 
 func (m Model) renderRouteServerRules(w, h int) string {
 	leftW := w
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		leftW, _ = splitWidths(w, routeListRatio, 0, 0)
 	}
 	ruleBtns := renderToolbarWrap(viewportContentWidth(leftW),
-		m.zones.mark("route:add", m.theme.btnPrimary("+ 新增")),
+		m.zones.mark("route:add", m.theme.btnPrimary("+ 新增 n")),
 		m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
 	)
 	if len(m.serverRules) == 0 {
@@ -1666,7 +1724,7 @@ func (m Model) renderRouteServerRules(w, h int) string {
 		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
 	leftBody := strings.Join(lines, "\n")
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		leftBody = pinBottomInCard(leftBody, ruleBtns, h, true)
 	} else {
 		leftBody = leftBody + "\n\n" + ruleBtns
@@ -1684,7 +1742,7 @@ func (m Model) renderRouteServerRules(w, h int) string {
 		"",
 		m.theme.muted.Render("提示：按 a 上移/下移优先级 · 按 Del 安全删除"),
 	}
-	return renderSplitPanes(m.theme, w, h, routeListRatio,
+	return renderRouteSplitPanes(m.theme, w, h, routeListRatio,
 		paneSpec{title: "服务端出站分流规则", body: leftBody, active: true},
 		paneSpec{title: "规则详情 · " + sel.ID, body: strings.Join(detail, "\n")},
 	)
@@ -1692,11 +1750,11 @@ func (m Model) renderRouteServerRules(w, h int) string {
 
 func (m Model) renderRouteCustomRules(w, h int) string {
 	leftW := w
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		leftW, _ = splitWidths(w, routeListRatio, 0, 0)
 	}
 	ruleBtns := renderToolbarWrap(viewportContentWidth(leftW),
-		m.zones.mark("route:add", m.theme.btnPrimary("+ 新增")),
+		m.zones.mark("route:add", m.theme.btnPrimary("+ 新增 n")),
 		m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
 	)
 	if len(m.customRules) == 0 {
@@ -1733,7 +1791,7 @@ func (m Model) renderRouteCustomRules(w, h int) string {
 		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
 	leftBody := strings.Join(lines, "\n")
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		leftBody = pinBottomInCard(leftBody, ruleBtns, h, true)
 	} else {
 		leftBody = leftBody + "\n\n" + ruleBtns
@@ -1752,7 +1810,7 @@ func (m Model) renderRouteCustomRules(w, h int) string {
 		"",
 		m.theme.muted.Render("提示：按 a 上移/下移优先级 · 按 Del 安全删除"),
 	}
-	return renderSplitPanes(m.theme, w, h, routeListRatio,
+	return renderRouteSplitPanes(m.theme, w, h, routeListRatio,
 		paneSpec{title: "高优先级自定义规则", body: leftBody, active: true},
 		paneSpec{title: "规则详情 · " + sel.ID, body: strings.Join(detail, "\n")},
 	)
@@ -1760,11 +1818,11 @@ func (m Model) renderRouteCustomRules(w, h int) string {
 
 func (m Model) renderRouteOutbounds(w, h int) string {
 	leftW := w
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		leftW, _ = splitWidths(w, routeListRatio, 0, 0)
 	}
 	obBtns := renderToolbarWrap(viewportContentWidth(leftW),
-		m.zones.mark("route:add", m.theme.btnPrimary("+ 新增")),
+		m.zones.mark("route:add", m.theme.btnPrimary("+ 新增 n")),
 		m.zones.mark("route:menu", m.theme.btnSecondary("更多操作 a")),
 	)
 	if len(m.outbounds) == 0 {
@@ -1802,7 +1860,7 @@ func (m Model) renderRouteOutbounds(w, h int) string {
 		lines = append(lines, m.zones.mark(fmt.Sprintf("route:row:%d", i), styled))
 	}
 	leftBody := strings.Join(lines, "\n")
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		leftBody = pinBottomInCard(leftBody, obBtns, h, true)
 	} else {
 		leftBody = leftBody + "\n\n" + obBtns
@@ -1818,7 +1876,7 @@ func (m Model) renderRouteOutbounds(w, h int) string {
 		"",
 		m.theme.muted.Render("提示：按 Del 安全删除（凭据不会明文展示）"),
 	}
-	return renderSplitPanes(m.theme, w, h, routeListRatio,
+	return renderRouteSplitPanes(m.theme, w, h, routeListRatio,
 		paneSpec{title: "外部自定义出口", body: leftBody, active: true},
 		paneSpec{title: "出口详情 · " + sel.Tag, body: strings.Join(detail, "\n")},
 	)
@@ -1826,7 +1884,7 @@ func (m Model) renderRouteOutbounds(w, h int) string {
 
 func (m Model) renderRouteTunnelWARP(w, h int) string {
 	leftW, rightW := w, w
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		leftW, rightW = splitWidths(w, routeTunnelRatio, 0, 0)
 	}
 	warpBody := m.theme.muted.Render("未加载 WARP 状态")
@@ -1853,21 +1911,22 @@ func (m Model) renderRouteTunnelWARP(w, h int) string {
 			m.theme.kv("CDN 优选地址", orDash(strings.Join(cf.CDNAddresses, ", "))),
 		}
 		if !hasCloudflaredBackend(m.rawState) {
-			cfLines = append(cfLines, m.theme.warnText.Render("⚠ "+cloudflaredBackendWarning))
+			warnWrapped := wrapTextVisual("⚠ "+cloudflaredBackendWarning, viewportContentWidth(rightW))
+			cfLines = append(cfLines, m.theme.warnText.Render(warnWrapped))
 		}
 		cfLines = append(cfLines, m.theme.muted.Render("启停可在「更多操作 a」切换"))
 		cfBody = strings.Join(cfLines, "\n")
 	}
 	warpBtn := renderToolbarWrap(viewportContentWidth(leftW), m.zones.mark("route:warp", m.theme.btnPrimary("配置 WARP")))
 	cfBtn := renderToolbarWrap(viewportContentWidth(rightW), m.zones.mark("route:tunnel", m.theme.btnSecondary("配置固定隧道")))
-	if w >= wideBreakpoint {
+	if w >= workspaceWideBreakpoint {
 		warpBody = pinBottomInCard(warpBody, warpBtn, h, true)
 		cfBody = pinBottomInCard(cfBody, cfBtn, h, true)
 	} else {
-		warpBody = warpBody + "\n" + warpBtn
-		cfBody = cfBody + "\n" + cfBtn
+		warpBody = warpBody + "\n\n" + warpBtn
+		cfBody = cfBody + "\n\n" + cfBtn
 	}
-	return renderSplitPanes(m.theme, w, h, routeTunnelRatio,
+	return renderRouteSplitPanes(m.theme, w, h, routeTunnelRatio,
 		paneSpec{title: "WARP 出口", body: warpBody, active: true},
 		paneSpec{title: "Cloudflare 固定隧道", body: cfBody},
 	)
