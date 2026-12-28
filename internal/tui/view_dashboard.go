@@ -712,8 +712,8 @@ func (m Model) renderDashboard(w int) string {
 			m.rawState.Routing.ClientProfile.Preset,
 			m.rawState.Routing.ClientProfile.BlockAds,
 		)
-		outputModeText = formatDashboardOutputIPMode(m.rawState.Server.OutputIPMode)
-		clientIPv6Text = formatDashboardClientIPv6(m.rawState.Server.ClientIPv6)
+		outputModeText = displayOutputIPMode(m.rawState.Server.OutputIPMode)
+		clientIPv6Text = displayClientIPv6Mode(m.rawState.Server.ClientIPv6)
 	}
 	subBody := strings.Join([]string{
 		m.theme.kv("订阅服务", subSvc),
@@ -1070,34 +1070,6 @@ func validateOptionalIntRange(label string, minVal, maxVal int) func(string) err
 			return fmt.Errorf("%s必须为 %d–%d 的整数", label, minVal, maxVal)
 		}
 		return nil
-	}
-}
-
-func formatDashboardOutputIPMode(mode string) string {
-	switch state.NormalizeOutputIPMode(mode) {
-	case state.OutputIPModeAuto, "":
-		return "自适应 (auto)"
-	case state.OutputIPModeV4:
-		return "仅 IPv4 (v4)"
-	case state.OutputIPModeV6:
-		return "仅 IPv6 (v6)"
-	case state.OutputIPModeBoth:
-		return "双栈分离 (both)"
-	default:
-		return mode
-	}
-}
-
-func formatDashboardClientIPv6(mode string) string {
-	switch state.NormalizeClientIPv6Mode(mode) {
-	case state.ClientIPv6Auto:
-		return "自适应 (auto)"
-	case state.ClientIPv6True:
-		return "启用 (true)"
-	case state.ClientIPv6False:
-		return "禁用 (false)"
-	default:
-		return mode
 	}
 }
 

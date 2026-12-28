@@ -563,10 +563,18 @@ func newRouteClientOptCommand(opts *Options) *cobra.Command {
 			if hasNetwork || applyNow {
 				var netReq service.ServerNetworkOptions
 				if f.Changed("output-ip-mode") {
-					netReq.OutputIPMode = &outputIPMode
+					norm := state.NormalizeOutputIPMode(outputIPMode)
+					if norm == "" {
+						return app.UsageError("invalid_output_ip_mode", fmt.Sprintf("不支持的 --output-ip-mode 值 %q（支持 auto / v4 / v6 / both）", outputIPMode), nil)
+					}
+					netReq.OutputIPMode = &norm
 				}
 				if f.Changed("client-ipv6") {
-					netReq.ClientIPv6 = &clientIPv6
+					norm := state.NormalizeClientIPv6Mode(clientIPv6)
+					if strings.TrimSpace(clientIPv6) == "" || norm == "" {
+						return app.UsageError("invalid_client_ipv6", fmt.Sprintf("不支持的 --client-ipv6 值 %q（支持 auto / true / false）", clientIPv6), nil)
+					}
+					netReq.ClientIPv6 = &norm
 				}
 				netReq.Apply = applyNow
 				netRes, err = svc.ServerNetworkSet(cmd.Context(), netReq)

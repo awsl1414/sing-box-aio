@@ -1019,7 +1019,42 @@ func (m *Model) applyLogViewportContent() {
 
 var coreLogsLineOptions = []int{120, 300, 500}
 
-const coreLogBarRows = 2 // 刷新按钮行 + 分隔空行
+func (m Model) buildCoreLogsHeader(mainW int, markZones bool) string {
+	curLines := m.effectiveCoreLogsLines()
+	wrapBtnLabel := "原始单行 w"
+	if m.logRawMode {
+		wrapBtnLabel = "精简折行 w"
+	}
+	wrapZone := func(id, s string) string {
+		if markZones {
+			return m.zones.mark(id, s)
+		}
+		return s
+	}
+	logItems := []string{
+		wrapZone("core:logs", m.theme.btnPrimary("刷新日志")),
+		wrapZone("core:logs:wrap", m.theme.btnSecondary(wrapBtnLabel)),
+	}
+	for _, n := range coreLogsLineOptions {
+		label := fmt.Sprintf("%d行", n)
+		var pill string
+		if curLines == n {
+			pill = m.theme.subActive.Render(label)
+		} else {
+			pill = m.theme.subIdle.Render(label)
+		}
+		logItems = append(logItems, wrapZone(fmt.Sprintf("core:logs:lines:%d", n), pill))
+	}
+	contentW := viewportContentWidth(mainW)
+	logBtn := renderToolbarWrap(contentW, logItems...)
+	cliHint := m.theme.muted.Render(truncateVisual("终端实时跟踪：sbaio core logs -f（按 r 刷新当前行数日志）", contentW))
+	return logBtn + "\n" + cliHint
+}
+
+func (m Model) coreLogsBarRows(mainW int) int {
+	header := m.buildCoreLogsHeader(mainW, false)
+	return len(strings.Split(header, "\n")) + 1
+}
 
 func filterFirewallWarnings(warnings []string) []string {
 	var out []string
@@ -1198,29 +1233,11 @@ func (m Model) renderCore(w int) string {
 
 			case coreSubLogs:
 				curLines := m.effectiveCoreLogsLines()
-				wrapBtnLabel := "原始单行 w"
 				logTitle := fmt.Sprintf("运行日志（精简折行 · %d 行 · w 切换原始 · %d%%）", curLines, int(m.logViewport.ScrollPercent()*100))
 				if m.logRawMode {
-					wrapBtnLabel = "精简折行 w"
 					logTitle = fmt.Sprintf("运行日志（原始单行 · %d 行 · w 切换折行 · %d%%）", curLines, int(m.logViewport.ScrollPercent()*100))
 				}
-				logItems := []string{
-					m.zones.mark("core:logs", m.theme.btnPrimary("刷新日志")),
-					m.zones.mark("core:logs:wrap", m.theme.btnSecondary(wrapBtnLabel)),
-				}
-				for _, n := range coreLogsLineOptions {
-					label := fmt.Sprintf("%d行", n)
-					var pill string
-					if curLines == n {
-						pill = m.theme.subActive.Render(label)
-					} else {
-						pill = m.theme.subIdle.Render(label)
-					}
-					logItems = append(logItems, m.zones.mark(fmt.Sprintf("core:logs:lines:%d", n), pill))
-				}
-				logBtn := renderToolbarWrap(viewportContentWidth(mainW), logItems...)
-				cliHint := m.theme.muted.Render(truncateVisual("终端实时跟踪：sbaio core logs -f（按 r 刷新当前行数日志）", viewportContentWidth(mainW)))
-				logHeader := logBtn + "\n" + cliHint
+				logHeader := m.buildCoreLogsHeader(mainW, true)
 				actualBarRows := len(strings.Split(logHeader, "\n")) + 1
 				logH := viewportBoxHeight(mainH, actualBarRows)
 				content := clampLinesCount(m.logViewport.View(), logH)

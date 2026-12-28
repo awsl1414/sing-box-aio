@@ -406,4 +406,41 @@ func TestHelpSpecsV040Alignment(t *testing.T) {
 	}
 }
 
+func TestW3PolishRegressions(t *testing.T) {
+	// P2-3: overlayQRNotice 遇多行持久告警时严格保持总行数不溢出。
+	statePath, svc, _, _ := newTestFixture(t, true)
+	m := NewModel(Options{StatePath: statePath, Service: svc})
+	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = loadSnapshot(t, m)
+	m.setPersistentNotice(noticeWarn, strings.Repeat("检测到外部 nftables policy drop 基链风险，请放行入站端口。", 4))
+	base := strings.Repeat("line\n", 19) + "line"
+	out := m.overlayQRNotice(base, 80)
+	if got, want := len(strings.Split(out, "\n")), len(strings.Split(base, "\n")); got != want {
+		t.Fatalf("overlayQRNotice line count = %d, want %d (overflow!)", got, want)
+	}
+
+	// P2-4: subCopyButtonLabel 在 URI/Base64 预览为空但有订阅 URL 时回退「复制订阅链接 c」。
+	m.subFmt = subFmtURI
+	m.subPreview = ""
+	m.subErr = ""
+	if got := m.subCopyButtonLabel(); got != "复制订阅链接 c" {
+		t.Fatalf("empty preview with subURL label = %q, want 复制订阅链接 c", got)
+	}
+	m.subPreview = "vless://example"
+	if got := m.subCopyButtonLabel(); got != "复制当前内容 c" {
+		t.Fatalf("non-empty URI preview label = %q, want 复制当前内容 c", got)
+	}
+
+	// P2-2: syncViewports 日志高度与 coreLogsBarRows 保持精确同步。
+	m.activeTab = viewCore
+	m.coreSub = coreSubLogs
+	m.syncViewports()
+	ctx := m.layoutContext()
+	coreMetrics := sidebarWorkspaceMetrics(ctx, coreSubLabels[:], "更多操作 a")
+	wantH := viewportBoxHeight(coreMetrics.mainH, m.coreLogsBarRows(coreMetrics.mainW))
+	if gotH := m.logViewport.Height(); gotH != wantH {
+		t.Fatalf("logViewport.Height() = %d, want %d", gotH, wantH)
+	}
+}
+
 func boolPtrForTest(v bool) *bool { return &v }

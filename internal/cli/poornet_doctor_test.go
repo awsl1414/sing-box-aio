@@ -157,6 +157,16 @@ func TestPoorNetCLICommandsAndDetourCycle(t *testing.T) {
 		t.Fatalf("unexpected auto server network state: %+v", st.Server)
 	}
 
+	// 非法参数统一返回 ExitUsage (2)
+	code, _, errOut = env.exec("route", "client-opt", "set", "--output-ip-mode=invalid")
+	if code != app.ExitUsage {
+		t.Fatalf("expected exit code %d for invalid --output-ip-mode, got %d (stderr=%q)", app.ExitUsage, code, errOut)
+	}
+	code, _, errOut = env.exec("route", "client-opt", "set", "--client-ipv6=invalid")
+	if code != app.ExitUsage {
+		t.Fatalf("expected exit code %d for invalid --client-ipv6, got %d (stderr=%q)", app.ExitUsage, code, errOut)
+	}
+
 	// Hysteria2 Brutal 带宽与 ip-mode（人类输出必须打印警告）
 	code, out, errOut = env.exec("proto", "set", "hysteria2", "--up-mbps", "50", "--down-mbps", "200", "--ip-mode", "both")
 	mustOK(t, code, out, errOut, "proto set hysteria2 brutal")

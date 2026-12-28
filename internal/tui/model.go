@@ -1557,7 +1557,7 @@ func (m *Model) syncViewports() {
 	// 内核页面：由统一侧边栏/横排工作区原语计算精确右侧/下方宽高。
 	coreMetrics := sidebarWorkspaceMetrics(ctx, coreSubLabels[:], "更多操作 a")
 	m.logViewport.SetWidth(viewportContentWidth(coreMetrics.mainW))
-	m.logViewport.SetHeight(viewportBoxHeight(coreMetrics.mainH, coreLogBarRows))
+	m.logViewport.SetHeight(viewportBoxHeight(coreMetrics.mainH, m.coreLogsBarRows(coreMetrics.mainW)))
 	if m.logContent != "" {
 		m.applyLogViewportContent()
 	}

@@ -19,36 +19,6 @@ import (
 
 const cloudflaredBackendWarning = "需同时启用 VMess-WS 或 VLESS-HTTPUpgrade+ECH 才会输出客户端隧道节点"
 
-func displayOutputIPModeV040(mode string) string {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "":
-		return "跟随全局"
-	case state.OutputIPModeAuto:
-		return "自适应 (auto)"
-	case state.OutputIPModeV4:
-		return "仅 IPv4"
-	case state.OutputIPModeV6:
-		return "仅 IPv6"
-	case state.OutputIPModeBoth:
-		return "双栈分离"
-	default:
-		return mode
-	}
-}
-
-func displayClientIPv6Mode(raw string) string {
-	switch state.NormalizeClientIPv6Mode(raw) {
-	case state.ClientIPv6Auto:
-		return "自适应 (auto)"
-	case state.ClientIPv6True:
-		return "始终开启"
-	case state.ClientIPv6False:
-		return "始终关闭"
-	default:
-		return orDash(raw)
-	}
-}
-
 // validRuleOutboundOptions 严格对齐 routing.IsValidOutbound，生成指定作用域下的合法出口选项。
 func validRuleOutboundOptions(st *state.State, scope string) []huh.Option[string] {
 	opts := []huh.Option[string]{
@@ -893,7 +863,7 @@ func (m *Model) openServerNetworkForm() tea.Cmd {
 	af := newActiveFormWithOptions(
 		activeFormOptions{
 			title:   "客户端网络策略",
-			context: fmt.Sprintf("当前输出模式: %s · 客户端 IPv6: %s", displayOutputIPModeV040(outputMode), displayClientIPv6Mode(clientIPv6)),
+			context: fmt.Sprintf("当前输出模式: %s · 客户端 IPv6: %s", displayOutputIPMode(outputMode), displayClientIPv6Mode(clientIPv6)),
 			hint:    "此处为全局默认策略；单设备仍可通过订阅 URL 参数 ?ipv6=true|false|auto、?ip_mode=v4|v6|both|auto 显式锁定",
 			helpID:  helpFormRouting,
 			width:   m.width,
@@ -1462,7 +1432,7 @@ func (m Model) renderRouteProfile(w, h int) string {
 		ipStrat = orDash(m.rawState.Routing.IPStrategy)
 		nat64On = m.rawState.Server.NAT64Enabled
 		nat64DNS = orDash(m.rawState.Server.NAT64DNS)
-		outputMode = displayOutputIPModeV040(m.rawState.Server.OutputIPMode)
+		outputMode = displayOutputIPMode(m.rawState.Server.OutputIPMode)
 		clientIPv6Text = displayClientIPv6Mode(m.rawState.Server.ClientIPv6)
 	}
 	nat64Line := boolText(m.theme, nat64On, "已启用", "已禁用")

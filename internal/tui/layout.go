@@ -8,6 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/awsl1414/sing-box-aio/internal/protocol"
+	"github.com/awsl1414/sing-box-aio/internal/state"
 )
 
 var protoDisplayRegistry = protocol.NewRegistry()
@@ -895,14 +896,47 @@ func displayIPMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "":
 		return "跟随全局"
-	case "v4":
+	case state.OutputIPModeAuto:
+		return "自适应 (auto)"
+	case state.OutputIPModeV4:
 		return "仅 IPv4"
-	case "v6":
+	case state.OutputIPModeV6:
 		return "仅 IPv6"
-	case "both":
+	case state.OutputIPModeBoth:
 		return "双栈分离"
 	default:
 		return mode
+	}
+}
+
+func displayOutputIPMode(raw string) string {
+	switch state.NormalizeOutputIPMode(raw) {
+	case state.OutputIPModeAuto:
+		return "自适应 (auto)"
+	case state.OutputIPModeV4:
+		return "仅 IPv4 (v4)"
+	case state.OutputIPModeV6:
+		return "仅 IPv6 (v6)"
+	case state.OutputIPModeBoth:
+		return "双栈分离 (both)"
+	default:
+		if strings.TrimSpace(raw) == "" {
+			return "自适应 (auto)"
+		}
+		return raw
+	}
+}
+
+func displayClientIPv6Mode(raw string) string {
+	switch state.NormalizeClientIPv6Mode(raw) {
+	case state.ClientIPv6Auto:
+		return "自适应 (auto)"
+	case state.ClientIPv6True:
+		return "启用 (true)"
+	case state.ClientIPv6False:
+		return "禁用 (false)"
+	default:
+		return orDash(raw)
 	}
 }
 

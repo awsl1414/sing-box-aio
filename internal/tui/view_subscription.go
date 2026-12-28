@@ -94,7 +94,9 @@ func (m *Model) cycleSubDeviceMode() {
 }
 
 func (m Model) subCopyButtonLabel() string {
-	if m.subFmt == subFmtURI || m.subFmt == subFmtBase64 || strings.TrimSpace(m.subEndpointURL()) == "" {
+	hasPreview := strings.TrimSpace(m.subPreview) != "" && m.subErr == ""
+	hasURL := strings.TrimSpace(m.subEndpointURL()) != ""
+	if ((m.subFmt == subFmtURI || m.subFmt == subFmtBase64) && hasPreview) || !hasURL {
 		return "复制当前内容 c"
 	}
 	return "复制订阅链接 c"
@@ -109,21 +111,6 @@ func displaySubListenAddr(listen string) string {
 		return fmt.Sprintf(":%s（双栈 IPv4/IPv6）", strings.TrimSpace(port))
 	}
 	return trimmed
-}
-
-func displayOutputIPMode(raw string) string {
-	switch state.NormalizeOutputIPMode(raw) {
-	case state.OutputIPModeAuto:
-		return "自适应 (auto)"
-	case state.OutputIPModeV4:
-		return "纯 IPv4 (v4)"
-	case state.OutputIPModeV6:
-		return "纯 IPv6 (v6)"
-	case state.OutputIPModeBoth:
-		return "双栈 (both)"
-	default:
-		return orDash(raw)
-	}
 }
 
 func (m Model) updateSubscription(kp tea.KeyPressMsg, key string) (tea.Model, tea.Cmd) {
@@ -1212,7 +1199,12 @@ func (m Model) overlayQRNotice(rendered string, w int) string {
 	if len(lines) == 0 {
 		return rendered
 	}
-	lines[len(lines)-1] = m.renderNoticeBanner(w)
+	bannerLines := strings.Split(m.renderNoticeBanner(w), "\n")
+	if len(bannerLines) == 0 {
+		return rendered
+	}
+	replaceN := min(len(bannerLines), len(lines))
+	copy(lines[len(lines)-replaceN:], bannerLines[len(bannerLines)-replaceN:])
 	return strings.Join(lines, "\n")
 }
 
