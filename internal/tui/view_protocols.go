@@ -43,18 +43,100 @@ func (m *Model) toggleSelectedProtocol() tea.Cmd {
 	}
 	p := m.protocols[safeIndex(m.protoCursor, len(m.protocols))]
 	if p.Enabled {
-		return m.runAction("正在禁用 "+p.DisplayName+"...", "已禁用 "+p.DisplayName, true, func(ctx context.Context) error {
-			_, err := m.svc.ProtoDisable(ctx, p.Name)
-			return err
+		return m.runApplyAction("正在禁用 "+p.DisplayName+"...", "已禁用 "+p.DisplayName, true, func(ctx context.Context) (*service.ApplyResult, error) {
+			return m.svc.ProtoDisable(ctx, p.Name)
 		})
 	}
 	if !p.Ready {
 		return m.openProtocolReadinessGuide(p)
 	}
-	return m.runAction("正在启用 "+p.DisplayName+"...", "已启用 "+p.DisplayName, true, func(ctx context.Context) error {
-		_, err := m.svc.ProtoEnable(ctx, p.Name, service.ProtoEnableOptions{})
-		return err
+	return m.runApplyAction("正在启用 "+p.DisplayName+"...", "已启用 "+p.DisplayName, true, func(ctx context.Context) (*service.ApplyResult, error) {
+		return m.svc.ProtoEnable(ctx, p.Name, service.ProtoEnableOptions{})
 	})
+}
+
+func (m *Model) findProtocolSummary(name string) (service.ProtocolSummary, bool) {
+	for _, p := range m.protocols {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return service.ProtocolSummary{}, false
+}
+
+func (m *Model) openProtoPortConflictMenu(conflictErr *service.ProtoPortConflictError) tea.Cmd {
+	if conflictErr == nil {
+		return nil
+	}
+	protoName := strings.TrimSpace(conflictErr.Protocol)
+	display := displayBindTarget(protoName)
+	owner := strings.TrimSpace(conflictErr.Owner)
+	if owner == "" {
+		owner = "未知进程或服务"
+	}
+	netLabel := strings.ToUpper(strings.TrimSpace(conflictErr.Network))
+	if netLabel == "" {
+		netLabel = "TCP/UDP"
+	}
+	var descLines []string
+	descLines = append(descLines, fmt.Sprintf("协议 %s 试图监听端口 %d/%s，但已被 %s 占用。", display, conflictErr.Port, netLabel, owner))
+	randomLabel := "使用随机空闲端口并启用"
+	if conflictErr.SuggestedPort > 0 {
+		descLines = append(descLines, fmt.Sprintf("建议空闲端口：%d", conflictErr.SuggestedPort))
+		randomLabel = fmt.Sprintf("使用随机空闲端口（建议端口 %d）并启用", conflictErr.SuggestedPort)
+	}
+	descLines = append(descLines, "未修改任何配置，请选择处理方式：")
+
+	items := []actionItem{
+		{
+			Label: randomLabel,
+			Desc:  "自动避开已占用端口并重新应用生效",
+			Value: "random",
+		},
+		{
+			Label: "手动修改端口",
+			Desc:  "打开该协议编辑表单自定义监听端口",
+			Value: "manual",
+		},
+		{
+			Label: "取消",
+			Desc:  "安全返回，保持当前状态不变",
+			Value: "cancel",
+		},
+	}
+
+	return m.openActionMenu(
+		"协议端口冲突 · "+display,
+		strings.Join(descLines, "\n"),
+		helpProtocols,
+		items,
+		func(m *Model, choice string) tea.Cmd {
+			switch choice {
+			case "random":
+				return m.runApplyAction(
+					"正在为 "+display+" 分配随机空闲端口并启用...",
+					"已为 "+display+" 分配随机空闲端口并启用",
+					true,
+					func(ctx context.Context) (*service.ApplyResult, error) {
+						return m.svc.ProtoEnable(ctx, protoName, service.ProtoEnableOptions{RandomPort: true})
+					},
+				)
+			case "manual":
+				if p, ok := m.findProtocolSummary(protoName); ok {
+					return m.openProtoEditFormWithMode(p, true)
+				}
+				return func() tea.Msg {
+					return actionDoneMsg{
+						summary: "未找到协议 " + display + "，请按 r 刷新后重试",
+						kind:    noticeWarn,
+						refresh: false,
+					}
+				}
+			default:
+				return nil
+			}
+		},
+	)
 }
 
 func (m *Model) openProtocolReadinessGuide(p service.ProtocolSummary) tea.Cmd {
@@ -91,17 +173,30 @@ func (m *Model) openProtocolReadinessGuide(p service.ProtocolSummary) tea.Cmd {
 
 func (m *Model) randomPortSelectedProtocol(p service.ProtocolSummary) tea.Cmd {
 	preferCDN := m.isCDNProtocol(p.Name)
-	return m.runActionMsg("正在为 "+p.DisplayName+" 分配随机空闲端口...", true, func(ctx context.Context) (string, noticeKind, error) {
-		res, err := m.svc.PortSetRandom(ctx, p.Name, preferCDN)
+	tick := m.beginWrite("正在为 "+p.DisplayName+" 分配随机空闲端口...", nil)
+	work := func() tea.Msg {
+		res, err := m.svc.PortSetRandom(context.Background(), p.Name, preferCDN)
 		if err != nil {
-			return "随机分配端口", noticeErr, err
+			return actionDoneMsg{
+				summary: "随机分配端口",
+				kind:    noticeErr,
+				refresh: true,
+				err:     err,
+			}
 		}
 		summary := fmt.Sprintf("已为 %s 分配随机空闲端口 %d", p.DisplayName, res.Port)
-		if len(res.Warnings) > 0 {
-			return summary + " · " + strings.Join(res.Warnings, "; "), noticeWarn, nil
+		text, kind, persistent := joinActionWarnings(summary, res.Warnings)
+		return actionDoneMsg{
+			summary:    text,
+			kind:       kind,
+			refresh:    true,
+			persistent: persistent,
 		}
-		return summary, noticeOK, nil
-	})
+	}
+	if tick != nil {
+		return tea.Batch(tick, work)
+	}
+	return work
 }
 
 func (m Model) protocolContext(p service.ProtocolSummary) string {
@@ -147,10 +242,12 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 		{Label: "编辑端口与参数", Desc: "支持基础设置与可选展开进阶调优", Value: "edit"},
 		{Label: "随机分配空闲端口", Desc: "自动避开本机已占用端口", Value: "random_port"},
 		{Label: "重置连接凭据", Desc: "重新生成密码/密钥（需安全确认）", Value: "reset_cred"},
+		{Label: "重置全部协议凭据", Desc: "一次性重新生成全部协议的密码与密钥（高危，需二次确认）", Value: "reset_all", Danger: true},
 	}
 	if p.Name == "vless_reality" {
 		items = append([]actionItem{
-			{Label: "实测推荐伪装域名 (SNI)", Desc: "本机并发检测 TLSv1.3 + h2 与握手延迟并一键应用", Value: "probe_sni"},
+			{Label: "实测推荐伪装域名 (SNI)", Desc: "本机并发检测内置推荐域名（TLSv1.3 + h2 与握手延迟）", Value: "probe_sni"},
+			{Label: "自定义域名实测 SNI", Desc: "输入自定义域名列表（留空则使用默认推荐列表）", Value: "probe_sni_custom"},
 		}, items...)
 	}
 	if p.Name == "hysteria2" || p.Name == "tuic_v5" {
@@ -178,6 +275,8 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 				return m.openProtoEditForm(p)
 			case "probe_sni":
 				return m.runSNIProbeCmd(p)
+			case "probe_sni_custom":
+				return m.openSNIProbeForm(p)
 			case "random_port":
 				return m.randomPortSelectedProtocol(p)
 			case "reset_cred":
@@ -190,9 +289,31 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 					helpFormProtocol,
 					false,
 					func(m *Model) tea.Cmd {
-						return m.runAction("正在重置 "+p.DisplayName+" 凭据...", "已重置 "+p.DisplayName+" 凭据", true, func(ctx context.Context) error {
-							_, err := m.svc.ProtoResetUUID(ctx, p.Name)
-							return err
+						return m.runActionWarnings("正在重置 "+p.DisplayName+" 凭据...", "已重置 "+p.DisplayName+" 凭据", true, func(ctx context.Context) ([]string, error) {
+							res, err := m.svc.ProtoResetUUID(ctx, p.Name)
+							if err != nil || res == nil || res.Apply == nil {
+								return nil, err
+							}
+							return res.Apply.Warnings, nil
+						})
+					},
+				)
+			case "reset_all":
+				return m.openConfirmDialogWithContext(
+					"确认重置全部协议凭据？",
+					m.protocolContext(p),
+					"高危操作：将一次性重新生成全部 8 个协议的 UUID/密码/密钥，所有既有客户端订阅均会立即失效，需重新拉取订阅。",
+					"确认全部重置",
+					"取消",
+					helpFormProtocol,
+					false,
+					func(m *Model) tea.Cmd {
+						return m.runActionWarnings("正在重置全部协议凭据...", "已重置全部协议凭据", true, func(ctx context.Context) ([]string, error) {
+							res, err := m.svc.ProtoResetAll(ctx)
+							if err != nil || res == nil || res.Apply == nil {
+								return nil, err
+							}
+							return res.Apply.Warnings, nil
 						})
 					},
 				)
@@ -207,12 +328,59 @@ func (m *Model) openProtocolActionMenu(p service.ProtocolSummary) tea.Cmd {
 	)
 }
 
+func (m *Model) openSNIProbeForm(p service.ProtocolSummary) tea.Cmd {
+	domainsStr := ""
+	af := newActiveFormWithOptions(
+		activeFormOptions{
+			title:   "实测伪装域名 (SNI) · " + p.DisplayName,
+			context: m.protocolContext(p),
+			hint:    "留空使用默认内置推荐域名列表；也可输入逗号或空格分隔的自定义域名",
+			helpID:  helpFormProtocol,
+			width:   m.width,
+			isDark:  m.hasDarkBg,
+			onSubmit: func(m *Model) tea.Cmd {
+				return m.runSNIProbeCmdWithDomains(p, splitProbeDomains(domainsStr))
+			},
+		},
+		newFormGroup(
+			huh.NewInput().
+				Title("自定义探测域名列表（可选）").
+				Placeholder("留空使用默认列表；例如 learn.microsoft.com, www.cloudflare.com").
+				Value(&domainsStr),
+		),
+	)
+	return m.openForm(af)
+}
+
+func splitProbeDomains(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == '；' || r == ' ' || r == '\t' || r == '\n'
+	})
+	if len(parts) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func (m *Model) runSNIProbeCmd(p service.ProtocolSummary) tea.Cmd {
+	return m.runSNIProbeCmdWithDomains(p, nil)
+}
+
+func (m *Model) runSNIProbeCmdWithDomains(p service.ProtocolSummary, domains []string) tea.Cmd {
 	tick := m.beginRead("正在实测推荐伪装域名 (SNI)...")
 	svc := m.svc
 	display := p.DisplayName
 	work := func() tea.Msg {
-		results, err := svc.CheckRealitySNI(context.Background(), nil)
+		results, err := svc.CheckRealitySNI(context.Background(), domains)
 		return sniProbeLoadedMsg{protoDisplay: display, results: results, err: err}
 	}
 	if tick != nil {
@@ -289,21 +457,14 @@ func (m *Model) openSNIProbeResultMenu(protoDisplay string, results []sys.SNIPro
 				}
 			}
 			host := r.Host
-			return m.runActionMsg(
+			return m.runApplyAction(
 				"正在应用伪装域名 "+host+"...",
+				fmt.Sprintf("已将 VLESS-Reality 伪装域名切换为 %s 并重载生效", host),
 				true,
-				func(ctx context.Context) (string, noticeKind, error) {
-					res, err := m.svc.ProtoSet(ctx, "vless_reality", service.ProtoSetOptions{
+				func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.ProtoSet(ctx, "vless_reality", service.ProtoSetOptions{
 						SNI: &host,
 					})
-					if err != nil {
-						return "应用伪装域名 " + host, noticeErr, err
-					}
-					summary := fmt.Sprintf("已将 VLESS-Reality 伪装域名切换为 %s 并重载生效", host)
-					if res != nil && len(res.Warnings) > 0 {
-						return summary + " · " + strings.Join(res.Warnings, "; "), noticeWarn, nil
-					}
-					return summary, noticeOK, nil
 				},
 			)
 		},
@@ -442,6 +603,7 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 		huh.NewInput().Title("监听端口").Value(&portStr).Validate(validateRequiredPort),
 	}
 	var advancedFields []huh.Field
+	var extraGroups []*huh.Group
 
 	switch p.Name {
 	case "vless_reality":
@@ -461,18 +623,28 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 				huh.NewOption("salamander（跨客户端混淆）", "salamander"),
 				huh.NewOption("gecko（仅 sing-box 1.14+，Clash/Mihomo 不支持）", "gecko"),
 			).Value(&obfsType),
-			huh.NewInput().Title("混淆密码").EchoMode(huh.EchoModePassword).Value(&obfsPass),
-			huh.NewInput().Title("gecko 最小包长（留空或 0 使用默认）").Value(&obfsMinStr).Validate(validateOptionalInt("gecko 最小包长", 0)),
-			huh.NewInput().Title("gecko 最大包长（留空或 0 使用默认）").Value(&obfsMaxStr).Validate(validateOptionalInt("gecko 最大包长", 0)),
 			huh.NewInput().Title("端口跳跃最大间隔（如 60s）").Value(&hopMax),
 			huh.NewSelect[string]().Title("拥塞控制档位 (BBR)").Options(
 				huh.NewOption("standard（均衡）", "standard"),
 				huh.NewOption("aggressive（激进）", "aggressive"),
 				huh.NewOption("conservative（保守）", "conservative"),
 			).Value(&bbrProfile),
-			huh.NewInput().Title("Brutal 上行带宽 Mbps（0 为关闭，勿超实测瓶颈）").Value(&upMbpsStr).Validate(validateOptionalInt("上行带宽", 0)),
-			huh.NewInput().Title("Brutal 下行带宽 Mbps（0 为关闭，高丢包会增加流量消耗）").Value(&downMbpsStr).Validate(validateOptionalInt("下行带宽", 0)),
+			huh.NewInput().Title("客户端上行带宽 Mbps（服务端自动互换为下行；0 为关闭，须与下行成对配置）").Value(&upMbpsStr).Validate(validateOptionalInt("客户端上行带宽", 0)),
+			huh.NewInput().Title("客户端下行带宽 Mbps（服务端自动互换为上行；0 为关闭，须与上行成对配置）").Value(&downMbpsStr).Validate(validateOptionalInt("客户端下行带宽", 0)),
 			ipModeField(),
+		)
+		extraGroups = append(extraGroups,
+			newFormGroup(
+				huh.NewInput().Title("混淆密码").EchoMode(huh.EchoModePassword).Value(&obfsPass),
+			).Title("混淆密码参数").WithHideFunc(func() bool {
+				return !showAdvanced || strings.TrimSpace(obfsType) == ""
+			}),
+			newFormGroup(
+				huh.NewInput().Title("gecko 最小包长（留空或 0 使用默认）").Value(&obfsMinStr).Validate(validateOptionalInt("gecko 最小包长", 0)),
+				huh.NewInput().Title("gecko 最大包长（留空或 0 使用默认，须 >= 最小包长）").Value(&obfsMaxStr).Validate(validateOptionalInt("gecko 最大包长", 0)),
+			).Title("gecko 混淆包长区间").WithHideFunc(func() bool {
+				return !showAdvanced || strings.TrimSpace(obfsType) != "gecko"
+			}),
 		)
 	case "anytls":
 		basicFields = append(basicFields,
@@ -502,11 +674,20 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 			huh.NewInput().Title("用户 ID (UUID)").Value(&uuid),
 			huh.NewInput().Title("WebSocket 路径").Value(&path),
 			newConfirmField("启用 TLS 加密", "开启", "关闭", &tlsOn),
-			huh.NewSelect[string]().Title("证书引用（启用 TLS 时必填）").Options(m.certRefSelectOptions(true, certRef)...).Value(&certRef),
 			huh.NewInput().Title("CDN 伪装域名 (Host，直连 TLS 可留空)").Value(&cdnHost),
 		)
+		extraGroups = append(extraGroups,
+			newFormGroup(
+				huh.NewSelect[string]().Title("证书引用（启用 TLS 时必填）").Options(m.certRefSelectOptions(true, certRef)...).Value(&certRef),
+			).Title("TLS 证书引用").WithHideFunc(func() bool {
+				return !tlsOn
+			}),
+		)
 		advancedFields = append(advancedFields,
-			huh.NewInput().Title("CDN 优选地址（逗号分隔，留空清空）").Value(&cdnAddrs),
+			huh.NewInput().
+				Title("CDN 优选地址（逗号分隔，留空清空）").
+				Description("留空优选地址且填写 CDN 域名时，客户端自动回退使用 CDN 域名连接，且 CDN 节点自动省略源站证书钉扎").
+				Value(&cdnAddrs),
 		)
 	case "naive":
 		if strings.TrimSpace(certRef) == "" || strings.TrimSpace(certRef) == "self_signed" {
@@ -523,10 +704,17 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 			newConfirmField("启用 QUIC (HTTP/3)", "开启", "关闭", &quicOn),
 		)
 	case "shadowtls_ss2022":
+		if strings.TrimSpace(ssMethod) == "" {
+			ssMethod = "2022-blake3-aes-128-gcm"
+		}
 		basicFields = append(basicFields,
 			huh.NewInput().Title("伪装域名 (SNI)").Value(&sni),
 			huh.NewInput().Title("ShadowTLS 密码").EchoMode(huh.EchoModePassword).Value(&stlsPassword),
-			huh.NewInput().Title("SS-2022 加密方法").Value(&ssMethod),
+			huh.NewSelect[string]().Title("SS-2022 加密方法").Options(
+				huh.NewOption("2022-blake3-aes-128-gcm", "2022-blake3-aes-128-gcm"),
+				huh.NewOption("2022-blake3-aes-256-gcm", "2022-blake3-aes-256-gcm"),
+				huh.NewOption("2022-blake3-chacha20-poly1305", "2022-blake3-chacha20-poly1305"),
+			).Value(&ssMethod),
 			huh.NewInput().Title("SS-2022 密码").EchoMode(huh.EchoModePassword).Value(&ssPassword),
 		)
 		advancedFields = append(advancedFields, ipModeField())
@@ -541,12 +729,15 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 		basicFields = append(basicFields,
 			huh.NewInput().Title("用户 ID (UUID)").Value(&uuid),
 			huh.NewInput().Title("HTTPUpgrade 路径").Value(&path),
-			huh.NewSelect[string]().Title("证书引用（必填，不回退自签）").Options(m.certRefSelectOptions(true, certRef)...).Value(&certRef),
+			huh.NewSelect[string]().Title("证书引用（必填；可选 self_signed 或真实域名证书）").Options(m.certRefSelectOptions(true, certRef)...).Value(&certRef),
 			huh.NewInput().Title("CDN 伪装域名 (Host，可选)").Value(&cdnHost),
 		)
 		advancedFields = append(advancedFields,
 			newConfirmField("启用 ECH 加密客户端问候（完整需 sing-box 1.14+）", "开启", "关闭", &echOn),
-			huh.NewInput().Title("CDN 优选地址（逗号分隔，留空清空）").Value(&cdnAddrs),
+			huh.NewInput().
+				Title("CDN 优选地址（逗号分隔，留空清空）").
+				Description("留空优选地址且填写 CDN 域名时，客户端自动回退使用 CDN 域名连接，且 CDN 节点自动省略源站证书钉扎").
+				Value(&cdnAddrs),
 		)
 	}
 
@@ -562,6 +753,7 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 			return !showAdvanced
 		}))
 	}
+	groups = append(groups, extraGroups...)
 
 	formTitle := "编辑协议参数 · " + p.DisplayName
 	formHint := "提交后将自动检查配置合法性并同步防火墙端口，失败自动回滚"
@@ -594,6 +786,10 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 					downVal, _ := strconv.Atoi(strings.TrimSpace(downMbpsStr))
 					minPkt, _ := strconv.Atoi(strings.TrimSpace(obfsMinStr))
 					maxPkt, _ := strconv.Atoi(strings.TrimSpace(obfsMaxStr))
+					if errMsg := validateHysteria2FormParams(upVal, downVal, obfsType, minPkt, maxPkt); errMsg != "" {
+						m.setPersistentNotice(noticeErr, errMsg)
+						return nil
+					}
 					opts.Password = &password
 					opts.CertRef = &certRef
 					opts.ObfsType = &obfsType
@@ -644,21 +840,12 @@ func (m *Model) openProtoEditFormWithMode(p service.ProtocolSummary, enableOnSub
 				}
 				loadingMsg := "正在更新 " + p.DisplayName + "..."
 				okMsg := "已更新 " + p.DisplayName + " 参数"
-				errLabel := "更新 " + p.DisplayName
 				if enableOnSubmit {
 					loadingMsg = "正在配置并启用 " + p.DisplayName + "..."
 					okMsg = "已配置并启用 " + p.DisplayName
-					errLabel = "配置并启用 " + p.DisplayName
 				}
-				return m.runActionMsg(loadingMsg, true, func(ctx context.Context) (string, noticeKind, error) {
-					res, err := m.svc.ProtoSet(ctx, p.Name, opts)
-					if err != nil {
-						return errLabel, noticeErr, err
-					}
-					if res != nil && len(res.Warnings) > 0 {
-						return okMsg + " · " + strings.Join(res.Warnings, "; "), noticeWarn, nil
-					}
-					return okMsg, noticeOK, nil
+				return m.runApplyAction(loadingMsg, okMsg, true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.ProtoSet(ctx, p.Name, opts)
 				})
 			},
 		},
@@ -685,9 +872,8 @@ func (m *Model) openPortHopAddForm(p service.ProtocolSummary) tea.Cmd {
 			width:   m.width,
 			isDark:  m.hasDarkBg,
 			onSubmit: func(m *Model) tea.Cmd {
-				return m.runAction("正在添加端口...", "已添加跳跃/复用端口 "+spec, true, func(ctx context.Context) error {
-					_, err := m.svc.PortHopAdd(ctx, p.Name, spec)
-					return err
+				return m.runApplyAction("正在添加端口...", "已添加跳跃/复用端口 "+spec, true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.PortHopAdd(ctx, p.Name, spec)
 				})
 			},
 		},
@@ -712,9 +898,8 @@ func (m *Model) openPortHopDelForm(p service.ProtocolSummary) tea.Cmd {
 			width:   m.width,
 			isDark:  m.hasDarkBg,
 			onSubmit: func(m *Model) tea.Cmd {
-				return m.runAction("正在移除端口...", "已移除跳跃/复用端口 "+spec, true, func(ctx context.Context) error {
-					_, err := m.svc.PortHopDel(ctx, p.Name, spec)
-					return err
+				return m.runApplyAction("正在移除端口...", "已移除跳跃/复用端口 "+spec, true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.PortHopDel(ctx, p.Name, spec)
 				})
 			},
 		},
@@ -831,6 +1016,12 @@ func (m Model) renderProtocols(w int) string {
 	} else if len(sel.ExtraPorts) > 0 {
 		detailLines = append(detailLines, m.theme.kv("复用端口", service.FormatExtraPorts(sel.ExtraPorts)))
 	}
+	detailW := w
+	if w >= wideBreakpoint {
+		_, detailW = splitWidths(w, protoLeftRatio, 0, 0)
+	}
+	detailInnerW := viewportContentWidth(detailW)
+	detailValW := max(detailInnerW-12, 16)
 	if m.rawState != nil {
 		pr := m.rawState.Protocols
 		switch sel.Name {
@@ -842,7 +1033,7 @@ func (m Model) renderProtocols(w int) string {
 		case "hysteria2":
 			brutal := "关闭（使用 BBR 拥塞档位）"
 			if pr.Hysteria2.UpMbps > 0 && pr.Hysteria2.DownMbps > 0 {
-				brutal = fmt.Sprintf("上行 %d Mbps / 下行 %d Mbps", pr.Hysteria2.UpMbps, pr.Hysteria2.DownMbps)
+				brutal = fmt.Sprintf("客户端上行 %d Mbps / 客户端下行 %d Mbps（服务端自动互换）", pr.Hysteria2.UpMbps, pr.Hysteria2.DownMbps)
 			}
 			obfsLabel := orDash(pr.Hysteria2.Obfs.Type)
 			if obfsLabel == "-" {
@@ -850,9 +1041,16 @@ func (m Model) renderProtocols(w int) string {
 			}
 			detailLines = append(detailLines,
 				m.theme.kv("流量混淆", obfsLabel),
+			)
+			if strings.TrimSpace(pr.Hysteria2.Obfs.Type) == "gecko" {
+				detailLines = append(detailLines,
+					m.theme.kv("gecko 包长区间", formatGeckoPacketRange(pr.Hysteria2.Obfs.MinPacketSize, pr.Hysteria2.Obfs.MaxPacketSize)),
+				)
+			}
+			detailLines = append(detailLines,
 				m.theme.kv("跳跃间隔", orDash(pr.Hysteria2.HopIntervalMax)),
 				m.theme.kv("拥塞档位", orDash(pr.Hysteria2.BBRProfile)),
-				m.theme.kv("Brutal 带宽", brutal),
+				m.theme.kv("Brutal 带宽", wrapTextVisual(brutal, detailValW)),
 				m.theme.kv("节点 IP 策略", displayIPMode(pr.Hysteria2.IPMode)),
 			)
 		case "anytls":
@@ -864,6 +1062,7 @@ func (m Model) renderProtocols(w int) string {
 				m.theme.kv("路径 / TLS", fmt.Sprintf("%s / %s", orDash(pr.VMessWS.Path), boolLabel(pr.VMessWS.TLS))),
 				m.theme.kv("CDN 域名", orDash(pr.VMessWS.CDNHost)),
 				m.theme.kv("CDN 优选地址", orDash(strings.Join(pr.VMessWS.CDNAddresses, ", "))),
+				m.theme.muted.Render(wrapTextVisual("提示：留空优选地址且填写 CDN 域名时自动回退使用 CDN 域名连接，且 CDN 节点自动省略源站证书钉扎", detailInnerW)),
 			)
 		case "naive":
 			detailLines = append(detailLines, m.theme.kv("QUIC (H3)", boolText(m.theme, pr.Naive.QUIC, "已启用", "已禁用")))
@@ -878,21 +1077,16 @@ func (m Model) renderProtocols(w int) string {
 				m.theme.kv("路径 / ECH", fmt.Sprintf("%s / %s", orDash(pr.VLESSHTTPUpgradeECH.Path), boolLabel(pr.VLESSHTTPUpgradeECH.ECHEnabled))),
 				m.theme.kv("CDN 域名", orDash(pr.VLESSHTTPUpgradeECH.CDNHost)),
 				m.theme.kv("CDN 优选地址", orDash(strings.Join(pr.VLESSHTTPUpgradeECH.CDNAddresses, ", "))),
+				m.theme.muted.Render(wrapTextVisual("提示：留空优选地址且填写 CDN 域名时自动回退使用 CDN 域名连接，且 CDN 节点自动省略源站证书钉扎", detailInnerW)),
 			)
 		}
 	}
-	detailW := w
-	if w >= wideBreakpoint {
-		_, detailW = splitWidths(w, protoLeftRatio, 0, 0)
-	}
-	detailValW := max(viewportContentWidth(detailW)-12, 16)
 	if len(sel.ClientSupport) > 0 {
 		detailLines = append(detailLines, m.theme.kv("客户端兼容", wrapTextVisual(strings.Join(sel.ClientSupport, " / "), detailValW)))
 	}
 	if strings.TrimSpace(sel.CompatNote) != "" {
-		detailLines = append(detailLines, m.theme.warnText.Render(wrapTextVisual("兼容提示："+sel.CompatNote, viewportContentWidth(detailW))))
+		detailLines = append(detailLines, m.theme.warnText.Render(wrapTextVisual("兼容提示："+sel.CompatNote, detailInnerW)))
 	}
-	detailInnerW := viewportContentWidth(detailW)
 	if len(sel.Checks) > 0 {
 		detailLines = append(detailLines, "", m.theme.tableHead.Render("启用条件"))
 		for _, ck := range sel.Checks {
@@ -939,5 +1133,28 @@ func (m Model) isCDNProtocol(name string) bool {
 			len(m.rawState.Protocols.VMessWS.CDNAddresses) > 0
 	default:
 		return false
+	}
+}
+
+func validateHysteria2FormParams(upMbps, downMbps int, obfsType string, minPkt, maxPkt int) string {
+	if (upMbps > 0) != (downMbps > 0) {
+		return "Hysteria-2 Brutal 带宽必须成对配置：客户端上行与下行须同时为 0 或同时 > 0"
+	}
+	if strings.TrimSpace(obfsType) == "gecko" && minPkt > 0 && maxPkt > 0 && minPkt > maxPkt {
+		return fmt.Sprintf("gecko 混淆最小包长（%d）不能大于最大包长（%d）", minPkt, maxPkt)
+	}
+	return ""
+}
+
+func formatGeckoPacketRange(minPkt, maxPkt int) string {
+	switch {
+	case minPkt > 0 && maxPkt > 0:
+		return fmt.Sprintf("%d–%d 字节", minPkt, maxPkt)
+	case minPkt > 0:
+		return fmt.Sprintf("最小 %d 字节 / 最大默认", minPkt)
+	case maxPkt > 0:
+		return fmt.Sprintf("最小默认 / 最大 %d 字节", maxPkt)
+	default:
+		return "默认区间"
 	}
 }

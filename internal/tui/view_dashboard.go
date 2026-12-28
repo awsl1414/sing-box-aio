@@ -183,7 +183,7 @@ func (m *Model) openDoctorForm() tea.Cmd {
 		newFormGroup(
 			huh.NewInput().Title("对端域名或 IP（可选）").Placeholder("例如 1.1.1.1 或 example.com").Value(&peer),
 			huh.NewInput().Title("检测端口").Placeholder("443").Value(&portStr).Validate(validateOptionalPort),
-			huh.NewInput().Title("探测次数（1–50）").Placeholder("10").Value(&countStr).Validate(validateOptionalInt("探测次数", 1)),
+			huh.NewInput().Title("探测次数（1–50）").Placeholder("10").Value(&countStr).Validate(validateOptionalIntRange("探测次数", 1, 50)),
 		),
 	)
 	return m.openForm(af)
@@ -193,10 +193,25 @@ func (m *Model) runInitCmd(opts service.InitOptions) tea.Cmd {
 	return m.runInitCmdWithNotes(opts, nil)
 }
 
+func initProgressLabel(opts service.InitOptions) string {
+	if opts.Force {
+		return "正在执行重新部署…"
+	}
+	if strings.TrimSpace(opts.HostnameTag) != "" ||
+		strings.TrimSpace(opts.SelfSignSNI) != "" ||
+		opts.VLESSPort > 0 || opts.HY2Port > 0 || opts.AnyTLSPort > 0 || opts.SubPort > 0 ||
+		opts.DisableSubServer || opts.DisableNAT64 || strings.TrimSpace(opts.NAT64DNS) != "" ||
+		opts.SkipCoreInstall || strings.TrimSpace(opts.CoreVersion) != "" || opts.CoreBeta ||
+		(opts.EnableKTLS != nil && *opts.EnableKTLS) || strings.TrimSpace(opts.ConfigPath) != "" {
+		return "正在执行自定义部署…"
+	}
+	return "正在执行一键部署…"
+}
+
 func (m *Model) runInitCmdWithNotes(opts service.InitOptions, preWarnings []string) tea.Cmd {
 	steps := make([]string, len(service.InitProgressSteps))
 	copy(steps, service.InitProgressSteps[:])
-	tick := m.beginWrite("正在执行一键部署…", steps)
+	tick := m.beginWrite(initProgressLabel(opts), steps)
 	ch := make(chan service.ProgressEvent, progressChanBufSize)
 	m.progressCh = ch
 	svc := m.svc
@@ -251,7 +266,11 @@ func (m *Model) openInitForm() tea.Cmd {
 	subPort := ""
 	enableNAT64 := true
 	nat64DNS := ""
-	forceOverwrite := !m.uninitialized
+	coreVersion := ""
+	coreBeta := false
+	enableKTLS := false
+	configPath := ""
+	forceOverwrite := false
 
 	groups := []*huh.Group{
 		newFormGroup(
@@ -261,7 +280,7 @@ func (m *Model) openInitForm() tea.Cmd {
 				Value(&hostname),
 			newConfirmField("自动下载并安装 sing-box 程序", "安装", "跳过", &autoInstallCore),
 			newConfirmField("开启手机/电脑订阅链接服务", "开启", "不开启", &enableSubServer),
-			newConfirmField("是否调整高级选项？（伪装域名 / 监听端口 / IPv6 兼容）", "展开高级", "直接开始", &showAdvanced),
+			newConfirmField("是否调整高级选项？（伪装域名 / 监听端口 / 内核 / IPv6 兼容）", "展开高级", "直接开始", &showAdvanced),
 		).Title("第 1 步 · 基础设置"),
 		newFormGroup(
 			huh.NewInput().
@@ -288,6 +307,16 @@ func (m *Model) openInitForm() tea.Cmd {
 				Placeholder("留空自动分配随机高端口").
 				Value(&subPort).
 				Validate(validateOptionalPort),
+			huh.NewInput().
+				Title("指定 sing-box 内核版本（选填）").
+				Placeholder("留空安装最新稳定版，如 1.14.0").
+				Value(&coreVersion),
+			newConfirmField("允许安装预发布测试版 (beta)", "允许 beta", "仅稳定版", &coreBeta),
+			newConfirmField("启用内核 kTLS 高速传输（默认关闭）", "启用", "默认关闭", &enableKTLS),
+			huh.NewInput().
+				Title("自定义配置文件路径（选填）").
+				Placeholder("留空使用默认路径").
+				Value(&configPath),
 			newConfirmField("纯 IPv6 服务器自动开启兼容模式 (NAT64)", "开启", "关闭", &enableNAT64),
 		).Title("第 2 步 · 高级选项").WithHideFunc(func() bool {
 			return !showAdvanced
@@ -302,10 +331,10 @@ func (m *Model) openInitForm() tea.Cmd {
 		}),
 	}
 
-	// 仅在已初始化态展示覆盖选项，未初始化态彻底隐藏。
+	// 仅在已初始化态展示覆盖选项，未初始化态彻底隐藏；默认安全取消，禁止默认覆盖。
 	if !m.uninitialized {
 		groups = append(groups, newFormGroup(
-			newConfirmField("覆盖现有配置重新部署", "覆盖部署", "保留取消", &forceOverwrite),
+			newConfirmField("覆盖现有配置重新部署（默认取消以保护现有节点）", "覆盖部署", "保留取消", &forceOverwrite),
 		).Title("重新部署确认"))
 	}
 
@@ -317,13 +346,22 @@ func (m *Model) openInitForm() tea.Cmd {
 			width:  m.width,
 			isDark: m.hasDarkBg,
 			onSubmit: func(m *Model) tea.Cmd {
+				if !m.uninitialized && !forceOverwrite {
+					m.setNotice(noticeOK, "已取消重新部署，保留现有配置")
+					return m.clearNoticeLater()
+				}
+				ktlsVal := enableKTLS
 				opts := service.InitOptions{
 					Force:            !m.uninitialized && forceOverwrite,
 					HostnameTag:      strings.TrimSpace(hostname),
 					SelfSignSNI:      strings.TrimSpace(sni),
+					CoreVersion:      strings.TrimSpace(coreVersion),
+					CoreBeta:         coreBeta,
+					ConfigPath:       strings.TrimSpace(configPath),
 					DisableSubServer: !enableSubServer,
 					NAT64DNS:         strings.TrimSpace(nat64DNS),
 					DisableNAT64:     !enableNAT64,
+					EnableKTLS:       &ktlsVal,
 					SkipCoreInstall:  !autoInstallCore,
 				}
 				if p, err := strconv.Atoi(strings.TrimSpace(vlessPort)); err == nil && p > 0 {
@@ -533,7 +571,13 @@ func (m Model) renderDashboard(w int) string {
 	}
 
 	if len(st.Warnings) > 0 {
-		bottomCards = append(bottomCards, m.theme.renderCard("系统提示", strings.Join(st.Warnings, "\n"), w, false))
+		warnWrapW := max(w-cardHorizChrome, 20)
+		warnLines := make([]string, 0, len(st.Warnings)+1)
+		warnLines = append(warnLines, "⚠ 宿主机与防火墙告警（持久显示）")
+		for _, warn := range st.Warnings {
+			warnLines = append(warnLines, wrapTextVisual("• "+warn, warnWrapW))
+		}
+		topBanners = append(topBanners, m.theme.bannerWarn.Width(max(w, 20)).Render(strings.Join(warnLines, "\n")))
 	}
 	if m.doctorReport != nil {
 		bottomCards = append(bottomCards, m.renderDoctorCard(w))
@@ -546,14 +590,19 @@ func (m Model) renderDashboard(w int) string {
 		dnsLabel := orDash(st.NAT64DNS)
 		nat64Text = m.theme.okText.Render("已启用") + " (" + dnsLabel + ")"
 	}
+	ktlsEnabled := m.rawState != nil && m.rawState.Server.KTLSEnabled
+	fwText := orDash(st.FirewallBackend)
+	if hasNFTDropWarning(st.Warnings) {
+		fwText += " " + m.theme.warnText.Render("⚠ 存在 policy drop 链")
+	}
 	hostBody := strings.Join([]string{
 		m.theme.kv("系统", formatOSDisplay(st.Host.OSName, st.Host.OSVersion)),
 		m.theme.kv("IPv4", orDash(st.Host.PublicIPv4)),
 		m.theme.kv("IPv6", orDash(st.Host.PublicIPv6)),
 		m.theme.kv("归属地", orDash(geoText)),
 		m.theme.kv("IPv6 兼容", nat64Text),
-		m.theme.kv("高速传输", boolText(m.theme, st.Host.KTLSSupported, "支持 (kTLS)", "不支持")),
-		m.theme.kv("防火墙", orDash(st.FirewallBackend)),
+		m.theme.kv("高速传输", formatKTLSStatus(m.theme, st.Host.KTLSSupported, ktlsEnabled)),
+		m.theme.kv("防火墙", fwText),
 	}, "\n")
 
 	svcBadge := m.theme.statusBadge("stop", "已停止")
@@ -656,15 +705,21 @@ func (m Model) renderDashboard(w int) string {
 		}
 	}
 	tierText := "-"
+	outputModeText := "-"
+	clientIPv6Text := "-"
 	if m.rawState != nil {
 		tierText = displayRoutingTierSummary(
 			m.rawState.Routing.ClientProfile.Preset,
 			m.rawState.Routing.ClientProfile.BlockAds,
 		)
+		outputModeText = formatDashboardOutputIPMode(m.rawState.Server.OutputIPMode)
+		clientIPv6Text = formatDashboardClientIPv6(m.rawState.Server.ClientIPv6)
 	}
 	subBody := strings.Join([]string{
 		m.theme.kv("订阅服务", subSvc),
 		m.theme.kv("分流档位", m.theme.accent.Render(tierText)),
+		m.theme.kv("客户端网络", fmt.Sprintf("输出 %s · IPv6 %s", outputModeText, clientIPv6Text)),
+		m.theme.kv("设备覆盖", m.theme.muted.Render("支持按设备 ?ipv6= / ?ip_mode= 覆盖")),
 		m.theme.kv("监听/安全", fmt.Sprintf("%s (%s)", orDash(st.Subscription.Listen), displayTLSMode(st.Subscription.TLSMode))),
 		m.theme.kv("通用链接", subURLDisplay),
 		m.theme.kv("远端推送", fmt.Sprintf("GitLab %s · Telegram %s", boolText(m.theme, st.Subscription.GitLabEnabled, "已启用", "已禁用"), boolText(m.theme, st.Subscription.TelegramEnabled, "已启用", "已禁用"))),
@@ -892,7 +947,7 @@ func (m Model) renderDashboardInitSuccess(w int) string {
 	if res.Result != nil && len(res.Result.EnabledProtocols) > 0 {
 		infoLines = append(infoLines, m.theme.tableHead.Render("已启用主力协议"))
 		for _, protoName := range res.Result.EnabledProtocols {
-			label := friendlyProtocolName(protoName)
+			label := displayBindTarget(protoName)
 			port := m.resolveProtocolPort(protoName)
 			if port > 0 {
 				infoLines = append(infoLines, fmt.Sprintf("  • %s  %s",
@@ -913,7 +968,7 @@ func (m Model) renderDashboardInitSuccess(w int) string {
 	}
 
 	if res.Result != nil && len(res.Result.Warnings) > 0 {
-		warnLines := []string{"⚠ 端口调整与注意事项"}
+		warnLines := []string{"⚠ 部署注意事项与告警"}
 		for _, warn := range res.Result.Warnings {
 			warnLines = append(warnLines, "• "+warn)
 		}
@@ -1004,27 +1059,66 @@ func (m Model) resolveProtocolPort(name string) int {
 	return 0
 }
 
-func friendlyProtocolName(name string) string {
-	switch name {
-	case "vless_reality":
-		return "VLESS-Reality（推荐主力）"
-	case "hysteria2":
-		return "Hysteria-2（高速抗丢包）"
-	case "anytls":
-		return "AnyTLS（低特征直连）"
-	case "tuic_v5":
-		return "TUIC-v5"
-	case "vmess_ws":
-		return "VMess-WS(TLS)"
-	case "naive":
-		return "NaiveProxy"
-	case "shadowtls_ss2022":
-		return "ShadowTLS v3 + SS2022"
-	case "vless_httpupgrade_ech":
-		return "VLESS-HTTPUpgrade + ECH"
-	default:
-		return name
+func validateOptionalIntRange(label string, minVal, maxVal int) func(string) error {
+	return func(s string) error {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			return nil
+		}
+		v, err := strconv.Atoi(trimmed)
+		if err != nil || v < minVal || v > maxVal {
+			return fmt.Errorf("%s必须为 %d–%d 的整数", label, minVal, maxVal)
+		}
+		return nil
 	}
+}
+
+func formatDashboardOutputIPMode(mode string) string {
+	switch state.NormalizeOutputIPMode(mode) {
+	case state.OutputIPModeAuto, "":
+		return "自适应 (auto)"
+	case state.OutputIPModeV4:
+		return "仅 IPv4 (v4)"
+	case state.OutputIPModeV6:
+		return "仅 IPv6 (v6)"
+	case state.OutputIPModeBoth:
+		return "双栈分离 (both)"
+	default:
+		return mode
+	}
+}
+
+func formatDashboardClientIPv6(mode string) string {
+	switch state.NormalizeClientIPv6Mode(mode) {
+	case state.ClientIPv6Auto:
+		return "自适应 (auto)"
+	case state.ClientIPv6True:
+		return "启用 (true)"
+	case state.ClientIPv6False:
+		return "禁用 (false)"
+	default:
+		return mode
+	}
+}
+
+func formatKTLSStatus(t uiTheme, supported, enabled bool) string {
+	if !supported {
+		return t.muted.Render("内核不支持")
+	}
+	if enabled {
+		return t.okText.Render("内核支持（已启用）")
+	}
+	return t.muted.Render("内核支持（默认关闭）")
+}
+
+func hasNFTDropWarning(warnings []string) bool {
+	for _, w := range warnings {
+		lw := strings.ToLower(w)
+		if strings.Contains(lw, "nftables") || strings.Contains(lw, "policy drop") {
+			return true
+		}
+	}
+	return false
 }
 
 func (m Model) renderDoctorCard(w int) string {
