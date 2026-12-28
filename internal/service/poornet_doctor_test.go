@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -32,6 +33,17 @@ func (f doctorFakeRunner) Run(_ context.Context, name string, args ...string) (s
 
 func (f doctorFakeRunner) LookPath(file string) (string, error) {
 	return "/usr/bin/" + file, nil
+}
+
+func (f doctorFakeRunner) RunStream(_ context.Context, stdout, _ io.Writer, name string, args ...string) error {
+	out, err := f.Run(context.Background(), name, args...)
+	if err != nil {
+		return err
+	}
+	if stdout != nil && out != "" {
+		_, _ = io.WriteString(stdout, out)
+	}
+	return nil
 }
 
 func TestDoctorReadOnlyReusesRunner(t *testing.T) {

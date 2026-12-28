@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/awsl1414/sing-box-aio/internal/cert"
@@ -325,6 +327,9 @@ func (s *Server) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error
 
 // ListenAndServe 根据当前 state.Subscription.Server.Listen 与 TLSMode 启动订阅服务，直至 ctx 取消或出错。
 func (s *Server) ListenAndServe(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	snap := s.currentSnapshot()
 	if snap == nil {
 		return errors.New("subserver state not initialized")
@@ -518,6 +523,8 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request, snap *subSnap
 
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if disposition != "" {
 		w.Header().Set("Content-Disposition", disposition)
 	}
@@ -550,20 +557,53 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, snap *subSn
 		return
 	}
 
-	info, err := os.Stat(target)
-	if err != nil || !info.Mode().IsRegular() {
+	linfo, err := os.Lstat(target)
+	if err != nil || !linfo.Mode().IsRegular() {
 		http.NotFound(w, r)
 		return
 	}
 
-	etag, err := s.ruleETag(target, info)
+	f, err := os.OpenFile(target, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		http.Error(w, "read ruleset failed", http.StatusInternalServerError)
+		http.NotFound(w, r)
+		return
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(linfo, info) {
+		http.NotFound(w, r)
 		return
 	}
 
+	etag, cached := s.lookupRuleETag(target, info)
+	var data []byte
+	if !cached {
+		if r.Method == http.MethodHead {
+			h := sha256.New()
+			if _, err := io.Copy(h, f); err != nil {
+				http.Error(w, "read ruleset failed", http.StatusInternalServerError)
+				return
+			}
+			var sum [sha256.Size]byte
+			h.Sum(sum[:0])
+			etag = `"` + hex.EncodeToString(sum[:16]) + `"`
+		} else {
+			data, err = io.ReadAll(f)
+			if err != nil {
+				http.Error(w, "read ruleset failed", http.StatusInternalServerError)
+				return
+			}
+			sum := sha256.Sum256(data)
+			etag = `"` + hex.EncodeToString(sum[:16]) + `"`
+		}
+		s.storeRuleETag(target, info, etag)
+	}
+
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", contentTypeBin)
 
 	if matchETag(r.Header.Get("If-None-Match"), etag) {
@@ -571,32 +611,26 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request, snap *subSn
 		return
 	}
 
-	data, err := os.ReadFile(target)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
-		_, _ = w.Write(data)
+		if data != nil {
+			_, _ = w.Write(data)
+		} else {
+			_, _ = io.Copy(w, f)
+		}
 	}
 }
 
-func (s *Server) ruleETag(path string, info os.FileInfo) (string, error) {
+func (s *Server) lookupRuleETag(path string, info os.FileInfo) (string, bool) {
 	s.etagMu.RLock()
+	defer s.etagMu.RUnlock()
 	if cached, ok := s.etagCache[path]; ok && cached.modTime.Equal(info.ModTime()) && cached.size == info.Size() {
-		s.etagMu.RUnlock()
-		return cached.etag, nil
+		return cached.etag, true
 	}
-	s.etagMu.RUnlock()
+	return "", false
+}
 
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
-
+func (s *Server) storeRuleETag(path string, info os.FileInfo, etag string) {
 	s.etagMu.Lock()
 	s.etagCache[path] = cachedRuleETag{
 		modTime: info.ModTime(),
@@ -604,7 +638,6 @@ func (s *Server) ruleETag(path string, info os.FileInfo) (string, error) {
 		etag:    etag,
 	}
 	s.etagMu.Unlock()
-	return etag, nil
 }
 
 func (s *Server) renderOptions(publicBaseURL string) render.ClientRenderOptions {
@@ -616,13 +649,13 @@ func (s *Server) renderOptions(publicBaseURL string) render.ClientRenderOptions 
 }
 
 func (s *Server) resolveRequestPublicBaseURL(r *http.Request, snap *subSnapshot) string {
+	if snap.publicURL != "" {
+		return snap.publicURL
+	}
 	if snap.tlsMode == "behind_proxy" {
 		if base := deriveForwardedBaseURL(r); base != "" {
 			return base
 		}
-	}
-	if snap.publicURL != "" {
-		return snap.publicURL
 	}
 	scheme := "http"
 	if r.TLS != nil {

@@ -129,6 +129,13 @@ func TestProtoSetAndResetAll(t *testing.T) {
 	num := func(v int) *int { return &v }
 	flag := func(v bool) *bool { return &v }
 
+	// 固定初始 Hysteria2 跳跃段，避免随机高位区间与下方测试端口 48444 偶发重叠。
+	initSt, _ := env.store.Load()
+	initSt.Protocols.Hysteria2.HopPorts = []string{"20001:20050"}
+	if err := env.store.Save(initSt); err != nil {
+		t.Fatalf("pin hysteria2 hop_ports: %v", err)
+	}
+
 	// 覆盖 8 协议扩展字段
 	cases := []struct {
 		name string

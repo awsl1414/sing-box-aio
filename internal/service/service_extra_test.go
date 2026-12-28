@@ -102,7 +102,12 @@ func TestCertSelfSignInspectReloadAndTUICHops(t *testing.T) {
 		t.Fatalf("CertReload: res=%+v err=%v", reloadRes, err)
 	}
 
-	// TUIC extra_ports 增查删
+	// TUIC extra_ports 增查删（固定 Hysteria2 跳跃段避免与 40001 偶发重叠）
+	pinSt, _ := env.store.Load()
+	pinSt.Protocols.Hysteria2.HopPorts = []string{"20001:20050"}
+	if err := env.store.Save(pinSt); err != nil {
+		t.Fatalf("pin hysteria2 hop_ports: %v", err)
+	}
 	if _, err := env.svc.ProtoEnable(ctx, "tuic_v5", ProtoEnableOptions{}); err != nil {
 		t.Fatalf("ProtoEnable tuic_v5: %v", err)
 	}
@@ -231,14 +236,20 @@ func TestRemainingRoutesCoreSubAndDefaultService(t *testing.T) {
 		}
 	}
 
-	// isSafeDirToRemove 保护关键系统目录
-	for _, danger := range []string{"/", "/etc", "/var/lib", "/tmp", os.TempDir()} {
-		if isSafeDirToRemove(danger) {
+	// isManagedPurgeDir 仅放行受管子目录，保护系统目录与外部路径
+	for _, danger := range []string{"/", "/etc", "/var/lib", "/tmp", os.TempDir(), env.cacheDir} {
+		if env.svc.isManagedPurgeDir(danger, env.certDir) {
 			t.Fatalf("expected %q to be protected", danger)
 		}
 	}
-	if !isSafeDirToRemove(env.cacheDir) {
-		t.Fatalf("expected %q to be removable", env.cacheDir)
+	if !env.svc.isManagedPurgeDir(env.certDir, env.certDir) {
+		t.Fatalf("expected %q to be removable", env.certDir)
+	}
+	if !env.svc.isManagedPurgeDir(app.DefaultRulesetCacheDir, env.certDir) {
+		t.Fatalf("expected %q to be removable", app.DefaultRulesetCacheDir)
+	}
+	if !env.svc.isManagedPurgeDir(app.DefaultDashboardDir, env.certDir) {
+		t.Fatalf("expected %q to be removable", app.DefaultDashboardDir)
 	}
 }
 
@@ -541,6 +552,13 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 			t.Fatalf("expected hasActiveCertBinding false for unbound cert")
 		}
 
+		env.svcMgr.statuses[sys.SubServerServiceName] = sys.ServiceStatus{
+			Name:    sys.SubServerServiceName,
+			Active:  true,
+			Enabled: true,
+			State:   "active",
+			PID:     200,
+		}
 		env.svcMgr.actions = nil
 		res, err := env.svc.CertReload(ctx, "sub-only-cert")
 		if err != nil {
