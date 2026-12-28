@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
@@ -24,7 +26,6 @@ import (
 )
 
 const (
-	defaultSelfBinaryPath = "/usr/local/bin/sing-box-aio"
 	defaultAPILocalListen = "127.0.0.1:9090"
 )
 
@@ -136,7 +137,9 @@ type Deps struct {
 
 // Service 是 CLI 与 TUI 100% 共享的应用编排层。
 type Service struct {
-	deps Deps
+	mu               sync.Mutex
+	deps             Deps
+	healthCheckDelay time.Duration
 }
 
 // NewService 使用注入的依赖构造 Service 实例。
@@ -185,7 +188,17 @@ func NewService(deps Deps) *Service {
 			return notify.NewTelegramClient(cfg)
 		}
 	}
-	return &Service{deps: deps}
+	return &Service{
+		deps:             deps,
+		healthCheckDelay: defaultSettleDelay,
+	}
+}
+
+func (s *Service) healthSettleDelay() time.Duration {
+	if s.healthCheckDelay < 0 {
+		return 0
+	}
+	return s.healthCheckDelay
 }
 
 // NewWiredService 自动探测宿主机 Init/防火墙并装配包含默认订阅渲染与重载触发器的生产依赖。
@@ -214,7 +227,7 @@ func NewWiredService(statePath string) *Service {
 		binaryPath = st.Core.BinaryPath
 	}
 
-	selfBin := defaultSelfBinaryPath
+	selfBin := app.DefaultSelfBinaryPath
 	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
 		selfBin = exe
 	}
@@ -288,10 +301,27 @@ func (s *Service) cacheDBPath(st *state.State) string {
 
 // FirewallSyncResult 描述一次仅防火墙规则同步的结果。
 type FirewallSyncResult struct {
-	Synced      bool   `json:"synced"`
-	Backend     string `json:"backend,omitempty"`
-	AllowCount  int    `json:"allow_count"`
-	UDPHopCount int    `json:"udp_hop_count"`
+	Synced      bool     `json:"synced"`
+	Backend     string   `json:"backend,omitempty"`
+	AllowCount  int      `json:"allow_count"`
+	UDPHopCount int      `json:"udp_hop_count"`
+	Warnings    []string `json:"warnings,omitempty"`
+}
+
+func (s *Service) detectNFTDropChainWarnings(ctx context.Context) []string {
+	if s.deps.SysRunner == nil {
+		return nil
+	}
+	chains, err := sys.DetectNFTDropChains(ctx, s.deps.SysRunner)
+	if err != nil || len(chains) == 0 {
+		return nil
+	}
+	return []string{
+		fmt.Sprintf(
+			"检测到外部 nftables 存在 policy drop 的 input 基链（%s）；请确认已在这些链中放行 sing-box 与订阅服务监听端口，否则外部流量仍会被丢弃",
+			strings.Join(chains, ", "),
+		),
+	}
 }
 
 // SyncFirewall 仅加载 state.json 并同步自有防火墙规则，绝不重载或重启 sing-box（避免 ExecStartPre 死锁）。
@@ -316,6 +346,9 @@ func (s *Service) SyncFirewall(ctx context.Context) (*FirewallSyncResult, error)
 		return res, app.SystemError("firewall_sync_failed", fmt.Sprintf("同步防火墙规则失败: %v", err), err)
 	}
 	res.Synced = true
+	if res.Backend == string(sys.FirewallNFTables) {
+		res.Warnings = append(res.Warnings, s.detectNFTDropChainWarnings(ctx)...)
+	}
 	return res, nil
 }
 
@@ -323,7 +356,7 @@ func (s *Service) selfBinaryPath() string {
 	if p := strings.TrimSpace(s.deps.SelfBinaryPath); p != "" {
 		return p
 	}
-	return defaultSelfBinaryPath
+	return app.DefaultSelfBinaryPath
 }
 
 func (s *Service) loadState() (*state.State, error) {
@@ -546,7 +579,7 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 		st.Certificates.SelfSigned.SNI = sni
 	}
 
-	// 将内置自签证书路径对齐到可注入的 CertDir（默认 /etc/sing-box-aio/certs）。
+	// 将内置自签证书路径对齐到可注入的 CertDir（默认 app.DefaultCertsDir）。
 	certDir := s.certDir()
 	st.Certificates.SelfSigned.CertPath = filepath.Join(certDir, "self.pem")
 	st.Certificates.SelfSigned.KeyPath = filepath.Join(certDir, "self.key")
@@ -1201,12 +1234,21 @@ func (s *Service) PortHopAdd(ctx context.Context, proto, spec string) (*ApplyRes
 	switch strings.ToLower(strings.TrimSpace(proto)) {
 	case "hysteria2":
 		canonical := formatPortRangeSpec(from, to)
+		if owner, conflict := stateUDPPortRangeOwner(st, "", from, to, canonical); conflict {
+			return nil, app.ValidationError("port_in_use", fmt.Sprintf("跳跃端口范围 %s/udp 与 %s 冲突", canonical, owner), nil)
+		}
 		if !slices.Contains(st.Protocols.Hysteria2.HopPorts, canonical) {
 			st.Protocols.Hysteria2.HopPorts = append(st.Protocols.Hysteria2.HopPorts, canonical)
 		}
 	case "tuic_v5":
 		if from != to {
 			return nil, app.ValidationError("port_hop_invalid", "tuic_v5 extra_ports 仅支持单端口", nil)
+		}
+		if st.Protocols.TUICv5.Port > 0 && from == st.Protocols.TUICv5.Port {
+			return nil, app.ValidationError("port_in_use", fmt.Sprintf("tuic_v5 extra_ports 端口 %d 不能与主监听端口重复", from), nil)
+		}
+		if owner, conflict := stateUDPPortRangeOwner(st, "tuic_v5", from, from, ""); conflict {
+			return nil, app.ValidationError("port_in_use", fmt.Sprintf("端口 %d/udp 与 %s 冲突", from, owner), nil)
 		}
 		if !slices.Contains(st.Protocols.TUICv5.ExtraPorts, from) {
 			st.Protocols.TUICv5.ExtraPorts = append(st.Protocols.TUICv5.ExtraPorts, from)
@@ -1380,8 +1422,21 @@ func (s *Service) CertSelfSign(ctx context.Context, opts CertSelfSignOptions) (*
 		return nil, app.SystemError("cert_backup_failed", fmt.Sprintf("备份旧自签私钥失败: %v", err), err)
 	}
 
-	tmpCertPath := certPath + ".new.tmp"
-	tmpKeyPath := keyPath + ".new.tmp"
+	tmpCertFile, err := os.CreateTemp(certDir, ".self-cert-*.tmp")
+	if err != nil {
+		return nil, app.SystemError("cert_tmp_failed", fmt.Sprintf("创建临时证书文件失败: %v", err), err)
+	}
+	tmpCertPath := tmpCertFile.Name()
+	_ = tmpCertFile.Close()
+
+	tmpKeyFile, err := os.CreateTemp(keyDir, ".self-key-*.tmp")
+	if err != nil {
+		_ = os.Remove(tmpCertPath)
+		return nil, app.SystemError("cert_tmp_failed", fmt.Sprintf("创建临时私钥文件失败: %v", err), err)
+	}
+	tmpKeyPath := tmpKeyFile.Name()
+	_ = tmpKeyFile.Close()
+
 	cleanupTmp := func() {
 		_ = os.Remove(tmpCertPath)
 		_ = os.Remove(tmpKeyPath)
@@ -1426,6 +1481,17 @@ func (s *Service) CertSelfSign(ctx context.Context, opts CertSelfSignOptions) (*
 		if rbErr := restoreFileSnapshot(keyPath, oldKey); rbErr != nil {
 			rbErrs = append(rbErrs, fmt.Sprintf("恢复私钥 %s 失败: %v", keyPath, rbErr))
 		}
+		if s.deps.ServiceManager != nil {
+			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+			if status, sErr := s.deps.ServiceManager.Status(rbCtx, sys.SingBoxServiceName); sErr == nil && status.Active {
+				if reloadErr := s.deps.ServiceManager.Reload(rbCtx, sys.SingBoxServiceName); reloadErr != nil {
+					if restartErr := s.deps.ServiceManager.Restart(rbCtx, sys.SingBoxServiceName); restartErr != nil {
+						rbErrs = append(rbErrs, fmt.Sprintf("重载 sing-box 恢复旧证书失败: %v (restart: %v)", reloadErr, restartErr))
+					}
+				}
+			}
+			cancel()
+		}
 		if len(rbErrs) > 0 {
 			return nil, fmt.Errorf("应用新自签证书失败且证书文件回滚异常 (%s): %w", strings.Join(rbErrs, "; "), err)
 		}
@@ -1462,8 +1528,8 @@ func restoreFileSnapshot(path string, snap fileSnapshot) error {
 		}
 		return nil
 	}
-	tmpPath := path + ".restore.tmp"
-	if err := writeFileSync(tmpPath, snap.data, snap.perm); err != nil {
+	tmpPath, err := writeTempFileSync(filepath.Dir(path), ".restore-*.tmp", snap.data, snap.perm)
+	if err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
@@ -1607,6 +1673,7 @@ func (s *Service) CertSync(ctx context.Context, tag string, opts cert.SyncOption
 	if len(reloadTags) > 0 {
 		reloadRes, reloadErr := s.reloadServicesWithCheck(ctx, st, reloadTags...)
 		if reloadErr != nil {
+			s.dispatchCertAlerts(ctx, st, report)
 			return report, reloadErr
 		}
 		report.Reloaded = true
@@ -1705,13 +1772,14 @@ func (s *Service) reloadServicesWithCheck(ctx context.Context, st *state.State, 
 	if err := os.MkdirAll(filepath.Dir(configPath), configDirMode); err != nil {
 		return res, app.SystemError("cert_reload_mkdir_failed", "创建配置目录失败", err)
 	}
-	tmpPath := configPath + ".cert-check.tmp"
-	if err := writeFileSync(tmpPath, rendered, configFileMode); err != nil {
+	tmpPath, err := writeTempFileSync(filepath.Dir(configPath), ".cert-check-*.tmp", rendered, configFileMode)
+	if err != nil {
 		return res, app.SystemError("cert_reload_write_tmp_failed", "写入预检临时配置失败", err)
 	}
 	defer func() { _ = os.Remove(tmpPath) }()
 
 	if s.deps.Core != nil {
+		s.syncCoreBinaryPath(st)
 		if err := s.deps.Core.Check(ctx, tmpPath); err != nil {
 			return res, err
 		}
@@ -1723,12 +1791,18 @@ func (s *Service) reloadServicesWithCheck(ctx context.Context, st *state.State, 
 			return hasActiveProtocolCertBinding(st, t)
 		})
 		if reloadSingBox {
-			if err := s.deps.ServiceManager.Reload(ctx, sys.SingBoxServiceName); err != nil {
-				if restartErr := s.deps.ServiceManager.Restart(ctx, sys.SingBoxServiceName); restartErr != nil {
-					return res, app.SystemError("cert_reload_service_failed", fmt.Sprintf("重载 sing-box 失败: %v (restart: %v)", err, restartErr), err)
-				}
+			sbStatus, sErr := s.deps.ServiceManager.Status(ctx, sys.SingBoxServiceName)
+			if sErr != nil {
+				return res, app.SystemError("cert_reload_status_failed", fmt.Sprintf("查询 sing-box 状态失败: %v", sErr), sErr)
 			}
-			res.ReloadedTargets = append(res.ReloadedTargets, sys.SingBoxServiceName)
+			if sbStatus.Active {
+				if err := s.deps.ServiceManager.Reload(ctx, sys.SingBoxServiceName); err != nil {
+					if restartErr := s.deps.ServiceManager.Restart(ctx, sys.SingBoxServiceName); restartErr != nil {
+						return res, app.SystemError("cert_reload_service_failed", fmt.Sprintf("重载 sing-box 失败: %v (restart: %v)", err, restartErr), err)
+					}
+				}
+				res.ReloadedTargets = append(res.ReloadedTargets, sys.SingBoxServiceName)
+			}
 		}
 
 		reloadSubServer := (len(filterTags) == 0 && st.Subscription.Server.Enabled && (st.Subscription.Server.TLSMode == "self_signed" || st.Subscription.Server.TLSMode == "cert_ref")) ||
@@ -1736,7 +1810,14 @@ func (s *Service) reloadServicesWithCheck(ctx context.Context, st *state.State, 
 				return hasActiveSubServerCertBinding(st, t)
 			})
 		if reloadSubServer {
-			if err := s.deps.ServiceManager.Restart(ctx, sys.SubServerServiceName); err == nil {
+			subStatus, sErr := s.deps.ServiceManager.Status(ctx, sys.SubServerServiceName)
+			if sErr != nil {
+				return res, app.SystemError("cert_reload_status_failed", fmt.Sprintf("查询 %s 状态失败: %v", sys.SubServerServiceName, sErr), sErr)
+			}
+			if subStatus.Active {
+				if err := s.deps.ServiceManager.Restart(ctx, sys.SubServerServiceName); err != nil {
+					return res, app.SystemError("cert_reload_sub_server_failed", fmt.Sprintf("重启 %s 失败: %v", sys.SubServerServiceName, err), err)
+				}
 				res.ReloadedTargets = append(res.ReloadedTargets, sys.SubServerServiceName)
 			}
 		}
@@ -1754,6 +1835,8 @@ func (s *Service) CertScheduleSet(ctx context.Context, interval string, warnBefo
 	if err != nil {
 		return nil, app.ValidationError("schedule_invalid_interval", fmt.Sprintf("无效定时周期 %q: %v", interval, err), err)
 	}
+	prevEnabled := st.Certificates.SyncSchedule.Enabled
+	prevInterval := st.Certificates.SyncSchedule.Interval
 	if warnBeforeDays > 0 {
 		st.Certificates.SyncSchedule.WarnBeforeDays = warnBeforeDays
 	} else if st.Certificates.SyncSchedule.WarnBeforeDays <= 0 {
@@ -1774,6 +1857,7 @@ func (s *Service) CertScheduleSet(ctx context.Context, interval string, warnBefo
 		return nil, app.SystemError("schedule_set_failed", fmt.Sprintf("写入证书同步定时任务失败: %v", err), err)
 	}
 	if err := s.saveState(st); err != nil {
+		s.rollbackSchedule(ctx, sys.CertSyncScheduleName, prevEnabled, prevInterval, "cert sync")
 		return nil, err
 	}
 	return &ScheduleResult{
@@ -1793,11 +1877,14 @@ func (s *Service) CertScheduleDisable(ctx context.Context) (*ScheduleResult, err
 	if s.deps.ScheduleManager == nil {
 		return nil, app.SystemError("schedule_manager_missing", "未配置定时任务管理器", nil)
 	}
+	prevEnabled := st.Certificates.SyncSchedule.Enabled
+	prevInterval := st.Certificates.SyncSchedule.Interval
 	if err := s.deps.ScheduleManager.DisableSchedule(ctx, sys.CertSyncScheduleName); err != nil {
 		return nil, app.SystemError("schedule_disable_failed", fmt.Sprintf("禁用证书同步定时任务失败: %v", err), err)
 	}
 	st.Certificates.SyncSchedule.Enabled = false
 	if err := s.saveState(st); err != nil {
+		s.rollbackSchedule(ctx, sys.CertSyncScheduleName, prevEnabled, prevInterval, "cert sync")
 		return nil, err
 	}
 	return &ScheduleResult{
@@ -1805,6 +1892,26 @@ func (s *Service) CertScheduleDisable(ctx context.Context) (*ScheduleResult, err
 		Enabled: false,
 		Backend: string(s.deps.ScheduleManager.Backend()),
 	}, nil
+}
+
+func (s *Service) rollbackSchedule(ctx context.Context, name string, prevEnabled bool, prevInterval, subcommand string) {
+	if s.deps.ScheduleManager == nil {
+		return
+	}
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+	if prevEnabled {
+		if prevDur, err := parseScheduleInterval(prevInterval); err == nil {
+			statePath := ""
+			if s.deps.Store != nil {
+				statePath = s.deps.Store.Path()
+			}
+			execCmd := buildScheduleExec(s.selfBinaryPath(), statePath, subcommand)
+			_ = s.deps.ScheduleManager.SetSchedule(rbCtx, name, prevDur, execCmd)
+			return
+		}
+	}
+	_ = s.deps.ScheduleManager.DisableSchedule(rbCtx, name)
 }
 
 // CertBind 将指定 TLS 协议或 sub-server 绑定到证书引用并原子生效（拦截 Hy2 绑定 Ed25519）。
@@ -1816,10 +1923,11 @@ func (s *Service) CertBind(ctx context.Context, target, tag string) (*ApplyResul
 	if s.deps.Cert == nil {
 		return nil, app.SystemError("cert_manager_missing", "未配置证书管理器", nil)
 	}
+	prevTLSMode := st.Subscription.Server.TLSMode
 	if err := s.deps.Cert.Bind(st, target, tag); err != nil {
 		return nil, err
 	}
-	return s.Apply(ctx, st)
+	return s.applyWithSubTLSModeCheck(ctx, st, prevTLSMode)
 }
 
 // CertSetDomain 校验托管证书覆盖指定域名 (SNI) 后更新 state.ManagedCert.Domain，并触发 Apply 刷新订阅缓存。
@@ -1870,10 +1978,33 @@ func (s *Service) CertRemove(ctx context.Context, tag string, force bool) (*Appl
 	if s.deps.Cert == nil {
 		return nil, app.SystemError("cert_manager_missing", "未配置证书管理器", nil)
 	}
+	prevTLSMode := st.Subscription.Server.TLSMode
 	if err := s.deps.Cert.Remove(st, tag, force); err != nil {
 		return nil, err
 	}
-	return s.Apply(ctx, st)
+	return s.applyWithSubTLSModeCheck(ctx, st, prevTLSMode)
+}
+
+func (s *Service) applyWithSubTLSModeCheck(ctx context.Context, st *state.State, prevTLSMode string) (*ApplyResult, error) {
+	tlsModeChanged := st.Subscription.Server.TLSMode != prevTLSMode
+	applyRes, err := s.ApplyWithOptions(ctx, st, ApplyOptions{
+		SkipSubRefresh: tlsModeChanged && st.Subscription.Server.Enabled,
+	})
+	if err != nil {
+		return applyRes, err
+	}
+	if tlsModeChanged && st.Subscription.Server.Enabled && s.deps.ServiceManager != nil {
+		subStatus, sErr := s.deps.ServiceManager.Status(ctx, sys.SubServerServiceName)
+		if sErr != nil {
+			return applyRes, app.SystemError("sub_server_status_failed", fmt.Sprintf("查询 %s 状态失败: %v", sys.SubServerServiceName, sErr), sErr)
+		}
+		if subStatus.Active {
+			if err := s.deps.ServiceManager.Restart(ctx, sys.SubServerServiceName); err != nil {
+				return applyRes, app.SystemError("sub_server_restart_failed", fmt.Sprintf("TLS 模式变更后重启 %s 失败: %v", sys.SubServerServiceName, err), err)
+			}
+		}
+	}
+	return applyRes, nil
 }
 
 // 原生 Cloudflared 隧道
@@ -2199,6 +2330,8 @@ func (s *Service) RouteRulesetScheduleSet(ctx context.Context, interval string) 
 	if s.deps.Store != nil {
 		statePath = s.deps.Store.Path()
 	}
+	prevEnabled := st.Routing.Ruleset.Schedule.Enabled
+	prevInterval := st.Routing.Ruleset.Schedule.Interval
 	execCmd := buildScheduleExec(s.selfBinaryPath(), statePath, "route ruleset sync")
 	if err := s.deps.ScheduleManager.SetSchedule(ctx, sys.RulesetSyncScheduleName, dur, execCmd); err != nil {
 		return nil, app.SystemError("schedule_set_failed", fmt.Sprintf("写入规则集同步定时任务失败: %v", err), err)
@@ -2206,6 +2339,7 @@ func (s *Service) RouteRulesetScheduleSet(ctx context.Context, interval string) 
 	st.Routing.Ruleset.Schedule.Enabled = true
 	st.Routing.Ruleset.Schedule.Interval = strings.TrimSpace(interval)
 	if err := s.saveState(st); err != nil {
+		s.rollbackSchedule(ctx, sys.RulesetSyncScheduleName, prevEnabled, prevInterval, "route ruleset sync")
 		return nil, err
 	}
 	return &ScheduleResult{
@@ -2225,11 +2359,14 @@ func (s *Service) RouteRulesetScheduleDisable(ctx context.Context) (*ScheduleRes
 	if s.deps.ScheduleManager == nil {
 		return nil, app.SystemError("schedule_manager_missing", "未配置定时任务管理器", nil)
 	}
+	prevEnabled := st.Routing.Ruleset.Schedule.Enabled
+	prevInterval := st.Routing.Ruleset.Schedule.Interval
 	if err := s.deps.ScheduleManager.DisableSchedule(ctx, sys.RulesetSyncScheduleName); err != nil {
 		return nil, app.SystemError("schedule_disable_failed", fmt.Sprintf("禁用规则集同步定时任务失败: %v", err), err)
 	}
 	st.Routing.Ruleset.Schedule.Enabled = false
 	if err := s.saveState(st); err != nil {
+		s.rollbackSchedule(ctx, sys.RulesetSyncScheduleName, prevEnabled, prevInterval, "route ruleset sync")
 		return nil, err
 	}
 	return &ScheduleResult{
@@ -2487,8 +2624,18 @@ func (s *Service) installCore(ctx context.Context, opts core.InstallOptions, res
 		return nil, app.SystemError("core_manager_missing", "未配置内核管理器", nil)
 	}
 	st, err := s.loadState()
-	if err == nil {
+	if err != nil {
+		if !errors.Is(err, state.ErrNotFound) {
+			return nil, err
+		}
+		st = nil
+	} else {
 		s.syncCoreBinaryPath(st)
+	}
+	var oldVersion, oldBinaryPath string
+	if st != nil {
+		oldVersion = st.Core.Version
+		oldBinaryPath = st.Core.BinaryPath
 	}
 	res, err := s.deps.Core.Install(ctx, opts)
 	if err != nil {
@@ -2500,24 +2647,83 @@ func (s *Service) installCore(ctx context.Context, opts core.InstallOptions, res
 		if res.BinaryPath != "" {
 			st.Core.BinaryPath = res.BinaryPath
 		}
+		s.syncCoreBinaryPath(st)
 		if err := s.saveState(st); err != nil {
 			return out, err
 		}
 	}
 	if restartIfActive && s.deps.ServiceManager != nil {
 		if status, sErr := s.deps.ServiceManager.Status(ctx, sys.SingBoxServiceName); sErr == nil && status.Active {
+			rollbackCore := func(code, msg string, cause error) (*CoreInstallResult, error) {
+				if res.BackupPath == "" {
+					return out, app.SystemError(code, msg, cause)
+				}
+				rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+				defer cancel()
+				var rbErrs []string
+				targetPath := res.BinaryPath
+				if targetPath == "" {
+					targetPath = oldBinaryPath
+				}
+				if targetPath == "" {
+					targetPath = core.DefaultBinaryPath
+				}
+				if err := restoreBinaryFromBackup(res.BackupPath, targetPath); err != nil {
+					rbErrs = append(rbErrs, fmt.Sprintf("恢复旧内核二进制失败: %v", err))
+				}
+				if st != nil {
+					st.Core.Version = oldVersion
+					st.Core.BinaryPath = oldBinaryPath
+					s.syncCoreBinaryPath(st)
+					if err := s.saveState(st); err != nil {
+						rbErrs = append(rbErrs, fmt.Sprintf("恢复旧 state.json 失败: %v", err))
+					}
+				}
+				if err := s.deps.ServiceManager.Restart(rbCtx, sys.SingBoxServiceName); err != nil {
+					rbErrs = append(rbErrs, fmt.Sprintf("重启旧内核服务失败: %v", err))
+				}
+				if len(rbErrs) > 0 {
+					return out, app.SystemError(code, fmt.Sprintf("%s（回滚异常: %s）", msg, strings.Join(rbErrs, "; ")), cause)
+				}
+				return out, app.SystemError(code, fmt.Sprintf("%s（已自动回滚旧内核并重启服务）", msg), cause)
+			}
+
 			if err := s.deps.ServiceManager.Restart(ctx, sys.SingBoxServiceName); err != nil {
-				return out, app.SystemError("core_restart_after_upgrade_failed", fmt.Sprintf("内核升级后重启服务失败: %v", err), err)
+				return rollbackCore("core_restart_after_upgrade_failed", fmt.Sprintf("内核升级后重启服务失败: %v", err), err)
 			}
 			if st != nil {
 				if err := s.probeServiceHealth(ctx, st); err != nil {
-					return out, app.SystemError("core_probe_after_upgrade_failed", fmt.Sprintf("内核升级后探活失败: %v", err), err)
+					return rollbackCore("core_probe_after_upgrade_failed", fmt.Sprintf("内核升级后探活失败: %v", err), err)
 				}
 			}
 			out.Restarted = true
 		}
 	}
 	return out, nil
+}
+
+func restoreBinaryFromBackup(backupPath, targetPath string) error {
+	info, err := os.Stat(backupPath)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(backupPath)
+	if err != nil {
+		return err
+	}
+	perm := info.Mode().Perm()
+	if perm == 0 {
+		perm = 0o755
+	}
+	tmpPath, err := writeTempFileSync(filepath.Dir(targetPath), ".sing-box-restore-*.tmp", data, perm)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // CoreStart 启动 sing-box 服务并返回最新状态。
@@ -2602,16 +2808,33 @@ func (s *Service) CoreCheck(ctx context.Context, configPath string) error {
 	return s.deps.Core.Check(ctx, target)
 }
 
-// CoreLogs 查询 sing-box 服务运行日志。
-func (s *Service) CoreLogs(ctx context.Context, lines int, follow bool) (string, error) {
+// CoreLogs 查询 sing-box 服务最近运行日志（非阻塞一次性快照）。
+func (s *Service) CoreLogs(ctx context.Context, lines int) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if s.deps.ServiceManager == nil {
 		return "", app.SystemError("service_manager_missing", "未配置服务管理器", nil)
 	}
-	out, err := s.deps.ServiceManager.Logs(ctx, sys.SingBoxServiceName, lines, follow)
+	out, err := s.deps.ServiceManager.Logs(ctx, sys.SingBoxServiceName, lines)
 	if err != nil {
 		return out, app.SystemError("core_logs_failed", fmt.Sprintf("读取 sing-box 日志失败: %v", err), err)
 	}
 	return out, nil
+}
+
+// StreamCoreLogs 实时流式输出 sing-box 服务运行日志直至 ctx 取消。
+func (s *Service) StreamCoreLogs(ctx context.Context, lines int, stdout, stderr io.Writer) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.deps.ServiceManager == nil {
+		return app.SystemError("service_manager_missing", "未配置服务管理器", nil)
+	}
+	if err := s.deps.ServiceManager.StreamLogs(ctx, sys.SingBoxServiceName, lines, stdout, stderr); err != nil {
+		return app.SystemError("core_logs_failed", fmt.Sprintf("流式读取 sing-box 日志失败: %v", err), err)
+	}
+	return nil
 }
 
 // CoreAPIEnable 开启原生 Control API（可选 Dashboard）并原子生效。
@@ -2620,12 +2843,37 @@ func (s *Service) CoreAPIEnable(ctx context.Context, opts CoreAPIEnableOptions) 
 	if err != nil {
 		return nil, err
 	}
-	st.Core.API.Enabled = true
-	if listen := strings.TrimSpace(opts.Listen); listen != "" {
-		st.Core.API.Listen = listen
-	} else if strings.TrimSpace(st.Core.API.Listen) == "" {
-		st.Core.API.Listen = defaultAPILocalListen
+	listen := strings.TrimSpace(opts.Listen)
+	if listen == "" {
+		listen = strings.TrimSpace(st.Core.API.Listen)
 	}
+	if listen == "" {
+		listen = defaultAPILocalListen
+	}
+	_, portStr, splitErr := net.SplitHostPort(listen)
+	if splitErr != nil {
+		return nil, app.ValidationError("invalid_listen", fmt.Sprintf("无效 Control API 监听地址 %q: %v", listen, splitErr), splitErr)
+	}
+	apiPort, convErr := strconv.Atoi(portStr)
+	if convErr != nil {
+		return nil, app.ValidationError("invalid_port", fmt.Sprintf("无效 Control API 端口 %q", portStr), convErr)
+	}
+	if err := validateTCPUDPPort(apiPort); err != nil {
+		return nil, err
+	}
+	used := stateUsedPortsByNetwork(st, "core-api")
+	if owner, exists := used["tcp"][apiPort]; exists {
+		return nil, app.ValidationError("port_in_use", fmt.Sprintf("Control API 端口 %d/tcp 已被 %s 占用", apiPort, owner), nil)
+	}
+	prevPort := parseListenPort(st.Core.API.Listen)
+	if !(st.Core.API.Enabled && prevPort == apiPort) {
+		if !s.portAvailableFunc(nil)("tcp", apiPort) {
+			return nil, app.ValidationError("port_in_use", fmt.Sprintf("宿主机端口 %d/tcp 当前已被其他进程占用", apiPort), nil)
+		}
+	}
+
+	st.Core.API.Enabled = true
+	st.Core.API.Listen = listen
 	if secret := strings.TrimSpace(opts.Secret); secret != "" {
 		st.Core.API.Secret = secret
 	} else if strings.TrimSpace(st.Core.API.Secret) == "" {
@@ -2744,6 +2992,16 @@ func (s *Service) SubServerSetPort(ctx context.Context, port int) (*SubServerAct
 	if err != nil {
 		return nil, err
 	}
+	used := stateUsedPortsByNetwork(st, "sub-server")
+	if owner, exists := used["tcp"][port]; exists {
+		return nil, app.ValidationError("port_in_use", fmt.Sprintf("订阅服务端口 %d/tcp 已被 %s 占用", port, owner), nil)
+	}
+	curPort := parseListenPort(st.Subscription.Server.Listen)
+	if !(st.Subscription.Server.Enabled && port == curPort) {
+		if !s.portAvailableFunc(nil)("tcp", port) {
+			return nil, app.ValidationError("port_in_use", fmt.Sprintf("宿主机端口 %d/tcp 当前已被其他进程占用", port), nil)
+		}
+	}
 	host := "0.0.0.0"
 	if h, _, splitErr := net.SplitHostPort(strings.TrimSpace(st.Subscription.Server.Listen)); splitErr == nil && h != "" {
 		host = h
@@ -2757,6 +3015,12 @@ func (s *Service) SubServerSetPort(ctx context.Context, port int) (*SubServerAct
 }
 
 func (s *Service) applySubServerChange(ctx context.Context, st *state.State, svcAction string) (*SubServerActionResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	var (
 		oldState    *state.State
 		hadOldState bool
@@ -2789,14 +3053,23 @@ func (s *Service) applySubServerChange(ctx context.Context, st *state.State, svc
 	}
 
 	rollbackSubState := func(code, msg string, cause error) (*SubServerActionResult, error) {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
 		var rbErrs []string
 		if hadOldState && s.deps.Store != nil {
 			if err := s.deps.Store.Save(oldState); err != nil {
 				rbErrs = append(rbErrs, fmt.Sprintf("还原旧 state.json 失败: %v", err))
 			}
+		} else if !hadOldState && s.deps.Store != nil {
+			statePath := s.deps.Store.Path()
+			for _, p := range []string{statePath, statePath + ".lock"} {
+				if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+					rbErrs = append(rbErrs, fmt.Sprintf("删除首次创建的 %s 失败: %v", p, err))
+				}
+			}
 		}
 		if res.FirewallSynced && hadOldState && s.deps.Firewall != nil {
-			if err := s.deps.Firewall.Apply(ctx, sys.BuildFirewallPlan(oldState)); err != nil {
+			if err := s.deps.Firewall.Apply(rbCtx, sys.BuildFirewallPlan(oldState)); err != nil {
 				rbErrs = append(rbErrs, fmt.Sprintf("恢复旧防火墙规则失败: %v", err))
 			}
 		}
@@ -2837,7 +3110,7 @@ func (s *Service) applySubServerChange(ctx context.Context, st *state.State, svc
 		}
 	}
 
-	if s.deps.SubRefresher != nil {
+	if res.ServiceAction == "skipped" && s.deps.SubRefresher != nil {
 		if err := s.deps.SubRefresher.Refresh(ctx, st); err != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("订阅缓存刷新失败: %v", err))
 		} else {
@@ -3246,11 +3519,15 @@ func parseScheduleInterval(raw string) (time.Duration, error) {
 	return d, nil
 }
 
+func posixSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func buildScheduleExec(binaryPath, statePath, subcommand string) string {
 	if strings.TrimSpace(statePath) != "" {
-		return fmt.Sprintf("%s --state %s %s", binaryPath, statePath, subcommand)
+		return fmt.Sprintf("%s --state %s %s", posixSingleQuote(binaryPath), posixSingleQuote(statePath), subcommand)
 	}
-	return fmt.Sprintf("%s %s", binaryPath, subcommand)
+	return fmt.Sprintf("%s %s", posixSingleQuote(binaryPath), subcommand)
 }
 
 func mapRoutingError(err error) error {

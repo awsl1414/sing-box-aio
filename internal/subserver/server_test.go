@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -697,4 +698,144 @@ func TestSubServerPerDeviceIPv6QueryOverride(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestSubServerRemediationSecurityAndPrecedence(t *testing.T) {
+	t.Run("publicURL takes precedence over forwarded headers even behind_proxy", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(cacheDir, "cn.srs"), []byte("srs"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		st := newTestState(t, cacheDir)
+		st.Subscription.Server.TLSMode = "behind_proxy"
+		st.Subscription.Server.PublicURL = "https://canonical.example.com"
+		st.Routing.Ruleset.Mirror = "self-hosted"
+
+		srv, err := New(nil, cert.NewManager(), Options{InitialState: st})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		token := st.Subscription.Server.Token
+		req := httptest.NewRequest(http.MethodGet, "/sub/"+token+"/singbox.json", nil)
+		req.Header.Set("X-Forwarded-Proto", "http")
+		req.Header.Set("X-Forwarded-Host", "evil.example.com")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, "https://canonical.example.com/rules/"+token+"/") {
+			t.Fatalf("expected canonical publicURL in rendered config, got: %s", body)
+		}
+		if strings.Contains(body, "evil.example.com") {
+			t.Fatalf("forwarded host must NOT override explicit publicURL, got: %s", body)
+		}
+		if rec.Header().Get("Cache-Control") != "no-store" ||
+			rec.Header().Get("Referrer-Policy") != "no-referrer" ||
+			rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("unexpected /sub headers: %v", rec.Header())
+		}
+	})
+
+	t.Run("symlink escape blocked on /rules and private security headers set", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		secretDir := t.TempDir()
+		secretFile := filepath.Join(secretDir, "secret.srs")
+		if err := os.WriteFile(secretFile, []byte("top-secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(secretFile, filepath.Join(cacheDir, "evil.srs")); err != nil {
+			t.Fatal(err)
+		}
+		goodContent := []byte("legit-srs-payload")
+		if err := os.WriteFile(filepath.Join(cacheDir, "good.srs"), goodContent, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		st := newTestState(t, cacheDir)
+		srv, err := New(nil, cert.NewManager(), Options{InitialState: st})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		token := st.Subscription.Server.Token
+
+		reqSym := httptest.NewRequest(http.MethodGet, "/rules/"+token+"/evil.srs", nil)
+		recSym := httptest.NewRecorder()
+		srv.ServeHTTP(recSym, reqSym)
+		if recSym.Code != http.StatusNotFound {
+			t.Fatalf("symlink /rules must return 404, got %d body=%q", recSym.Code, recSym.Body.String())
+		}
+
+		// HEAD before GET populates ETag without buffering body; GET returns identical ETag and body.
+		reqHead := httptest.NewRequest(http.MethodHead, "/rules/"+token+"/good.srs", nil)
+		recHead := httptest.NewRecorder()
+		srv.ServeHTTP(recHead, reqHead)
+		if recHead.Code != http.StatusOK || recHead.Body.Len() != 0 {
+			t.Fatalf("HEAD good.srs code=%d len=%d", recHead.Code, recHead.Body.Len())
+		}
+		if recHead.Header().Get("Cache-Control") != "private, max-age=300" ||
+			recHead.Header().Get("Referrer-Policy") != "no-referrer" ||
+			recHead.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("unexpected /rules headers: %v", recHead.Header())
+		}
+		etag := recHead.Header().Get("ETag")
+		if etag == "" {
+			t.Fatalf("expected non-empty ETag on HEAD")
+		}
+
+		reqGet := httptest.NewRequest(http.MethodGet, "/rules/"+token+"/good.srs", nil)
+		recGet := httptest.NewRecorder()
+		srv.ServeHTTP(recGet, reqGet)
+		if recGet.Code != http.StatusOK || recGet.Header().Get("ETag") != etag || recGet.Body.String() != string(goodContent) {
+			t.Fatalf("GET good.srs code=%d etag=%q (want %q) body=%q", recGet.Code, recGet.Header().Get("ETag"), etag, recGet.Body.String())
+		}
+
+		req304 := httptest.NewRequest(http.MethodHead, "/rules/"+token+"/good.srs", nil)
+		req304.Header.Set("If-None-Match", etag)
+		rec304 := httptest.NewRecorder()
+		srv.ServeHTTP(rec304, req304)
+		if rec304.Code != http.StatusNotModified {
+			t.Fatalf("HEAD If-None-Match code=%d, want 304", rec304.Code)
+		}
+	})
+
+	t.Run("ListenAndServe handles nil ctx without panicking", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("reserve ephemeral port: %v", err)
+		}
+		addr := ln.Addr().String()
+		_ = ln.Close()
+
+		st := newTestState(t, t.TempDir())
+		st.Subscription.Server.Listen = addr
+		st.Subscription.Server.TLSMode = "none"
+		srv, err := New(nil, cert.NewManager(), Options{InitialState: st})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- srv.ListenAndServe(nil) //nolint:staticcheck // intentionally testing nil ctx guard
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			srv.mu.RLock()
+			ready := srv.httpSrv != nil
+			srv.mu.RUnlock()
+			if ready {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutCtx); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		if err := <-errCh; err != nil {
+			t.Fatalf("ListenAndServe(nil) returned error: %v", err)
+		}
+	})
 }

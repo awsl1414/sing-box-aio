@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/awsl1414/sing-box-aio/internal/app"
 	"github.com/awsl1414/sing-box-aio/internal/cert"
@@ -19,10 +20,13 @@ import (
 
 const (
 	// DefaultConfigPath 是 sing-box 服务端运行态配置的默认落盘路径。
-	DefaultConfigPath = "/etc/sing-box/config.json"
+	DefaultConfigPath = app.DefaultConfigPath
 
-	configFileMode os.FileMode = 0o640
-	configDirMode  os.FileMode = 0o755
+	configFileMode      os.FileMode = 0o640
+	configDirMode       os.FileMode = app.SystemDirMode
+	rollbackTimeout                 = 30 * time.Second
+	defaultSettleDelay              = 150 * time.Millisecond
+	serviceSettleChecks             = 3
 )
 
 // ApplyOptions 控制原子应用流水线的可选行为。
@@ -67,9 +71,10 @@ func (s *Service) ApplyWithOptions(ctx context.Context, st *state.State, opts Ap
 		return nil, app.ValidationError("state_invalid", fmt.Sprintf("状态校验失败: %v", err), err)
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	configPath := configPathOf(st)
-	tmpPath := configPath + ".tmp"
-	backupPath := configPath + ".bak"
 	result := &ApplyResult{
 		ConfigPath:   configPath,
 		ReloadAction: "skipped",
@@ -87,11 +92,13 @@ func (s *Service) ApplyWithOptions(ctx context.Context, st *state.State, opts Ap
 	if err := os.MkdirAll(filepath.Dir(cacheDBPath), configDirMode); err != nil {
 		return nil, app.SystemError("apply_mkdir_cache_failed", fmt.Sprintf("创建缓存目录失败: %s", filepath.Dir(cacheDBPath)), err)
 	}
-	if err := writeFileSync(tmpPath, rendered, configFileMode); err != nil {
-		return nil, app.SystemError("apply_write_tmp_failed", fmt.Sprintf("写入临时配置文件失败: %s", tmpPath), err)
+	tmpPath, err := writeTempFileSync(filepath.Dir(configPath), ".config-*.tmp", rendered, configFileMode)
+	if err != nil {
+		return nil, app.SystemError("apply_write_tmp_failed", fmt.Sprintf("写入临时配置文件失败: %s", filepath.Dir(configPath)), err)
 	}
 
 	if s.deps.Core != nil {
+		s.syncCoreBinaryPath(st)
 		if err := s.deps.Core.Check(ctx, tmpPath); err != nil {
 			_ = os.Remove(tmpPath)
 			appErr := app.AsAppError(err)
@@ -106,6 +113,7 @@ func (s *Service) ApplyWithOptions(ctx context.Context, st *state.State, opts Ap
 	var (
 		oldState    *state.State
 		hadOldState bool
+		stateSaved  bool
 	)
 	if s.deps.Store != nil {
 		loaded, loadErr := s.deps.Store.Load()
@@ -122,6 +130,7 @@ func (s *Service) ApplyWithOptions(ctx context.Context, st *state.State, opts Ap
 	}
 
 	var (
+		backupPath    string
 		hadOldConfig  bool
 		oldConfigMode = configFileMode
 	)
@@ -132,10 +141,12 @@ func (s *Service) ApplyWithOptions(ctx context.Context, st *state.State, opts Ap
 			return nil, app.SystemError("apply_read_old_config_failed", fmt.Sprintf("读取旧配置文件失败: %s", configPath), readErr)
 		}
 		oldConfigMode = info.Mode().Perm()
-		if err := writeFileSync(backupPath, oldData, oldConfigMode); err != nil {
+		bp, bakErr := writeTempFileSync(filepath.Dir(configPath), ".config-bak-*.tmp", oldData, oldConfigMode)
+		if bakErr != nil {
 			_ = os.Remove(tmpPath)
-			return nil, app.SystemError("apply_backup_failed", fmt.Sprintf("备份旧配置到 %s 失败", backupPath), err)
+			return nil, app.SystemError("apply_backup_failed", fmt.Sprintf("备份旧配置失败: %s", configPath), bakErr)
 		}
+		backupPath = bp
 		hadOldConfig = true
 		result.BackedUp = true
 		result.BackupPath = backupPath
@@ -146,12 +157,18 @@ func (s *Service) ApplyWithOptions(ctx context.Context, st *state.State, opts Ap
 
 	if err := os.Rename(tmpPath, configPath); err != nil {
 		_ = os.Remove(tmpPath)
+		if hadOldConfig {
+			_ = os.Remove(backupPath)
+		}
 		return nil, app.SystemError("apply_replace_failed", fmt.Sprintf("原子替换配置文件失败: %s", configPath), err)
 	}
 
 	rollback := func(cause error, reloadService bool) (*ApplyResult, error) {
 		result.RolledBack = true
-		rbErrs := s.rollbackApply(ctx, configPath, backupPath, hadOldConfig, oldConfigMode, oldState, hadOldState, reloadService)
+		rbErrs := s.rollbackApply(ctx, configPath, backupPath, hadOldConfig, oldConfigMode, oldState, hadOldState, stateSaved, result.FirewallSynced, reloadService)
+		if hadOldConfig {
+			_ = os.Remove(backupPath)
+		}
 		if len(rbErrs) > 0 {
 			return result, app.SystemError(
 				"apply_rollback_partial",
@@ -170,6 +187,7 @@ func (s *Service) ApplyWithOptions(ctx context.Context, st *state.State, opts Ap
 		if err := s.deps.Store.Save(st); err != nil {
 			return rollback(fmt.Errorf("保存 state.json 失败: %w", err), false)
 		}
+		stateSaved = true
 	}
 
 	if s.deps.Firewall != nil {
@@ -179,6 +197,9 @@ func (s *Service) ApplyWithOptions(ctx context.Context, st *state.State, opts Ap
 		}
 		result.FirewallSynced = true
 		result.FirewallBackend = string(s.deps.Firewall.Backend())
+		if result.FirewallBackend == string(sys.FirewallNFTables) {
+			result.Warnings = append(result.Warnings, s.detectNFTDropChainWarnings(ctx)...)
+		}
 	}
 
 	if !opts.SkipReload && s.deps.ServiceManager != nil {
@@ -203,6 +224,16 @@ func (s *Service) ApplyWithOptions(ctx context.Context, st *state.State, opts Ap
 			result.Warnings = append(result.Warnings, fmt.Sprintf("订阅缓存刷新失败: %v", err))
 		} else {
 			result.SubRefreshed = true
+		}
+	}
+
+	if hadOldConfig && backupPath != "" {
+		stableBackup := configPath + ".bak"
+		if err := os.Rename(backupPath, stableBackup); err == nil {
+			result.BackupPath = stableBackup
+		} else {
+			_ = os.Remove(backupPath)
+			result.BackupPath = ""
 		}
 	}
 
@@ -235,15 +266,31 @@ func (s *Service) probeServiceHealth(ctx context.Context, st *state.State) error
 	if s.deps.HealthProbe != nil {
 		return s.deps.HealthProbe(ctx, st)
 	}
+	return s.waitServiceActive(ctx, sys.SingBoxServiceName)
+}
+
+func (s *Service) waitServiceActive(ctx context.Context, name string) error {
 	if s.deps.ServiceManager == nil {
 		return nil
 	}
-	status, err := s.deps.ServiceManager.Status(ctx, sys.SingBoxServiceName)
-	if err != nil {
-		return err
-	}
-	if !status.Active {
-		return fmt.Errorf("sing-box 服务未处于 active 状态（当前: %s）", status.State)
+	delay := s.healthSettleDelay()
+	for i := 0; i < serviceSettleChecks; i++ {
+		if i > 0 && delay > 0 {
+			t := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return ctx.Err()
+			case <-t.C:
+			}
+		}
+		status, err := s.deps.ServiceManager.Status(ctx, name)
+		if err != nil {
+			return err
+		}
+		if !status.Active {
+			return fmt.Errorf("%s 服务未处于 active 状态（当前: %s）", name, status.State)
+		}
 	}
 	return nil
 }
@@ -255,8 +302,13 @@ func (s *Service) rollbackApply(
 	oldConfigMode os.FileMode,
 	oldState *state.State,
 	hadOldState bool,
+	stateSaved bool,
+	firewallSynced bool,
 	reloadService bool,
 ) []string {
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+
 	var rbErrs []string
 
 	if hadOldConfig {
@@ -264,8 +316,8 @@ func (s *Service) rollbackApply(
 		if err != nil {
 			rbErrs = append(rbErrs, fmt.Sprintf("读取备份配置 %s 失败: %v", backupPath, err))
 		} else {
-			restoreTmp := configPath + ".restore.tmp"
-			if err := writeFileSync(restoreTmp, data, oldConfigMode); err != nil {
+			restoreTmp, err := writeTempFileSync(filepath.Dir(configPath), ".config-restore-*.tmp", data, oldConfigMode)
+			if err != nil {
 				rbErrs = append(rbErrs, fmt.Sprintf("写入回滚临时文件失败: %v", err))
 			} else if err := os.Rename(restoreTmp, configPath); err != nil {
 				_ = os.Remove(restoreTmp)
@@ -282,17 +334,35 @@ func (s *Service) rollbackApply(
 		if err := s.deps.Store.Save(oldState); err != nil {
 			rbErrs = append(rbErrs, fmt.Sprintf("还原旧 state.json 失败: %v", err))
 		}
+	} else if !hadOldState && stateSaved && s.deps.Store != nil {
+		statePath := s.deps.Store.Path()
+		for _, p := range []string{statePath, statePath + ".lock"} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				rbErrs = append(rbErrs, fmt.Sprintf("删除首次创建的 %s 失败: %v", p, err))
+			}
+		}
 	}
 
 	if hadOldState && s.deps.Firewall != nil {
-		if err := s.deps.Firewall.Apply(ctx, sys.BuildFirewallPlan(oldState)); err != nil {
+		if err := s.deps.Firewall.Apply(rbCtx, sys.BuildFirewallPlan(oldState)); err != nil {
 			rbErrs = append(rbErrs, fmt.Sprintf("恢复旧防火墙规则失败: %v", err))
+		}
+	} else if !hadOldState && firewallSynced {
+		switch {
+		case s.deps.FirewallCleanup != nil:
+			if err := s.deps.FirewallCleanup(rbCtx); err != nil {
+				rbErrs = append(rbErrs, fmt.Sprintf("清理首次创建的防火墙规则失败: %v", err))
+			}
+		case s.deps.Firewall != nil:
+			if err := s.deps.Firewall.Cleanup(rbCtx); err != nil {
+				rbErrs = append(rbErrs, fmt.Sprintf("清理首次创建的防火墙规则失败: %v", err))
+			}
 		}
 	}
 
 	if reloadService && hadOldConfig && s.deps.ServiceManager != nil {
-		if err := s.deps.ServiceManager.Reload(ctx, sys.SingBoxServiceName); err != nil {
-			if restartErr := s.deps.ServiceManager.Restart(ctx, sys.SingBoxServiceName); restartErr != nil {
+		if err := s.deps.ServiceManager.Reload(rbCtx, sys.SingBoxServiceName); err != nil {
+			if restartErr := s.deps.ServiceManager.Restart(rbCtx, sys.SingBoxServiceName); restartErr != nil {
 				rbErrs = append(rbErrs, fmt.Sprintf("重载旧配置失败: %v (restart: %v)", err, restartErr))
 			}
 		}
@@ -311,6 +381,9 @@ func (s *Service) renderServerConfig(st *state.State) ([]byte, error) {
 		Registry:      s.registry(),
 		RuleSetURLs:   buildRuleSetURLOverrides(st),
 		CacheFilePath: s.cacheDBPath(st),
+	}
+	if st != nil && st.Core.API.DashboardEnabled && strings.TrimSpace(opts.ExternalUIDir) == "" {
+		opts.ExternalUIDir = app.DefaultDashboardDir
 	}
 	if s.deps.Cert != nil {
 		opts.CertResolver = certResolverAdapter{st: st, manager: s.deps.Cert}
@@ -402,29 +475,31 @@ func configPathOf(st *state.State) string {
 	return DefaultConfigPath
 }
 
-func writeFileSync(path string, data []byte, perm os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+func writeTempFileSync(dir, pattern string, data []byte, perm os.FileMode) (string, error) {
+	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
-		return err
+		return "", err
+	}
+	path := f.Name()
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(path)
 	}
 	if err := f.Chmod(perm); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
-		return err
+		cleanup()
+		return "", err
 	}
 	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
-		return err
+		cleanup()
+		return "", err
 	}
 	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
-		return err
+		cleanup()
+		return "", err
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(path)
-		return err
+		return "", err
 	}
-	return nil
+	return path, nil
 }

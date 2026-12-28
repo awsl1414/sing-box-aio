@@ -202,12 +202,22 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 	if !ok {
 		return nil, app.NotFoundError("protocol_not_found", fmt.Sprintf("未知协议 %q", name), nil)
 	}
-	if opts.Port != nil {
+	if opts.Port != nil && proto != "naive" {
 		if err := s.checkPortConflict(st, proto, *opts.Port, false, wasEnabled && *opts.Port == oldPort); err != nil {
 			return nil, err
 		}
 	}
 
+	bindCertRef := func(rawRef string, setDirect func(string)) error {
+		ref := strings.TrimSpace(rawRef)
+		if ref != "" && s.deps.Cert != nil {
+			return s.deps.Cert.Bind(st, proto, ref)
+		}
+		setDirect(ref)
+		return nil
+	}
+
+	naiveQUICTurnedOn := false
 	var extraWarnings []string
 	switch proto {
 	case "vless_reality":
@@ -237,12 +247,8 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 			cfg.Password = *opts.Password
 		}
 		if opts.CertRef != nil {
-			if s.deps.Cert != nil {
-				if err := s.deps.Cert.Bind(st, proto, strings.TrimSpace(*opts.CertRef)); err != nil {
-					return nil, err
-				}
-			} else {
-				cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+			if err := bindCertRef(*opts.CertRef, func(ref string) { cfg.CertRef = ref }); err != nil {
+				return nil, err
 			}
 		}
 		if opts.ObfsType != nil {
@@ -286,7 +292,9 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 			cfg.Password = *opts.Password
 		}
 		if opts.CertRef != nil {
-			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+			if err := bindCertRef(*opts.CertRef, func(ref string) { cfg.CertRef = ref }); err != nil {
+				return nil, err
+			}
 		}
 		if opts.IPMode != nil {
 			mode, err := normalizeIPModeOption("protocols.anytls.ip_mode", *opts.IPMode)
@@ -307,7 +315,9 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 			cfg.Password = *opts.Password
 		}
 		if opts.CertRef != nil {
-			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+			if err := bindCertRef(*opts.CertRef, func(ref string) { cfg.CertRef = ref }); err != nil {
+				return nil, err
+			}
 		}
 		if opts.IPMode != nil {
 			mode, err := normalizeIPModeOption("protocols.tuic_v5.ip_mode", *opts.IPMode)
@@ -331,7 +341,9 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 			cfg.TLS = *opts.TLS
 		}
 		if opts.CertRef != nil {
-			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+			if err := bindCertRef(*opts.CertRef, func(ref string) { cfg.CertRef = ref }); err != nil {
+				return nil, err
+			}
 		}
 		if opts.CDNHost != nil {
 			cfg.CDNHost = strings.TrimSpace(*opts.CDNHost)
@@ -345,8 +357,25 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		}
 	case "naive":
 		cfg := &st.Protocols.Naive
+		prevQUIC := cfg.QUIC
+		if opts.QUIC != nil {
+			cfg.QUIC = *opts.QUIC
+		}
+		naiveQUICTurnedOn = !prevQUIC && cfg.QUIC
+		targetPort := cfg.Port
 		if opts.Port != nil {
-			cfg.Port = *opts.Port
+			targetPort = *opts.Port
+		}
+		if opts.Port != nil {
+			exemptHost := wasEnabled && targetPort == oldPort && !naiveQUICTurnedOn
+			if err := s.checkPortConflict(st, proto, targetPort, false, exemptHost); err != nil {
+				return nil, err
+			}
+			cfg.Port = targetPort
+		} else if naiveQUICTurnedOn && (wasEnabled || opts.Enable) {
+			if err := s.checkPortConflict(st, proto, targetPort, false, false); err != nil {
+				return nil, err
+			}
 		}
 		if opts.Username != nil {
 			cfg.Username = strings.TrimSpace(*opts.Username)
@@ -355,10 +384,9 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 			cfg.Password = *opts.Password
 		}
 		if opts.CertRef != nil {
-			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
-		}
-		if opts.QUIC != nil {
-			cfg.QUIC = *opts.QUIC
+			if err := bindCertRef(*opts.CertRef, func(ref string) { cfg.CertRef = ref }); err != nil {
+				return nil, err
+			}
 		}
 	case "shadowtls_ss2022":
 		cfg := &st.Protocols.ShadowTLSSS2022
@@ -396,7 +424,9 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 			cfg.Path = strings.TrimSpace(*opts.Path)
 		}
 		if opts.CertRef != nil {
-			cfg.CertRef = strings.TrimSpace(*opts.CertRef)
+			if err := bindCertRef(*opts.CertRef, func(ref string) { cfg.CertRef = ref }); err != nil {
+				return nil, err
+			}
 		}
 		if opts.ECHEnabled != nil {
 			cfg.ECHEnabled = *opts.ECHEnabled
@@ -421,7 +451,7 @@ func (s *Service) ProtoSet(ctx context.Context, name string, opts ProtoSetOption
 		if err := checkProtocolReadiness(st, proto); err != nil {
 			return nil, err
 		}
-		if opts.Port == nil {
+		if opts.Port == nil && !naiveQUICTurnedOn {
 			if curPort, _, exists := protocolPortAndEnabled(st, proto); exists {
 				if err := s.checkPortConflict(st, proto, curPort, false, wasEnabled); err != nil {
 					return nil, err

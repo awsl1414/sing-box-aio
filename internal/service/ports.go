@@ -533,7 +533,59 @@ func stateUsedPortsByNetwork(st *state.State, excludeProto string) map[string]ma
 			}
 		}
 	}
+	if excludeProto != "core-api" && st.Core.API.Enabled {
+		if port := parseListenPort(st.Core.API.Listen); port > 0 {
+			add("tcp", port, "core-api")
+		}
+	}
 	return used
+}
+
+// stateUDPPortRangeOwner 检查 [from, to] 是否与任意已启用 UDP 主端口、extra_ports 或 hysteria2.hop_ports 重叠。
+// skipExactHop 为非空时跳过完全相等的已有 hop 区间（用于幂等重复添加）。
+func stateUDPPortRangeOwner(st *state.State, excludeProto string, from, to int, skipExactHop string) (string, bool) {
+	if st == nil || from > to {
+		return "", false
+	}
+	overlaps := func(a, b int) bool {
+		return from <= b && a <= to
+	}
+	if excludeProto != "hysteria2" && st.Protocols.Hysteria2.Enabled {
+		if st.Protocols.Hysteria2.Port > 0 && overlaps(st.Protocols.Hysteria2.Port, st.Protocols.Hysteria2.Port) {
+			return "hysteria2", true
+		}
+	}
+	// 当检查 hysteria2 自身的 hop_ports 时（excludeProto == ""），仍需检查所有 hop_ports 与主端口。
+	if st.Protocols.Hysteria2.Enabled && excludeProto != "hysteria2" {
+		for _, spec := range st.Protocols.Hysteria2.HopPorts {
+			hf, ht, err := sys.ParsePortRange(spec)
+			if err != nil {
+				continue
+			}
+			if skipExactHop != "" && formatPortRangeSpec(hf, ht) == skipExactHop {
+				continue
+			}
+			if overlaps(hf, ht) {
+				return "hysteria2 (hop " + formatPortRangeSpec(hf, ht) + ")", true
+			}
+		}
+	}
+	if excludeProto != "tuic_v5" && st.Protocols.TUICv5.Enabled {
+		if st.Protocols.TUICv5.Port > 0 && overlaps(st.Protocols.TUICv5.Port, st.Protocols.TUICv5.Port) {
+			return "tuic_v5", true
+		}
+		for _, ep := range st.Protocols.TUICv5.ExtraPorts {
+			if ep > 0 && overlaps(ep, ep) {
+				return "tuic_v5 (extra)", true
+			}
+		}
+	}
+	if excludeProto != "naive" && st.Protocols.Naive.Enabled && st.Protocols.Naive.QUIC {
+		if st.Protocols.Naive.Port > 0 && overlaps(st.Protocols.Naive.Port, st.Protocols.Naive.Port) {
+			return "naive", true
+		}
+	}
+	return "", false
 }
 
 // checkPortConflict 同时检查 state.json 同传输层冲突与宿主机实时端口占用；
@@ -561,6 +613,15 @@ func (s *Service) checkPortConflictWithFlag(st *state.State, proto string, port 
 				fmt.Sprintf("端口 %d/%s 已被 %s 占用，请更换端口或使用 %s 分配空闲端口", port, netName, owner, randomFlag),
 				nil,
 			)
+		}
+		if netName == "udp" {
+			if owner, conflict := stateUDPPortRangeOwner(st, proto, port, port, ""); conflict {
+				return app.ValidationError(
+					"port_in_use",
+					fmt.Sprintf("端口 %d/udp 已被 %s 占用，请更换端口或使用 %s 分配空闲端口", port, owner, randomFlag),
+					nil,
+				)
+			}
 		}
 	}
 	if force || exemptHostSelf {
@@ -635,6 +696,11 @@ func (s *Service) allocateRandomPortForState(st *state.State, proto string, pref
 		for _, netName := range nets {
 			if _, taken := used[netName][port]; taken {
 				return false
+			}
+			if netName == "udp" {
+				if _, conflict := stateUDPPortRangeOwner(st, proto, port, port, ""); conflict {
+					return false
+				}
 			}
 		}
 		for _, netName := range nets {

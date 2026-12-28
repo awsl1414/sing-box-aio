@@ -15,8 +15,6 @@ import (
 	"github.com/awsl1414/sing-box-aio/internal/sys"
 )
 
-const defaultBBRSysctlPath = "/etc/sysctl.d/99-sing-box-aio-bbr.conf"
-
 // UninstallOptions 控制卸载清理范围。
 type UninstallOptions struct {
 	// Purge 为 true 时彻底删除 state.json、托管证书目录与规则集缓存目录。
@@ -52,7 +50,8 @@ func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 		}
 	}
 	certDir := s.certDir()
-	cacheDir := routing.DefaultCacheDir
+	cacheDir := s.defaultRulesetCacheDir()
+	dashboardDir := s.dashboardDir()
 	var (
 		st           *state.State
 		selfCertPath string
@@ -127,7 +126,7 @@ func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 	if !opts.Purge {
 		result.Preserved = append(result.Preserved, statePath, certDir, cacheDir)
 	} else {
-		for _, target := range []string{statePath, statePath + ".bak", statePath + ".tmp", cacheDBPath} {
+		for _, target := range []string{statePath, statePath + ".lock", statePath + ".bak", statePath + ".tmp", cacheDBPath} {
 			if removed, err := removeFileIfExists(target); err != nil {
 				result.Errors = append(result.Errors, fmt.Sprintf("删除文件 %s 失败: %v", target, err))
 			} else if removed {
@@ -152,9 +151,11 @@ func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 			}
 		}
 
-		for _, dir := range []string{certDir, cacheDir} {
-			if !isSafeDirToRemove(dir) {
-				result.Errors = append(result.Errors, fmt.Sprintf("跳过不安全的目录删除: %s", dir))
+		for _, dir := range uniqueCleanPaths(certDir, cacheDir, dashboardDir) {
+			if !s.isManagedPurgeDir(dir, certDir) {
+				if _, err := os.Stat(dir); err == nil {
+					result.Preserved = append(result.Preserved, dir)
+				}
 				continue
 			}
 			removed, err := removeDirIfExists(dir)
@@ -167,7 +168,7 @@ func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (*Uninst
 
 		// 仅使用 os.Remove 尝试移除已清空的托管父目录，绝不递归删除可能存放用户数据的目录。
 		for _, parentDir := range s.managedParentDirs(statePath, configPath, cacheDBPath) {
-			if !isSafeDirToRemove(parentDir) {
+			if !isSafeParentDirToRemove(parentDir) {
 				continue
 			}
 			removed, err := removeEmptyDirIfExists(parentDir)
@@ -207,28 +208,42 @@ func removeFileIfExists(path string) (bool, error) {
 	return true, nil
 }
 
-func (s *Service) bbrSysctlPath() string {
+func (s *Service) rootedPath(absPath string) string {
 	if root := strings.TrimSpace(s.deps.SysRootDir); root != "" && filepath.Clean(root) != "/" {
-		return filepath.Join(root, strings.TrimPrefix(defaultBBRSysctlPath, "/"))
+		return filepath.Join(root, strings.TrimPrefix(absPath, "/"))
 	}
-	return defaultBBRSysctlPath
+	return absPath
+}
+
+func (s *Service) bbrSysctlPath() string {
+	return s.rootedPath(app.DefaultBBRSysctlPath)
+}
+
+func (s *Service) defaultRulesetCacheDir() string {
+	return s.rootedPath(routing.DefaultCacheDir)
+}
+
+func (s *Service) dashboardDir() string {
+	return s.rootedPath(app.DefaultDashboardDir)
 }
 
 func (s *Service) managedParentDirs(statePath, configPath, cacheDBPath string) []string {
 	if root := strings.TrimSpace(s.deps.SysRootDir); root != "" && filepath.Clean(root) != "/" {
 		return uniqueCleanPaths(
-			filepath.Join(root, "var/lib/sing-box-aio"),
-			filepath.Join(root, "etc/sing-box-aio"),
-			filepath.Join(root, "etc/sing-box"),
+			filepath.Dir(cacheDBPath),
+			s.rootedPath(app.DefaultWorkingDir),
+			s.rootedPath(app.DefaultStateDir),
+			s.rootedPath(app.DefaultSingBoxDir),
 		)
 	}
 	if filepath.Clean(statePath) == filepath.Clean(state.DefaultStatePath) &&
 		filepath.Clean(configPath) == filepath.Clean(DefaultConfigPath) {
-		return []string{
-			"/var/lib/sing-box-aio",
-			"/etc/sing-box-aio",
-			"/etc/sing-box",
-		}
+		return uniqueCleanPaths(
+			filepath.Dir(cacheDBPath),
+			app.DefaultWorkingDir,
+			app.DefaultStateDir,
+			app.DefaultSingBoxDir,
+		)
 	}
 	return uniqueCleanPaths(
 		filepath.Dir(cacheDBPath),
@@ -320,7 +335,55 @@ func removeDirIfExists(dir string) (bool, error) {
 	return true, nil
 }
 
-func isSafeDirToRemove(dir string) bool {
+func canonicalPath(p string) (string, bool) {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return "", false
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", false
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved), true
+	}
+	return filepath.Clean(abs), true
+}
+
+func (s *Service) isManagedPurgeDir(dir, certDir string) bool {
+	if !isSafeParentDirToRemove(dir) {
+		return false
+	}
+	target, ok := canonicalPath(dir)
+	if !ok {
+		return false
+	}
+	exactManaged := []string{
+		s.rootedPath(app.DefaultCertsDir),
+		s.rootedPath(app.DefaultRulesetCacheDir),
+		s.rootedPath(app.DefaultDashboardDir),
+	}
+	if c := strings.TrimSpace(certDir); c != "" && c == strings.TrimSpace(s.deps.CertDir) {
+		exactManaged = append(exactManaged, c)
+	}
+	for _, allowed := range exactManaged {
+		if cand, ok := canonicalPath(allowed); ok && target == cand {
+			return true
+		}
+	}
+	managedRoots := []string{
+		s.rootedPath(app.DefaultWorkingDir),
+		s.rootedPath(app.DefaultStateDir),
+	}
+	for _, root := range managedRoots {
+		if isPathWithinDir(target, root) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSafeParentDirToRemove(dir string) bool {
 	cleaned := filepath.Clean(strings.TrimSpace(dir))
 	if cleaned == "" || cleaned == "." || cleaned == string(filepath.Separator) {
 		return false

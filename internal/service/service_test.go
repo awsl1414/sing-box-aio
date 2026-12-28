@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -88,7 +89,11 @@ type fakeServiceManager struct {
 	reloadErr    error
 	restartErr   error
 	startErr     error
+	statusErr    error
+	onStatus     func(name string) (sys.ServiceStatus, error)
 	logsOut      string
+	streamOut    string
+	streamErr    error
 	reloadAlways bool
 	failCount    int
 }
@@ -155,20 +160,46 @@ func (m *fakeServiceManager) Reload(_ context.Context, name string) error {
 
 func (m *fakeServiceManager) Status(_ context.Context, name string) (sys.ServiceStatus, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if s, ok := m.statuses[name]; ok {
-		return s, nil
+	fn := m.onStatus
+	sErr := m.statusErr
+	st, ok := m.statuses[name]
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(name)
+	}
+	if sErr != nil {
+		return sys.ServiceStatus{}, sErr
+	}
+	if ok {
+		return st, nil
 	}
 	return sys.ServiceStatus{Name: name, Active: false, State: "inactive"}, nil
 }
 
-func (m *fakeServiceManager) Logs(_ context.Context, name string, _ int, _ bool) (string, error) {
+func (m *fakeServiceManager) Logs(_ context.Context, name string, _ int) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.logsOut != "" {
 		return m.logsOut, nil
 	}
 	return "log line for " + name + "\n", nil
+}
+
+func (m *fakeServiceManager) StreamLogs(_ context.Context, name string, _ int, stdout, _ io.Writer) error {
+	m.mu.Lock()
+	out := m.streamOut
+	err := m.streamErr
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if out == "" {
+		out = "stream line for " + name + "\n"
+	}
+	if stdout != nil {
+		_, _ = io.WriteString(stdout, out)
+	}
+	return nil
 }
 
 func (m *fakeServiceManager) Remove(_ context.Context, name string) error {
@@ -181,16 +212,18 @@ func (m *fakeServiceManager) Remove(_ context.Context, name string) error {
 }
 
 type fakeScheduleManager struct {
-	mu       sync.Mutex
-	backend  sys.InitSystem
-	entries  map[string]string
-	disabled []string
+	mu        sync.Mutex
+	backend   sys.InitSystem
+	entries   map[string]string
+	intervals map[string]time.Duration
+	disabled  []string
 }
 
 func newFakeScheduleManager() *fakeScheduleManager {
 	return &fakeScheduleManager{
-		backend: sys.InitSystemd,
-		entries: map[string]string{},
+		backend:   sys.InitSystemd,
+		entries:   map[string]string{},
+		intervals: map[string]time.Duration{},
 	}
 }
 
@@ -200,6 +233,7 @@ func (m *fakeScheduleManager) SetSchedule(_ context.Context, name string, interv
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.entries[name] = interval.String() + "|" + execStart
+	m.intervals[name] = interval
 	return nil
 }
 
@@ -425,9 +459,10 @@ func newTestEnv(t *testing.T, initState bool) *testEnv {
 			}, nil
 		},
 		Now:            func() time.Time { return env.fixedNow },
-		SelfBinaryPath: "/usr/local/bin/sing-box-aio",
+		SelfBinaryPath: app.DefaultSelfBinaryPath,
 		CertDir:        env.certDir,
 	})
+	env.svc.healthCheckDelay = 0
 
 	if initState {
 		st, err := state.DefaultState()
@@ -555,13 +590,16 @@ func TestApplyPipelineSuccess(t *testing.T) {
 	if res.ReloadAction != "reload" {
 		t.Fatalf("expected reload action, got %q", res.ReloadAction)
 	}
-	if len(env.core.checkCalls) != 1 || env.core.checkCalls[0] != env.configPath+".tmp" {
-		t.Fatalf("expected check on .tmp file, got %v", env.core.checkCalls)
+	if len(env.core.checkCalls) != 1 || !strings.HasPrefix(filepath.Base(env.core.checkCalls[0]), ".config-") || !strings.HasSuffix(env.core.checkCalls[0], ".tmp") {
+		t.Fatalf("expected check on unique temp config file, got %v", env.core.checkCalls)
 	}
-	if _, err := os.Stat(env.configPath + ".tmp"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected .tmp cleaned up, stat err=%v", err)
+	if _, err := os.Stat(env.core.checkCalls[0]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected temp config file cleaned up, stat err=%v", err)
 	}
-	bakData, err := os.ReadFile(env.configPath + ".bak")
+	if res.BackupPath == "" {
+		t.Fatalf("expected non-empty BackupPath")
+	}
+	bakData, err := os.ReadFile(res.BackupPath)
 	if err != nil || !strings.Contains(string(bakData), `"old":true`) {
 		t.Fatalf("expected old config backed up, err=%v data=%s", err, string(bakData))
 	}
@@ -801,6 +839,11 @@ func TestProtocolAndPortHopOperations(t *testing.T) {
 	}
 
 	beforeSt, _ := env.store.Load()
+	beforeSt.Protocols.Hysteria2.Port = 19999
+	beforeSt.Protocols.Hysteria2.HopPorts = []string{"20001:20050"}
+	if err := env.store.Save(beforeSt); err != nil {
+		t.Fatalf("pin hysteria2 ports: %v", err)
+	}
 	oldUUID := beforeSt.Protocols.VLESSReality.UUID
 	if _, err := env.svc.ProtoResetUUID(ctx, "vless_reality"); err != nil {
 		t.Fatalf("ProtoResetUUID: %v", err)
@@ -1129,7 +1172,7 @@ func TestCoreAndSubscriptionPush(t *testing.T) {
 	if err != nil || !info.DashboardEnabled || !strings.Contains(info.UIURL, "9091") {
 		t.Fatalf("CoreDashboardInfo: %+v err=%v", info, err)
 	}
-	if logs, err := env.svc.CoreLogs(ctx, 20, false); err != nil || logs == "" {
+	if logs, err := env.svc.CoreLogs(ctx, 20); err != nil || logs == "" {
 		t.Fatalf("CoreLogs: %q err=%v", logs, err)
 	}
 
@@ -1206,26 +1249,124 @@ func TestUninstallPreserveAndPurge(t *testing.T) {
 		}
 	})
 
-	t.Run("purge deletes state certs and cache", func(t *testing.T) {
-		env := newTestEnv(t, true)
-		_ = os.MkdirAll(env.cacheDir, 0o755)
-		_ = os.WriteFile(filepath.Join(env.cacheDir, "ai.srs"), []byte("srs"), 0o644)
-		cacheDB := filepath.Join(env.dir, "cache.db")
-		_ = os.WriteFile(cacheDB, []byte("db"), 0o644)
-		_ = os.WriteFile(env.statePath+".bak", []byte("{}"), 0o600)
-		_ = os.WriteFile(env.statePath+".tmp", []byte("{}"), 0o600)
+	t.Run("purge deletes managed state lock certs rulesets and dashboard", func(t *testing.T) {
+		root := t.TempDir()
+		statePath := filepath.Join(root, "etc/sing-box-aio/state.json")
+		configPath := filepath.Join(root, "etc/sing-box/config.json")
+		certDir := filepath.Join(root, "etc/sing-box-aio/certs")
+		cacheDir := filepath.Join(root, "var/lib/sing-box-aio/rulesets")
+		dashboardDir := filepath.Join(root, "var/lib/sing-box-aio/dashboard")
+		cacheDB := filepath.Join(root, "var/lib/sing-box-aio/cache.db")
 
-		res, err := env.svc.Uninstall(context.Background(), UninstallOptions{Purge: true})
+		for _, dir := range []string{filepath.Dir(statePath), filepath.Dir(configPath), certDir, cacheDir, dashboardDir} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = os.WriteFile(configPath, []byte("{}"), 0o640)
+		_ = os.WriteFile(filepath.Join(cacheDir, "ai.srs"), []byte("srs"), 0o644)
+		_ = os.WriteFile(filepath.Join(dashboardDir, "index.html"), []byte("<html></html>"), 0o644)
+		_ = os.WriteFile(cacheDB, []byte("db"), 0o644)
+		_ = os.WriteFile(statePath+".bak", []byte("{}"), 0o600)
+		_ = os.WriteFile(statePath+".tmp", []byte("{}"), 0o600)
+
+		store := state.NewStore(statePath)
+		st, err := state.DefaultState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Core.ConfigPath = configPath
+		st.Routing.Ruleset.CacheDir = cacheDir
+		st.Certificates.SelfSigned.CertPath = filepath.Join(certDir, "self.pem")
+		st.Certificates.SelfSigned.KeyPath = filepath.Join(certDir, "self.key")
+		_ = os.WriteFile(st.Certificates.SelfSigned.CertPath, []byte("c"), 0o644)
+		_ = os.WriteFile(st.Certificates.SelfSigned.KeyPath, []byte("k"), 0o600)
+		if err := store.Save(st); err != nil {
+			t.Fatal(err)
+		}
+
+		svc := NewService(Deps{
+			Store:           store,
+			SysRootDir:      root,
+			ServiceManager:  newFakeServiceManager(),
+			ScheduleManager: newFakeScheduleManager(),
+			Firewall:        newFakeFirewall(),
+			CertDir:         certDir,
+		})
+
+		res, err := svc.Uninstall(context.Background(), UninstallOptions{Purge: true})
 		if err != nil {
 			t.Fatalf("Uninstall purge failed: %v", err)
 		}
 		if !res.Purge {
 			t.Fatalf("expected Purge=true")
 		}
-		for _, path := range []string{env.configPath, env.statePath, env.statePath + ".bak", env.statePath + ".tmp", cacheDB, env.certDir, env.cacheDir} {
+		for _, path := range []string{
+			configPath,
+			statePath,
+			statePath + ".lock",
+			statePath + ".bak",
+			statePath + ".tmp",
+			cacheDB,
+			certDir,
+			cacheDir,
+			dashboardDir,
+			filepath.Dir(statePath),
+			filepath.Dir(cacheDB),
+			filepath.Dir(configPath),
+		} {
 			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("expected %s removed on purge, err=%v", path, err)
 			}
+		}
+	})
+
+	t.Run("purge preserves external CacheDir outside managed roots", func(t *testing.T) {
+		root := t.TempDir()
+		extCacheDir := filepath.Join(t.TempDir(), "shared-rules")
+		if err := os.MkdirAll(extCacheDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(extCacheDir, "keep.srs")
+		_ = os.WriteFile(sentinel, []byte("keep"), 0o644)
+
+		statePath := filepath.Join(root, "etc/sing-box-aio/state.json")
+		configPath := filepath.Join(root, "etc/sing-box/config.json")
+		certDir := filepath.Join(root, "etc/sing-box-aio/certs")
+		dashboardDir := filepath.Join(root, "var/lib/sing-box-aio/dashboard")
+		_ = os.MkdirAll(filepath.Dir(configPath), 0o755)
+		_ = os.MkdirAll(certDir, 0o755)
+		_ = os.MkdirAll(dashboardDir, 0o755)
+
+		store := state.NewStore(statePath)
+		st, err := state.DefaultState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Core.ConfigPath = configPath
+		st.Routing.Ruleset.CacheDir = extCacheDir
+		if err := store.Save(st); err != nil {
+			t.Fatal(err)
+		}
+
+		svc := NewService(Deps{
+			Store:      store,
+			SysRootDir: root,
+			Firewall:   newFakeFirewall(),
+			CertDir:    certDir,
+		})
+		res, err := svc.Uninstall(context.Background(), UninstallOptions{Purge: true})
+		if err != nil {
+			t.Fatalf("Uninstall purge failed: %v", err)
+		}
+		if _, err := os.Stat(sentinel); err != nil {
+			t.Fatalf("external CacheDir file must NOT be deleted: %v", err)
+		}
+		if !slices.Contains(res.Preserved, extCacheDir) {
+			t.Fatalf("expected external CacheDir in Preserved, got %v", res.Preserved)
+		}
+		if _, err := os.Stat(dashboardDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected managed dashboardDir removed, err=%v", err)
 		}
 	})
 

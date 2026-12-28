@@ -32,7 +32,10 @@ func (s *Service) selfUpdater(currentVersion string) SelfUpdater {
 			if s.deps.ServiceManager == nil {
 				return nil
 			}
-			return s.deps.ServiceManager.Restart(ctx, sys.SubServerServiceName)
+			if err := s.deps.ServiceManager.Restart(ctx, sys.SubServerServiceName); err != nil {
+				return err
+			}
+			return s.waitServiceActive(ctx, sys.SubServerServiceName)
 		},
 	}
 }
