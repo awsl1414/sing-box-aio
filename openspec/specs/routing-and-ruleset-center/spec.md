@@ -56,9 +56,9 @@ The `internal/routing` package SHALL synchronize `.srs` and `.mrs` files into `c
 ### Requirement: Pure Go WARP registration and import without hardcoded fallback
 The `internal/routing` package SHALL implement pure Go X25519 key generation, Cloudflare WARP device registration, `client_id` decoding into `[3]int` `reserved`, and validated manual import without any hardcoded fallback account or private key.
 
-#### Scenario: Successful registration decodes reserved bytes and endpoint
-- **WHEN** `RegisterWARP` receives a valid Cloudflare WARP JSON response containing IPv4/IPv6 addresses, base64 `client_id`, and peer endpoint
-- **THEN** it SHALL return an enabled `state.WARPConfig` with a standard Base64 X25519 private key, CIDR-normalized `local_v4`/`local_v6`, decoded 3-byte `reserved [3]int`, and endpoint.
+#### Scenario: Successful registration decodes reserved bytes and handles :0 endpoint port
+- **WHEN** `RegisterWARP` receives a valid Cloudflare WARP JSON response containing IPv4/IPv6 addresses, base64 `client_id`, and peer endpoint (including real API payloads where `endpoint.v4` has port `:0`)
+- **THEN** it SHALL return an enabled `state.WARPConfig` with a standard Base64 X25519 private key, CIDR-normalized `local_v4`/`local_v6`, decoded 3-byte `reserved [3]int`, and resolved endpoint falling back from `:0` to `endpoint.host`'s port or `2408`.
 
 #### Scenario: Registration failure returns explicit error without fallback credentials
 - **WHEN** the WARP registration endpoint returns an error, non-2xx status, invalid JSON, or missing required fields
@@ -71,8 +71,8 @@ The `internal/routing` package SHALL implement pure Go X25519 key generation, Cl
 ### Requirement: Dual-end rule CRUD, external outbounds, and strict priority ordering
 The `internal/routing` package SHALL provide idempotent CRUD and `Move` operations for `ServerRules`, `CustomRules`, and `ExternalOutbounds` with strict validation, and SHALL emit deterministic rule chains via `EffectiveServerRules` and `EffectiveClientRules`.
 
-#### Scenario: CRUD validates outbound existence, scope, matchers, and references
-- **WHEN** adding a rule with an unknown outbound, invalid `scope`, empty match conditions, or `warp` while WARP is disabled
+#### Scenario: CRUD validates outbound scope, preset groups, matchers, and references
+- **WHEN** adding a rule with an unknown outbound, invalid `scope`, empty match conditions, `warp` or an external outbound in `client`/`both` scope (strictly `ScopeServer` only), a client preset group absent from the active preset, or `warp` while WARP is disabled
 - **THEN** the operation SHALL fail with a validation error without mutating state.
 - **WHEN** deleting an external outbound still referenced by any server or custom rule
 - **THEN** deletion SHALL fail with an error without removing the outbound.
@@ -81,6 +81,10 @@ The `internal/routing` package SHALL provide idempotent CRUD and `Move` operatio
 - **WHEN** calling `MoveServerRule`, `MoveCustomRule`, or `MoveExternalOutbound` with a valid ID/tag and target index
 - **THEN** the item SHALL be relocated to that index and out-of-bounds indices or missing IDs SHALL return errors.
 
-#### Scenario: Effective rule chains enforce priority contract
-- **WHEN** calling `EffectiveServerRules(st)` or `EffectiveClientRules(st)`
-- **THEN** rules SHALL be emitted strictly in order: `private`/`privateip` protection (`direct`) → enabled `custom_rules` filtered by `scope` → enabled `server_rules` (server) or preset groups excluding `private` and DNS-only `fakeip-filter` (client) → `final` fallback (`direct` on server, `client_profile.final_policy` defaulting to `proxy` on client).
+#### Scenario: Effective rule chains enforce priority contract and OR matcher semantics
+- **WHEN** calling `EffectiveServerRules(st)` (used directly by `server.go:buildRoute`)
+- **THEN** rules SHALL be emitted in order: enabled `custom_rules` (`server`/`both`) → enabled `server_rules` → built-in `ip_is_private: true -> direct` safety rule → `final: "direct"`, allowing custom/server rules to override or reject private IP ranges.
+- **WHEN** calling `EffectiveClientRules(st)`
+- **THEN** rules SHALL be emitted in order: `private`/`privateip` protection (`direct`) → enabled `custom_rules` (`client`/`both`) → preset groups excluding `private` and DNS-only `fakeip-filter` → `final` (`client_profile.final_policy`, defaulting to `proxy`).
+- **WHEN** rendering a rule with multiple matcher classes (`rule_set`, `domain_suffix`, `ip_cidr`) in sing-box
+- **THEN** `buildMatchRule` SHALL emit one rule per non-empty matcher class (OR semantics matching Mihomo) and drop blank entries.

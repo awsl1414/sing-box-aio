@@ -10,7 +10,7 @@
 `internal/core.Manager` MUST provide `GenerateECHKeypair(ctx, serverName...)` invoking `sing-box generate ech-keypair <plain_server_name>` via the injectable `CommandRunner` and returning parsed PEM `ECH KEYS` and `ECH CONFIGS` blocks.
 
 #### Scenario: Auto-generating ECH keys when enabling ECH
-- **WHEN** `ProtoSet` or `ProtoSetExtended` enables `vless_httpupgrade_ech` with `ech_enabled=true` and empty `ECHKey`
+- **WHEN** `ProtoSet` enables `vless_httpupgrade_ech` with `ech_enabled=true` and empty `ECHKey`
 - **THEN** the service invokes `ECHKeyGenerator.GenerateECHKeypair` and persists both `ECHKey` and `ECHConfig` before `Apply`
 
 ### Requirement: Init port 443 conflict fallback and SPKI persistence
@@ -28,10 +28,10 @@
 - **THEN** both `self.pem` and `self.key` on disk match their previous contents and `state.json` remains unchanged
 
 ### Requirement: Precise certificate reload filtering and sub-server cert_ref coverage
-`Service.CertReloadTag` MUST reject unknown tags with `NotFoundError` and reload only associated services, while `hasActiveCertBinding`, `CertReload`, and `CertSync` MUST cover `sub-server` with `tls_mode == "cert_ref"`.
+`Service.CertReload` MUST reject unknown tags with `NotFoundError` and reload only associated services, while `hasActiveCertBinding`, `CertReload`, and `CertSync` MUST cover `sub-server` with `tls_mode == "cert_ref"`, and `CertBind`/`CertRemove` MUST restart active `sing-box-aio-sub` whenever `TLSMode` changes.
 
 #### Scenario: Reloading a cert bound only to sub-server
-- **WHEN** `CertReloadTag` is called for a managed cert bound exclusively to an enabled `sub-server` in `cert_ref` mode
+- **WHEN** `CertReload` is called for a managed cert bound exclusively to an enabled `sub-server` in `cert_ref` mode
 - **THEN** `sub-server` is restarted and unrelated services are skipped
 
 ### Requirement: CLI state import and override atomic apply
@@ -42,15 +42,15 @@
 - **THEN** `Service.Apply` renders, validates, and atomically writes `config.json`
 
 ### Requirement: Reachable subscription URL fallback
-`ResolveSubscriptionBaseURL` and `ResolveSubscriptionURL` MUST substitute `server.ipv4` (or `[server.ipv6]` per `prefer_output_ip`) when `public_url` is empty and `listen` uses a wildcard host (`0.0.0.0`, `::`, `[::]`, or empty host).
+`ResolveSubscriptionBaseURL` and `ResolveSubscriptionURL` MUST substitute `server.ipv4` (or `[server.ipv6]` per `output_ip_mode`) when `public_url` is empty and `listen` uses a wildcard host (`0.0.0.0`, `::`, `[::]`, or empty host).
 
 #### Scenario: Wildcard listen address without public_url
 - **WHEN** `public_url` is empty, `listen` is `0.0.0.0:39481`, and `server.ipv4` is `203.0.113.5`
 - **THEN** the resolved subscription URL uses `http://203.0.113.5:39481/sub/<token>`
 
 ### Requirement: TUI parity and validation alignment
-The TUI MUST default to `service.NewWiredService`, use `rsa-2048` instead of `rsa2048` in certificate providers (with DNS-01/Origin CA fields), exclude `wireguard` from external outbounds, wire `openSubTLSForm` to `SubServerSetTLSWithCertRef` with `cert_ref`, and wire `openProtoEditForm` to `ProtoSetExtended` with credential inputs.
+The TUI MUST default to `service.NewWiredService`, use `rsa-2048` instead of `rsa2048` in certificate providers (with DNS-01/Origin CA fields), support all 7 external outbound types (`socks`, `http`, `wireguard`, `vless`, `hysteria2`, `anytls`, `shadowsocks`), wire `openSubTLSForm` to `SubServerSetTLS` with `cert_ref`, and wire `openProtoEditForm` to `ProtoSet` with credential inputs, while `Service` separates buffered `CoreLogs` from streaming `StreamCoreLogs`.
 
 #### Scenario: TUI form options match state validation
 - **WHEN** the TUI opens certificate provider or external outbound forms
-- **THEN** certificate provider offers `rsa-2048` and external outbound offers only `socks` and `http`
+- **THEN** certificate provider offers `rsa-2048` and external outbound offers `socks`, `http`, `wireguard`, `vless`, `hysteria2`, `anytls`, and `shadowsocks`

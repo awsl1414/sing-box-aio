@@ -87,7 +87,7 @@ sing-box-aio/
 ├── cmd/
 │   └── sing-box-aio/main.go             # 二进制入口（薄壳：注入版本信息并调用 CLI）
 ├── internal/
-│   ├── app/                             # 统一错误模型、稳定退出码与 JSON 输出信封
+│   ├── app/                             # 统一系统路径与权限常量（paths.go）、错误模型、稳定退出码与 JSON 输出信封
 │   ├── state/                           # state.json 模型、默认值、原子读写、校验与脱敏
 │   ├── protocol/                        # 8 协议注册表、参数校验与就绪度引擎（readiness.go）
 │   ├── render/                          # 服务端 config.json（含 override）与客户端多格式渲染
@@ -117,7 +117,7 @@ sing-box-aio/
 
 ### 3.1 单一事实来源：`state.json`
 
-默认路径 `/etc/sing-box-aio/state.json`（权限 `0600`）。所有运行态配置与订阅均由 `state.json` 单向渲染，禁止反向解析或文本拼接修改运行配置。
+默认路径 `/etc/sing-box-aio/state.json`（由 `internal/app/paths.go` 集中定义全部系统路径与权限常量：目录 `/etc/sing-box-aio` 权限 `0755`，`state.json` 与旁路 `flock` 锁文件 `state.json.lock` 权限 `0600`）。所有运行态配置与订阅均由 `state.json` 单向渲染，禁止反向解析或文本拼接修改运行配置。
 
 ```jsonc
 {
@@ -237,7 +237,7 @@ sing-box-aio/
 ### 4.3 声明式权限门禁（`internal/cli/privilege.go`）
 
 - 默认原则：所有会触碰系统托管路径（`/etc`、`/var/lib/sing-box`、`/var/lib/sing-box-aio`、`/usr`、`/lib`、`/root`）的可执行子命令及 TTY 根命令均要求 root。
-- 声明式豁免：通过 `markPrivilegeNone(cmd)` 标注免 root 命令（`doctor`、`version`、`completion`、`self-update`），内置 `help` / 补全探测命令与非 Runnable 父级分组命令自动放行；指向非系统路径的测试 `--state` 路径亦不拦截。`self-update` 的实际写入由 `internal/selfupdate` 在下载前做目标目录写权限预检并返回 `ExitPermission`（`5`）。
+- 声明式豁免：通过 `markPrivilegeNone(cmd)` 标注免 root 命令（`doctor`、`version`、`completion`、`self-update`、`proto check-sni`、`route preset list`），内置 `help` / 补全探测命令与非 Runnable 父级分组命令自动放行；指向非系统路径的测试 `--state` 路径亦不拦截。`self-update` 的实际写入由 `internal/selfupdate` 在下载前做目标目录写权限预检并返回 `ExitPermission`（`5`）。
 - 失败体验：返回 `ExitPermission`（`5`），人类模式输出中文原因与带正确 shell 转义的 `sudo sbaio ...` 重试命令；`--json` 模式返回标准错误码 `permission_denied`。
 
 ### 4.4 CLI 命令树
@@ -253,6 +253,7 @@ sbaio                                   # TTY 进入 TUI；非 TTY 输出帮助�
 │   ├── list
 │   ├── enable|disable <name>
 │   ├── set <name> [flags]
+│   ├── check-sni [domain...]           # 免 root 实测推荐 Reality SNI（TLS 1.3 + h2）
 │   └── reset-uuid [--proto <name>]
 ├── port
 │   ├── set <proto> [port]              # 支持 --random 与 --cdn-port
@@ -262,14 +263,15 @@ sbaio                                   # TTY 进入 TUI；非 TTY 输出帮助�
 │   ├── self-sign
 │   ├── provider add|del|list ...
 │   ├── import local|http|webdav|s3 <tag> ...
+│   ├── set-domain <tag> <domain>
 │   ├── sync [--tag <tag>] [--force]
 │   ├── reload [--tag <tag>]
 │   ├── schedule set|disable ...
 │   ├── bind <proto|sub-server> <tag>
-│   └── rm <tag>
+│   └── del <tag>                       # 别名 rm / delete
 ├── tunnel cloudflared set|enable|disable
 ├── route
-│   ├── preset list | set <minimal|balanced|full>
+│   ├── preset list | set <minimal|balanced|full>   # preset list 免 root
 │   ├── ruleset provider|list|sync|schedule ...
 │   ├── server-rule add|del|list|move
 │   ├── custom-rule add|del|list|move   # --scope server|client|both
@@ -279,13 +281,15 @@ sbaio                                   # TTY 进入 TUI；非 TTY 输出帮助�
 │   ├── ip-strategy <prefer_ipv4|prefer_ipv6|ipv4_only|ipv6_only>
 │   └── nat64 set                       # 纯 IPv6 NAT64 / DNS64
 ├── sub
-│   ├── show [--format uri|sbox|mihomo|base64|qr]
+│   ├── show [--format uri|sbox|mihomo|base64|qr] [--ipv6=true|false] [--proto <name>] [--public-url <url>]
 │   ├── server enable|disable|rotate-token|set-port|set-tls
 │   ├── gitlab set|push|disable
 │   └── telegram set|push|disable
 ├── sub-server                          # 独立常驻订阅守护服务（支持 SIGHUP 热重载）
 ├── core
-│   ├── install|upgrade|start|stop|restart|reload|check|logs [-f]
+│   ├── install|upgrade|start|stop|restart|reload|check
+│   ├── sync-firewall                   # 仅按 state.json 重放托管防火墙规则
+│   ├── logs [-f]                       # -f 直连 stdout/stderr 流式输出（拒绝与 --json 组合）
 │   └── api enable|disable|dashboard
 ├── self-update                         # 免 root --check；写入前目录预检并返回退出码 5
 ├── state
@@ -304,7 +308,7 @@ sbaio                                   # TTY 进入 TUI；非 TTY 输出帮助�
 
 ### 5.2 TUI 架构（`internal/tui/`）
 - **视图分层**：覆盖 6 大业务视图（仪表盘 `view_dashboard`、协议 `view_protocols`、证书 `view_certs`、分流 `view_routing`、订阅 `view_subscription`、内核 `view_core`）。
-- **统一布局原语（`layout.go`）**：集中管理全部断点与高度预算常量（`minTermWidth=40`、`minTermHeight=16`、`wideBreakpoint=96`、`sidebarBreakpoint=100`、`sidebarWidth=22`），实现全终端满屏自适应、宽屏左侧竖排二级导航与窄屏顶部横排切换、订阅二维码居中渲染。
+- **统一布局原语（`layout.go`）**：集中管理全部断点与高度预算常量（`minTermWidth=40`、`minTermHeight=16`、`wideBreakpoint=112`、`sidebarBreakpoint=100`、`sidebarWidth=22`），实现全终端满屏自适应、宽屏左侧竖排二级导航与窄屏顶部横排切换、订阅二维码居中渲染。
 - **CSI Hitbox 鼠标引擎（`mouse.go`）**：渲染阶段以零宽私有 CSI 序列（`\x1b[9991;...z` / `\x1b[9992;...z`）包裹控件，解析后建立带读写锁保护的精确包围盒注册表（`hitRegistry`，`-race` 零竞态）；统一驱动单击/双击/滚轮、`F2`/`ctrl+g` 鼠标与划词模式切换，以及 OSC 52 剪贴板复制。
 - **自研可点弹窗（`modals.go`）**：统一承载动作菜单（`formKindActionMenu`）、二次确认（`formKindConfirm`）与标准表单（`huh/v2`），顶部/底部按钮均可直接鼠标点击；`theme.go` 驱动浅/深双主题自适应与 `ctrl+t` 切换；`help.go` 在 `m.form != nil` 前拦截 `F1` 实现零丢态上下文帮助。
 

@@ -26,7 +26,7 @@
 
 ### 部署与环境
 
-- **一键安装**：单条命令下载并安装最新 `sing-box` 与 `sbaio`，支持 Linux `amd64` / `arm64`
+- **一键安装**：单条命令下载并安装 `sbaio`（`sing-box-aio`），支持 Linux `amd64` / `arm64`；随后运行 `sbaio init` 下载并安装最新 `sing-box`
 - **零配置开箱**：自动探测双栈 IP、生成自签证书，默认开启免域名主力 3 协议（VLESS-Reality / Hysteria-2 / AnyTLS）
 - **多系统保活**：适配 Ubuntu / Debian / Alpine / CentOS / RHEL / Fedora，自动配置 systemd / OpenRC 开机自启
 - **端口冲突保护**：部署前检测端口占用，不动宿主机既有 Nginx / OpenResty，冲突时提供实测空闲端口确认
@@ -66,7 +66,7 @@ sudo sbaio
   <img src="docs/assets/install-init.gif" alt="sing-box-aio 一键安装到初始化实录：SHA-256 校验安装、443 端口冲突选择、6 阶段实时部署日志与终端扫码" width="96%" />
 </div>
 
-> 如需非特权目录安装，可追加 `-- --install-dir ~/.local/bin`；纯命令行部署可直接运行 `sudo sbaio init`。
+> 如需非特权目录安装，请运行 `curl -fsSL https://raw.githubusercontent.com/awsl1414/sing-box-aio/main/scripts/install.sh | sh -s -- --install-dir ~/.local/bin`；纯命令行部署可直接运行 `sudo sbaio init`。
 
 ## 界面预览
 
@@ -105,7 +105,7 @@ sudo sbaio
 ```bash
 sudo sbaio                         # 打开终端管理面板
 sudo sbaio status                  # 查看内核、协议端口、证书、防火墙与订阅状态
-sudo sbaio sub show                # 打印节点分享链接与订阅地址
+sudo sbaio sub show                # 打印节点分享链接（支持 --format sbox|mihomo|base64|qr 与 --ipv6=false|true）
 sudo sbaio proto list              # 查看全部协议状态
 sudo sbaio route preset set full   # 切换为精细全分组分流预设
 sbaio self-update --check          # 检查管理工具自身是否有新版本（免 root）
@@ -124,6 +124,7 @@ sbaio doctor                       # 检查内核 BBR / kTLS 与双栈网络质�
 ```bash
 go build -o bin/sing-box-aio ./cmd/sing-box-aio
 go test -race ./...
+make sync
 make verify
 ```
 

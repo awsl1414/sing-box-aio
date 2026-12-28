@@ -367,5 +367,92 @@ else
 fi
 chmod 0755 "$RO_DIR"
 
+# 11. INSTALL_DIR 末尾斜杠归一化与 PATH 末尾斜杠匹配
+TRAILING_DIR="${TEST_ROOT}/trailing-bin"
+trailing_out="$(SBAIO_OS=Linux SBAIO_ARCH=x86_64 sh "$INSTALL_SH" --dry-run --install-dir "${TRAILING_DIR}///")"
+assert_contains "$trailing_out" "Target binary: ${TRAILING_DIR}/sing-box-aio" "trailing slash normalize"
+assert_contains "$trailing_out" "Symlink: ${TRAILING_DIR}/sbaio -> sing-box-aio" "trailing slash symlink"
+case "$trailing_out" in
+    *"${TRAILING_DIR}///"*)
+        fail "trailing slash should be stripped from INSTALL_DIR"
+        ;;
+    *)
+        pass "INSTALL_DIR trailing slashes are stripped cleanly"
+        ;;
+esac
+
+if command -v curl >/dev/null 2>&1; then
+    PATH_TRAILING_DIR="${TEST_ROOT}/path-trailing-bin"
+    path_trail_out="$(PATH="${PATH_TRAILING_DIR}/:${PATH}" SBAIO_OS=Linux SBAIO_ARCH=x86_64 sh "$INSTALL_SH" \
+        --install-dir "${PATH_TRAILING_DIR}/" \
+        --binary-url "file://${MOCK_BIN_AMD64}" \
+        --checksum-url "file://${MOCK_BIN_AMD64}.sha256" 2>&1)"
+    case "$path_trail_out" in
+        *"is not in your PATH"*)
+            fail "trailing slash in PATH or INSTALL_DIR should not emit PATH warning: ${path_trail_out}"
+            ;;
+        *)
+            pass "path_contains handles trailing slashes in INSTALL_DIR and PATH"
+            ;;
+    esac
+fi
+
+# 12. 悬空符号链接预检拦截（零下载）
+DANGLING_LINK="${TEST_ROOT}/dangling-bin"
+ln -s "${TEST_ROOT}/does-not-exist" "$DANGLING_LINK"
+rm -f "$SPY_LOG"
+if dangling_err="$(PATH="$SPY_BIN_DIR" SBAIO_OS=Linux SBAIO_ARCH=x86_64 sh "$INSTALL_SH" \
+    --install-dir "$DANGLING_LINK" \
+    --binary-url "http://127.0.0.1:1/never-downloaded" 2>&1)"; then
+    fail "broken symlink INSTALL_DIR should fail before downloading"
+elif [ -e "$SPY_LOG" ]; then
+    fail "broken symlink INSTALL_DIR invoked download before failing"
+else
+    assert_contains "$dangling_err" "broken symlink" "broken symlink error message"
+    pass "broken symlink INSTALL_DIR aborts before downloading (0 downloads)"
+fi
+
+DANGLING_CHILD="${DANGLING_LINK}/nested"
+rm -f "$SPY_LOG"
+if dangling_child_err="$(PATH="$SPY_BIN_DIR" SBAIO_OS=Linux SBAIO_ARCH=x86_64 sh "$INSTALL_SH" \
+    --install-dir "$DANGLING_CHILD" \
+    --binary-url "http://127.0.0.1:1/never-downloaded" 2>&1)"; then
+    fail "child under broken symlink should fail before downloading"
+elif [ -e "$SPY_LOG" ]; then
+    fail "child under broken symlink invoked download before failing"
+else
+    assert_contains "$dangling_child_err" "broken symlink" "broken parent symlink error message"
+    pass "path under broken symlink aborts before downloading (0 downloads)"
+fi
+
+# 13. --binary-url 含查询串或片段时默认 --checksum-url 推导
+query_out="$(SBAIO_OS=Linux SBAIO_ARCH=x86_64 sh "$INSTALL_SH" \
+    --dry-run \
+    --install-dir "${TEST_ROOT}/query-bin" \
+    --binary-url "https://example.com/releases/sing-box-aio-linux-amd64?token=abc&v=1")"
+assert_contains "$query_out" "Checksum URL: https://example.com/releases/sing-box-aio-linux-amd64.sha256" "checksum url strips query"
+case "$query_out" in
+    *"?token=abc&v=1.sha256"*)
+        fail "checksum URL appended .sha256 after query string"
+        ;;
+    *)
+        pass "default checksum URL strips query string before appending .sha256"
+        ;;
+esac
+
+frag_out="$(SBAIO_OS=Linux SBAIO_ARCH=x86_64 sh "$INSTALL_SH" \
+    --dry-run \
+    --install-dir "${TEST_ROOT}/frag-bin" \
+    --binary-url "https://example.com/releases/sing-box-aio-linux-amd64#section")"
+assert_contains "$frag_out" "Checksum URL: https://example.com/releases/sing-box-aio-linux-amd64.sha256" "checksum url strips fragment"
+case "$frag_out" in
+    *"#section.sha256"*)
+        fail "checksum URL appended .sha256 after fragment"
+        ;;
+    *)
+        pass "default checksum URL strips fragment before appending .sha256"
+        ;;
+esac
+
 printf '\nSummary: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

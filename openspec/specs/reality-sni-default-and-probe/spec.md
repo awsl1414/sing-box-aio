@@ -36,4 +36,4 @@ In the Protocols view, selecting `VLESS-Reality-Vision` SHALL include a menu act
 
 #### Scenario: User probes and applies a passing Reality SNI from TUI
 - **WHEN** the user opens the action menu for `vless_reality`, chooses 「实测推荐伪装域名 (SNI)」, and clicks a passing candidate in the resulting menu
-- **THEN** the TUI SHALL call `Service.CheckRealitySNI` asynchronously, display passing candidates first with latency and TLS/ALPN details (e.g. `learn.microsoft.com — ✓ 24ms · TLSv1.3 / h2`), and upon selection invoke `Service.ProtoSetExtended` to save the new SNI and reload configuration.
+- **THEN** the TUI SHALL call `Service.CheckRealitySNI` asynchronously, display passing candidates first with latency and TLS/ALPN details (e.g. `learn.microsoft.com — ✓ 24ms · TLSv1.3 / h2`), and upon selection invoke `Service.ProtoSet` to save the new SNI and reload configuration.

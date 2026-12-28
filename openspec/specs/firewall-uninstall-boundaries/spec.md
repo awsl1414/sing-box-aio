@@ -81,6 +81,6 @@ Uninstall SHALL clean managed namespaces across all installed firewall backends 
 - **WHEN** `Service.Uninstall` runs with `Purge: true` and `selfCertPath` or `selfKeyPath` resolves outside `certDir`
 - **THEN** it SHALL NOT delete those files and SHALL include existing external paths in `UninstallResult.Preserved`.
 
-#### Scenario: Purge removes leftovers, only removes empty parent dirs, and preserves BBR sysctl file
+#### Scenario: Purge removes managed directories including dashboard, preserves external CacheDir and BBR sysctl file
 - **WHEN** `Service.Uninstall` runs with `Purge: true`
-- **THEN** it SHALL remove `cache.db`, `state.json.bak`, and `state.json.tmp`, attempt `os.Remove` (never `os.RemoveAll`) on managed parent directories so non-empty directories remain intact, and leave `/etc/sysctl.d/99-sing-box-aio-bbr.conf` untouched while reporting it in `UninstallResult.Preserved` if it exists.
+- **THEN** it SHALL remove `cache.db`, `state.json.bak`, `state.json.tmp`, and managed directories verified by an explicit allowlist containment check (including `certs/`, `rulesets/`, and `/var/lib/sing-box-aio/dashboard`), preserve any custom external `CacheDir` outside managed roots (recording it in `UninstallResult.Preserved`), attempt `os.Remove` (never `os.RemoveAll`) on managed parent directories so non-empty directories remain intact, and leave `/etc/sysctl.d/99-sing-box-aio-bbr.conf` untouched while reporting it in `UninstallResult.Preserved` if it exists.

@@ -211,6 +211,13 @@ detect_arch() {
 
 validate_inputs() {
     [ -n "$INSTALL_DIR" ] || die "install directory cannot be empty"
+    while [ "$INSTALL_DIR" != "/" ]; do
+        case "$INSTALL_DIR" in
+            */) INSTALL_DIR="${INSTALL_DIR%/}" ;;
+            *) break ;;
+        esac
+    done
+    [ -n "$INSTALL_DIR" ] || die "install directory cannot be empty"
     [ -n "$VERSION" ] || die "version cannot be empty"
     [ -n "$SYSCTL_DIR" ] || die "sysctl directory cannot be empty"
 
@@ -240,6 +247,7 @@ resolve_urls() {
         else
             BINARY_URL="https://github.com/${REPO}/releases/download/${VERSION}/${ASSET_NAME}"
         fi
+        checksum_base="$BINARY_URL"
     else
         url_path="${BINARY_URL%%\?*}"
         url_path="${url_path%%\#*}"
@@ -247,10 +255,11 @@ resolve_urls() {
         if [ -z "$ASSET_NAME" ]; then
             ASSET_NAME="$default_asset"
         fi
+        checksum_base="$url_path"
     fi
 
     if [ -z "$CHECKSUM_URL" ]; then
-        CHECKSUM_URL="${BINARY_URL}.sha256"
+        CHECKSUM_URL="${checksum_base}.sha256"
     fi
 }
 
@@ -371,6 +380,9 @@ parent_dir() {
 
 check_install_dir_writable() {
     probe="$INSTALL_DIR"
+    if [ -L "$probe" ] && [ ! -e "$probe" ]; then
+        die "install directory path is a broken symlink: ${INSTALL_DIR}"
+    fi
     if [ -e "$probe" ]; then
         if [ ! -d "$probe" ]; then
             die "install directory path is not a directory: ${INSTALL_DIR}"
@@ -382,6 +394,9 @@ check_install_dir_writable() {
     fi
 
     while [ ! -e "$probe" ]; do
+        if [ -L "$probe" ]; then
+            die "parent path for install directory is a broken symlink: ${probe}"
+        fi
         parent="$(parent_dir "$probe")"
         if [ "$parent" = "$probe" ]; then
             break
@@ -514,14 +529,24 @@ print_plan() {
 }
 
 path_contains() {
-    case ":${PATH:-}:" in
-        *:"$1":*)
-            return 0
-            ;;
-        *)
-            return 1
-            ;;
-    esac
+    target_dir="$1"
+    (
+        IFS=':'
+        set -f
+        for entry in ${PATH:-}; do
+            [ -n "$entry" ] || continue
+            while [ "$entry" != "/" ]; do
+                case "$entry" in
+                    */) entry="${entry%/}" ;;
+                    *) break ;;
+                esac
+            done
+            if [ "$entry" = "$target_dir" ]; then
+                exit 0
+            fi
+        done
+        exit 1
+    )
 }
 
 main() {

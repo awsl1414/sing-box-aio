@@ -31,7 +31,7 @@ The `internal/render` package SHALL provide `TestLiveSingBoxCheck` in `internal/
 
 #### Scenario: CI workflow covers manual dispatch, gofmt, live sing-box check, installer smoke test, and actionlint
 - **WHEN** `.github/workflows/ci.yml` runs on `push` (`main`, `dev`), `pull_request`, or `workflow_dispatch`
-- **THEN** it SHALL verify `gofmt -l .` is empty, download and SHA256-verify official `sing-box 1.14.11` (`linux-amd64`), run `go test -v -run TestLiveSingBoxCheck ./internal/render` with `SING_BOX_BIN`, run `pnpm install --frozen-lockfile`, `make sync`, `make verify`, `go test -race ./...`, `sh -n scripts/install.sh && sh scripts/install_test.sh`, smoke-test `scripts/install.sh` against the compiled `linux/amd64` binary, and validate workflow files with `actionlint`.
+- **THEN** it SHALL verify `gofmt -l .` is empty, download and SHA256-verify official `sing-box 1.14.11` (`linux-amd64`), run `go test -v -run TestLiveSingBoxCheck ./internal/render` with `SING_BOX_BIN`, run `pnpm install --frozen-lockfile`, `make sync`, `VERIFY_RACE=1 make verify` (avoiding a duplicate `go test -race ./...` run), `sh -n scripts/install.sh && sh scripts/install_test.sh`, smoke-test `scripts/install.sh` against the compiled `linux/amd64` binary, and validate workflow files with `actionlint`.
 
 ### Requirement: Idempotent RC-aware Release workflow with installer smoke test
 `.github/workflows/release.yml` SHALL verify live `sing-box check` compliance before releasing, automatically mark pre-release tags, publish `install.sh`, verify the built artifact via `scripts/install.sh`, and support idempotent reruns.

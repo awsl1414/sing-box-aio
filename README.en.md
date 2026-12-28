@@ -26,7 +26,7 @@
 
 ### Deployment & System
 
-- **One-line install**: downloads and installs the latest `sing-box` and `sbaio` binary for Linux `amd64` / `arm64`
+- **One-line install**: downloads and installs `sbaio` (`sing-box-aio`) for Linux `amd64` / `arm64`; `sbaio init` then downloads and installs the latest `sing-box`
 - **Zero-config setup**: auto-detects dual-stack IPs, generates self-signed certs, and enables 3 domain-free primary protocols (VLESS-Reality, Hysteria-2, AnyTLS)
 - **Multi-distro auto-start**: supports Ubuntu, Debian, Alpine, CentOS, RHEL, and Fedora with systemd or OpenRC boot-start
 - **Safe port conflict checks**: detects busy ports before setup without touching existing Nginx / OpenResty, offering tested free ports for confirmation
@@ -66,7 +66,7 @@ sudo sbaio
   <img src="docs/assets/install-init.gif" alt="sing-box-aio install and setup recording: SHA-256 verification, port 443 conflict prompt, 6-stage live deploy logs, and QR code output" width="96%" />
 </div>
 
-> Append `-- --install-dir ~/.local/bin` for non-root installs, or run `sudo sbaio init` directly for headless setup.
+> For non-root installs, run `curl -fsSL https://raw.githubusercontent.com/awsl1414/sing-box-aio/main/scripts/install.sh | sh -s -- --install-dir ~/.local/bin`, or run `sudo sbaio init` directly for headless setup.
 
 ## Interface Preview
 
@@ -105,7 +105,7 @@ sudo sbaio
 ```bash
 sudo sbaio                         # Open the interactive terminal panel
 sudo sbaio status                  # Overview of core, ports, certs, firewall, and subscriptions
-sudo sbaio sub show                # Print share URIs and subscription URLs
+sudo sbaio sub show                # Print node share URIs (supports --format sbox|mihomo|base64|qr and --ipv6=false|true)
 sudo sbaio proto list              # List status of all 8 protocols
 sudo sbaio route preset set full   # Switch to the full routing preset
 sbaio self-update --check          # Check for sing-box-aio updates (no root)
@@ -124,6 +124,7 @@ Run `sbaio --help` for all subcommands or `sbaio completion <bash|zsh|fish>` for
 ```bash
 go build -o bin/sing-box-aio ./cmd/sing-box-aio
 go test -race ./...
+make sync
 make verify
 ```
 
