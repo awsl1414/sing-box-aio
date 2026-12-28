@@ -431,6 +431,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case actionDoneMsg:
 		m.finishWrite()
 		if msg.err != nil {
+			var protoConflictErr *service.ProtoPortConflictError
+			if errors.As(msg.err, &protoConflictErr) {
+				m.setNotice(noticeWarn, "检测到协议端口冲突，请选择处理方式")
+				return m, tea.Batch(m.clearNoticeLater(), m.openProtoPortConflictMenu(protoConflictErr))
+			}
 			m.setNotice(noticeErr, formatTUIError(msg.summary+" 失败", msg.err))
 			return m, m.clearNoticeLater()
 		}

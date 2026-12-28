@@ -383,15 +383,17 @@ func TestTUIParityMenusAndPureExePath(t *testing.T) {
 	if !hy2SummaryFound {
 		t.Fatalf("hysteria2 protocol not found")
 	}
-	// Expand advanced group by inspecting rendered view? Check fields registered in formMouseState.
+	// Expand advanced group by inspecting fields registered in formMouseState across conditional groups.
 	foundMin, foundMax := false, false
-	for _, cf := range m.form.mouse.groupFields(1) {
-		view := cf.inner.View()
-		if strings.Contains(view, "gecko 最小包长") {
-			foundMin = true
-		}
-		if strings.Contains(view, "gecko 最大包长") {
-			foundMax = true
+	for g := 1; g <= 3; g++ {
+		for _, cf := range m.form.mouse.groupFields(g) {
+			view := cf.inner.View()
+			if strings.Contains(view, "gecko 最小包长") {
+				foundMin = true
+			}
+			if strings.Contains(view, "gecko 最大包长") {
+				foundMax = true
+			}
 		}
 	}
 	if !foundMin || !foundMax {

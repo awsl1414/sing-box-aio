@@ -410,11 +410,11 @@ func TestWelcomeOnboardingInstantDeployAndSuccessCard(t *testing.T) {
 	successView := stripDesignANSI(m.View().Content)
 	for _, want := range []string{
 		"部署成功 · 立即连接",
-		"VLESS-Reality（推荐主力）",
-		"Hysteria-2（高速抗丢包）",
-		"AnyTLS（低特征直连）",
+		"VLESS-Reality-Vision",
+		"Hysteria-2",
+		"AnyTLS",
 		"端口",
-		"端口调整与注意事项",
+		"部署注意事项与告警",
 		"经你授权",
 		"14443",
 		"通用订阅链接",
