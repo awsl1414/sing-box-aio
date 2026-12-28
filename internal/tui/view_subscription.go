@@ -23,7 +23,6 @@ var subFormatLabels = [subFmtCount]string{
 	"Mihomo YAML",
 	"分享 URI",
 	"Base64 订阅",
-	"终端 QR 二维码",
 }
 
 var subFormatCompactLabels = [subFmtCount]string{
@@ -31,7 +30,6 @@ var subFormatCompactLabels = [subFmtCount]string{
 	"Mihomo",
 	"URI",
 	"Base64",
-	"二维码",
 }
 
 var subDeviceModeQueries = [subModeCount]string{
@@ -136,7 +134,7 @@ func (m Model) updateSubscription(kp tea.KeyPressMsg, key string) (tea.Model, te
 		m.refreshSubPreview()
 		return m, nil
 	case "enter":
-		if m.subFmt == subFmtQR || (m.gitlabShowQR && len(m.gitlabLinks) > 0) {
+		if m.gitlabShowQR && len(m.gitlabLinks) > 0 {
 			return m, m.openQRModal()
 		}
 		m.gitlabShowQR = false
@@ -286,10 +284,7 @@ func (m *Model) openSubscriptionActionMenu() tea.Cmd {
 		func(m *Model, action string) tea.Cmd {
 			switch action {
 			case "show_qr":
-				m.gitlabShowQR = false
-				m.subFmt = subFmtQR
-				m.refreshSubPreview()
-				return nil
+				return m.openQRModal()
 			case "cycle_mode":
 				m.cycleSubDeviceMode()
 				return nil
@@ -942,16 +937,6 @@ func (m *Model) refreshSubPreview() {
 		}
 	case subFmtBase64:
 		content, err = render.RenderBase64Subscription(m.rawState, opts)
-	case subFmtQR:
-		if qrTargetErr != nil {
-			err = qrTargetErr
-		} else if qrTarget == "" {
-			content = "（暂无可用于生成二维码的订阅地址或分享链接）"
-		} else {
-			var qr string
-			qr, err = m.cacheQRFor(qrTarget, qrMinVer)
-			content = qrTarget + "\n\n" + qr
-		}
 	}
 	if err != nil {
 		m.subErr = err.Error()
@@ -1004,10 +989,6 @@ func unescapeYAMLUnicode(s string) string {
 	return b.String()
 }
 
-func isQRMatrixLine(line string) bool {
-	return strings.ContainsAny(line, "▀▄█")
-}
-
 // formatSubPreview 仅负责 TUI 视口展示格式化，不修改 m.subPreview，确保按 c 始终复制原始完整内容。
 func formatSubPreview(raw string, fmtType subFormat, wrap bool, wrapWidth int) string {
 	if raw == "" {
@@ -1021,20 +1002,6 @@ func formatSubPreview(raw string, fmtType subFormat, wrap bool, wrapWidth int) s
 			return wrapTextVisual(raw, wrapWidth)
 		}
 		return raw
-	case subFmtQR:
-		if wrapWidth <= 0 {
-			return raw
-		}
-		lines := strings.Split(raw, "\n")
-		out := make([]string, 0, len(lines))
-		for _, l := range lines {
-			if isQRMatrixLine(l) {
-				out = append(out, l)
-			} else {
-				out = append(out, wrapTextVisual(l, wrapWidth))
-			}
-		}
-		return strings.Join(out, "\n")
 	default:
 		return raw
 	}
@@ -1411,37 +1378,24 @@ func (m Model) renderSubscription(w int) string {
 		qrHeading = "节点分享二维码"
 	}
 
-	// 宽屏下若右侧已是终端 QR 子页，左栏改为展示扫码指引，杜绝双栏重复渲染相同二维码。
+	// 宽屏下左栏下方永久居中渲染内嵌二维码，切右侧任意订阅格式均零跳变；空间不足时引导按 z 全屏放大。
 	if isSplit && qrErr == nil && qrTarget != "" {
-		if m.subFmt == subFmtQR && !m.gitlabShowQR {
-			guideLines := []string{
-				m.theme.renderDivider(max(leftInnerW, 18)),
-				m.theme.tableHead.Render("手机扫码导入指引"),
-				wrapTextVisual("• 支持客户端：sing-box、Clash Verge / Mihomo、Shadowrocket、v2rayN 等", leftInnerW),
-				wrapTextVisual("• 右侧已展示完整"+qrHeading+"，可直接用相机或客户端扫码导入", leftInnerW),
-				wrapTextVisual("• 按 z 或 Enter 可打开全屏居中二维码，扫码更清晰", leftInnerW),
-				wrapTextVisual("• 按 v 可切换设备模式（默认 / 自适应 / 纯 IPv4 / 双栈）", leftInnerW),
-				wrapTextVisual("• 按 c 可一键复制原始完整订阅链接或当前内容", leftInnerW),
-			}
-			leftLines = append(leftLines, "", strings.Join(guideLines, "\n"))
-		} else {
-			headerUsed := lipgloss.Height(strings.Join(leftLines, "\n")) + 2 + cardChromeLines // 空行 + 分割线 + 卡片边框标题
-			qrAreaH := max(availH-headerUsed, 0)
-			_, qrKey := m.subQRKeyFor(qrTarget, qrFallback)
-			if m.qrCacheKey == qrKey && m.qrCacheErr == nil && strings.TrimSpace(m.qrCacheVal) != "" {
-				qrTrim := strings.TrimRight(m.qrCacheVal, "\n")
-				qrBlock := lipgloss.JoinVertical(lipgloss.Center, m.theme.tableHead.Render(qrHeading), qrTrim)
-				if qrAreaH >= lipgloss.Height(qrBlock) && leftInnerW >= lipgloss.Width(qrBlock) {
-					leftLines = append(leftLines, "", m.theme.renderDivider(max(leftInnerW, 18)), centerBlock(qrBlock, leftInnerW, qrAreaH))
-				} else {
-					leftLines = append(leftLines, "", m.theme.muted.Render(wrapTextVisual("提示：当前空间较紧，按 z 放大「"+qrHeading+"」或切换右侧「终端 QR 二维码」查看。", leftInnerW)))
-				}
+		headerUsed := lipgloss.Height(strings.Join(leftLines, "\n")) + 2 + cardChromeLines // 空行 + 分割线 + 卡片边框标题
+		qrAreaH := max(availH-headerUsed, 0)
+		_, qrKey := m.subQRKeyFor(qrTarget, qrFallback)
+		if m.qrCacheKey == qrKey && m.qrCacheErr == nil && strings.TrimSpace(m.qrCacheVal) != "" {
+			qrTrim := strings.TrimRight(m.qrCacheVal, "\n")
+			qrBlock := lipgloss.JoinVertical(lipgloss.Center, m.theme.tableHead.Render(qrHeading), qrTrim)
+			if qrAreaH >= lipgloss.Height(qrBlock) && leftInnerW >= lipgloss.Width(qrBlock) {
+				leftLines = append(leftLines, "", m.theme.renderDivider(max(leftInnerW, 18)), centerBlock(qrBlock, leftInnerW, qrAreaH))
+			} else {
+				leftLines = append(leftLines, "", m.theme.muted.Render(wrapTextVisual("提示：当前空间较紧，按 z 放大居中查看「"+qrHeading+"」。", leftInnerW)))
 			}
 		}
 	}
 
 	tabLabels := subFormatLabels
-	if rightInnerW < 71 {
+	if rightInnerW < 56 {
 		tabLabels = subFormatCompactLabels
 	}
 	fmtTabs := make([]string, 0, subFmtCount)
@@ -1467,8 +1421,6 @@ func (m Model) renderSubscription(w int) string {
 		} else {
 			previewTitle = fmt.Sprintf("订阅预览 — %s（软折行 · w 单行 · %d%%）", subFormatLabels[m.subFmt], pct)
 		}
-	case m.subFmt == subFmtQR:
-		previewTitle = fmt.Sprintf("订阅预览 — %s（z/Enter 放大 · %d%%）", subFormatLabels[m.subFmt], pct)
 	}
 
 	if isSplit {

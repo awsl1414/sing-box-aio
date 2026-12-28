@@ -791,6 +791,14 @@ func defaultVerifyBinary(ctx context.Context, binPath, expectedTag string) error
 	verifyCtx, cancel := context.WithTimeout(ctx, verifyBinaryTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(verifyCtx, binPath, "version", "--json")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 500 * time.Millisecond
 	out, err := cmd.Output()
 	if err != nil {
 		if errors.Is(verifyCtx.Err(), context.DeadlineExceeded) {

@@ -828,7 +828,7 @@ func TestModelRoutingSubscriptionCertsAndCoreMenus(t *testing.T) {
 	}
 	m.form = nil
 
-	// 订阅视图：←/→ 切换 5 种格式，GitLab/Telegram 提示重新输入 Token。
+	// 订阅视图：←/→ 循环切换 4 种订阅格式，按 z 打开居中二维码弹窗，GitLab/Telegram 提示重新输入 Token。
 	m, _ = updateWithCmd(m, keyMsg("5"))
 	if !strings.Contains(m.subPreview, "$schema") {
 		t.Fatal("subscription sing-box preview missing $schema")
@@ -846,9 +846,14 @@ func TestModelRoutingSubscriptionCertsAndCoreMenus(t *testing.T) {
 		t.Fatalf("expected base64 format, got %d", m.subFmt)
 	}
 	m, _ = updateWithCmd(m, keyMsg("right"))
-	if !strings.ContainsAny(stripDesignANSI(m.View().Content), "█▀▄") {
-		t.Fatal("subscription QR preview missing block chars")
+	if m.subFmt != subFmtSingBox {
+		t.Fatalf("expected wrap back to sing-box format, got %d", m.subFmt)
 	}
+	m, _ = updateWithCmd(m, keyMsg("z"))
+	if !m.subQRModal || !strings.ContainsAny(stripDesignANSI(m.View().Content), "█▀▄") {
+		t.Fatal("subscription QR modal missing block chars")
+	}
+	m, _ = updateWithCmd(m, keyMsg("z"))
 	m.openGitLabForm()
 	if !strings.Contains(m.form.hint, "重新输入 Token") {
 		t.Fatalf("GitLab edit form should prompt to re-enter token, got hint=%q", m.form.hint)

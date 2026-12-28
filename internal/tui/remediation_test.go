@@ -52,7 +52,7 @@ func TestLiveModelModalCallbacks(t *testing.T) {
 		t.Fatalf("expected coreSub=coreSubLogs after core menu 'logs', got %d", m.coreSub)
 	}
 
-	// 3. Subscription action menu "show_qr" switches live Model.subFmt to subFmtQR.
+	// 3. Subscription action menu "show_qr" opens centered fullscreen QR modal.
 	m.switchActiveTab(viewSubscription)
 	m.openSubscriptionActionMenu()
 	if m.form == nil {
@@ -70,9 +70,10 @@ func TestLiveModelModalCallbacks(t *testing.T) {
 	}
 	m.form.menuCursor = qrIdx
 	m, _ = updateWithCmd(m, keyMsg("enter"))
-	if m.subFmt != subFmtQR {
-		t.Fatalf("expected subFmt=subFmtQR after subscription menu 'show_qr', got %d", m.subFmt)
+	if !m.subQRModal {
+		t.Fatalf("expected subQRModal=true after subscription menu 'show_qr'")
 	}
+	m.subQRModal = false
 
 	// 4. Form onSubmit calling setNotice updates live Model.notice directly.
 	var dummy string

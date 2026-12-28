@@ -29,6 +29,7 @@ func RenderClientSingBox(st *state.State, opts ClientRenderOptions) ([]byte, err
 	}
 
 	ipv6Enabled := isClientIPv6Enabled(st, opts)
+	subHost := resolveSubscriptionDirectHost(st, opts)
 
 	cfg := map[string]any{
 		"$schema": SingBoxSchemaURL,
@@ -36,7 +37,7 @@ func RenderClientSingBox(st *state.State, opts ClientRenderOptions) ([]byte, err
 			"level":     "info",
 			"timestamp": true,
 		},
-		"dns": buildClientSingBoxDNS(st, ipv6Enabled),
+		"dns": buildClientSingBoxDNS(st, ipv6Enabled, subHost),
 		"http_clients": []map[string]any{
 			{
 				// sing-box 1.14.11 run 拒绝指向空 direct 出站的 detour，省略即走默认直连拨号。
@@ -49,7 +50,7 @@ func RenderClientSingBox(st *state.State, opts ClientRenderOptions) ([]byte, err
 		},
 		"inbounds":     buildClientSingBoxInbounds(ipv6Enabled),
 		"outbounds":    outbounds,
-		"route":        buildClientSingBoxRoute(st, resolvedSets, ipv6Enabled),
+		"route":        buildClientSingBoxRoute(st, resolvedSets, ipv6Enabled, subHost),
 		"experimental": buildClientSingBoxExperimental(),
 	}
 
@@ -98,7 +99,7 @@ func buildClientSingBoxInbounds(ipv6Enabled bool) []map[string]any {
 	}
 }
 
-func buildClientSingBoxDNS(st *state.State, ipv6Enabled bool) map[string]any {
+func buildClientSingBoxDNS(st *state.State, ipv6Enabled bool, subHost string) map[string]any {
 	rules := []map[string]any{
 		{
 			"rule_set": []string{"private"},
@@ -118,6 +119,13 @@ func buildClientSingBoxDNS(st *state.State, ipv6Enabled bool) map[string]any {
 			"query_type": []string{"AAAA"},
 			"action":     "predefined",
 			"rcode":      "NOERROR",
+		})
+	}
+	if subHost != "" {
+		rules = append(rules, map[string]any{
+			"domain": []string{subHost},
+			"action": "route",
+			"server": "dns-local",
 		})
 	}
 	rules = append(rules, map[string]any{
@@ -720,10 +728,16 @@ func clientSingBoxDefaultHTTPClient(st *state.State) string {
 	return DefaultProxyHTTPClientTag
 }
 
-func buildClientSingBoxRoute(st *state.State, resolvedSets []routing.ResolvedRuleset, ipv6Enabled bool) map[string]any {
+func buildClientSingBoxRoute(st *state.State, resolvedSets []routing.ResolvedRuleset, ipv6Enabled bool, subHost string) map[string]any {
 	rules := []map[string]any{
 		{"action": "sniff"},
 		{"protocol": "dns", "action": "hijack-dns"},
+	}
+	if subHost != "" {
+		rules = append(rules, map[string]any{
+			"domain":   []string{subHost},
+			"outbound": ClientGroupDirect,
+		})
 	}
 
 	for _, r := range routing.EffectiveClientRules(st) {

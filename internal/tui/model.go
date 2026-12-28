@@ -69,7 +69,6 @@ const (
 	subFmtMihomo
 	subFmtURI
 	subFmtBase64
-	subFmtQR
 	subFmtCount
 )
 

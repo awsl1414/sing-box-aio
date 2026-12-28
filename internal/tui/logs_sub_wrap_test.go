@@ -221,12 +221,12 @@ func TestSubscriptionPreviewWrapEmojiAndRawCopy(t *testing.T) {
 func TestSubscriptionQRDedupeAndFullscreenModal(t *testing.T) {
 	statePath, svc, _, _ := newTestFixture(t, true)
 
-	// 1) 宽屏 subFmtQR 去重：左栏不再渲染第二份二维码。
+	// 1) 宽屏下左栏常驻居中二维码且右侧仅保留 4 个订阅文本格式（不再有重复的终端 QR 子页）。
 	m := NewModel(Options{StatePath: statePath, Service: svc})
 	m, _ = updateWithCmd(m, tea.WindowSizeMsg{Width: 160, Height: 45})
 	m = loadSnapshot(t, m)
 	m.activeTab = viewSubscription
-	m.subFmt = subFmtQR
+	m.subFmt = subFmtMihomo
 	m.refreshSubPreview()
 
 	subURL := m.subEndpointURL()
@@ -237,16 +237,16 @@ func TestSubscriptionQRDedupeAndFullscreenModal(t *testing.T) {
 	qrFirstLine := strings.Split(strings.TrimRight(qrRaw, "\n"), "\n")[0]
 	cleanWide := stripDesignANSI(m.View().Content)
 	if count := strings.Count(cleanWide, qrFirstLine); count != 1 {
-		t.Fatalf("wide subFmtQR should render QR exactly once, got %d:\n%s", count, cleanWide)
+		t.Fatalf("wide subscription view should render embedded QR exactly once, got %d:\n%s", count, cleanWide)
 	}
-	if !strings.Contains(cleanWide, "手机扫码导入指引") {
-		t.Fatalf("wide subFmtQR left pane should show scan guidance:\n%s", cleanWide)
+	if strings.Contains(cleanWide, "终端 QR 二维码") {
+		t.Fatalf("redundant right-pane QR sub-tab should be removed:\n%s", cleanWide)
 	}
 
-	// 2) 按 Enter 打开全屏居中二维码弹窗，按 Esc 关闭并保留原状态。
-	m, _ = updateWithCmd(m, keyMsg("enter"))
+	// 2) 按 z 打开全屏居中二维码弹窗，按 Esc 关闭并保留原状态。
+	m, _ = updateWithCmd(m, keyMsg("z"))
 	if !m.subQRModal {
-		t.Fatal("pressing Enter on subFmtQR should open fullscreen QR modal")
+		t.Fatal("pressing z on subscription view should open fullscreen QR modal")
 	}
 	modalWideRaw := m.View().Content
 	assertNoHitMarkerResidue(t, "qr-modal-wide", modalWideRaw)
@@ -258,7 +258,7 @@ func TestSubscriptionQRDedupeAndFullscreenModal(t *testing.T) {
 	if m.subQRModal {
 		t.Fatal("pressing Esc should close fullscreen QR modal")
 	}
-	if m.activeTab != viewSubscription || m.subFmt != subFmtQR {
+	if m.activeTab != viewSubscription || m.subFmt != subFmtMihomo {
 		t.Fatalf("closing QR modal should preserve tab/format state, got tab=%d fmt=%d", m.activeTab, m.subFmt)
 	}
 

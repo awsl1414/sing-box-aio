@@ -60,7 +60,7 @@ func TestTab5ZeroJitterAcrossDeviceModes(t *testing.T) {
 		wantCompact bool
 	}{
 		{160, 44, false},
-		{120, 36, true},
+		{120, 36, false},
 	} {
 		t.Run(fmt.Sprintf("%dx%d", sz.w, sz.h), func(t *testing.T) {
 			statePath, svc, _, _ := newTestFixture(t, true)
@@ -134,7 +134,7 @@ func TestTab5ZeroJitterAcrossDeviceModes(t *testing.T) {
 				if sn.svcRow < 0 || sn.tierRow < 0 || sn.listenRow < 0 {
 					t.Fatalf("step %d: missing expected anchor row: %+v\n%s", step, sn, clean)
 				}
-				if !sz.wantCompact && (sn.dividerRow < 0 || sn.qrHeadRow < 0 || sn.qrW == 0 || sn.qrH == 0) {
+				if sz.w >= 160 && (sn.dividerRow < 0 || sn.qrHeadRow < 0 || sn.qrW == 0 || sn.qrH == 0) {
 					t.Fatalf("step %d: expected embedded QR at %dx%d, got %+v\n%s", step, sz.w, sz.h, sn, clean)
 				}
 				if sn.qrHeadRow >= 0 && (sn.qrW == 0 || sn.qrH == 0) {
@@ -142,7 +142,7 @@ func TestTab5ZeroJitterAcrossDeviceModes(t *testing.T) {
 				}
 				snaps = append(snaps, sn)
 
-				// 验证右侧 5 个格式子页标签全部完整可见、无截断且均可点击。
+				// 验证右侧 4 个格式子页标签全部完整可见、无截断且均可点击。
 				wantTabs := subFormatLabels
 				if sz.wantCompact {
 					wantTabs = subFormatCompactLabels
@@ -155,8 +155,8 @@ func TestTab5ZeroJitterAcrossDeviceModes(t *testing.T) {
 						t.Fatalf("step %d: missing format tab label %q\n%s", step, wantTabs[i], clean)
 					}
 				}
-				if strings.Contains(clean, "终端 QR…") {
-					t.Fatalf("step %d: format tab truncated to 终端 QR…", step)
+				if strings.Contains(clean, "终端 QR") {
+					t.Fatalf("step %d: redundant 终端 QR tab should be removed", step)
 				}
 
 				m, _ = updateWithCmd(m, keyMsg("v"))

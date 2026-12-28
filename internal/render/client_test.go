@@ -1132,11 +1132,12 @@ func TestDualCoreDNSAndRulesetBootstrap(t *testing.T) {
 			assertYAMLStringSlice("dns.direct-nameserver", dns["direct-nameserver"], wantDomesticDoH)
 			assertYAMLStringSlice("dns.nameserver", dns["nameserver"], wantOverseasDoH)
 			policy := dns["nameserver-policy"].(map[string]any)
-			if len(policy) != 2 {
-				t.Errorf("mihomo dns.nameserver-policy expected 2 entries, got %+v", policy)
+			if len(policy) != 3 {
+				t.Errorf("mihomo dns.nameserver-policy expected 3 entries, got %+v", policy)
 			}
 			assertYAMLStringSlice("dns.nameserver-policy[rule-set:private]", policy["rule-set:private"], []string{"system"})
 			assertYAMLStringSlice("dns.nameserver-policy["+tc.wantMHPolicyKey+"]", policy[tc.wantMHPolicyKey], wantPolicyDomesticDoH)
+			assertYAMLStringSlice("dns.nameserver-policy[sub.example.com]", policy["sub.example.com"], wantPolicyDomesticDoH)
 
 			providers := mh["rule-providers"].(map[string]any)
 			for name, rawProv := range providers {
@@ -2927,6 +2928,85 @@ func TestRenderClientAutoAndOutputIPModeOverride(t *testing.T) {
 	if err != nil || len(v6Links) != 1 || !strings.Contains(v6Links[0], "2001:db8::10") {
 		t.Fatalf("share links OutputIPMode=v6 override failed: %v %v", err, v6Links)
 	}
+}
+
+func TestClientRenderSubscriptionHostAutoDirect(t *testing.T) {
+	st := makeFullClientTestState(t)
+	st.Subscription.Server.PublicURL = "https://oracle-a1.llz.asia:45935"
+
+	// 1. Mihomo: fake-ip-filter + nameserver-policy + 顶部 DOMAIN,<host>,DIRECT
+	mhRaw, err := RenderClientMihomo(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo: %v", err)
+	}
+	var mh struct {
+		DNS struct {
+			FakeIPFilter     []string            `yaml:"fake-ip-filter"`
+			NameserverPolicy map[string][]string `yaml:"nameserver-policy"`
+		} `yaml:"dns"`
+		Rules []string `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
+		t.Fatalf("unmarshal mihomo: %v", err)
+	}
+	if !slices.Contains(mh.DNS.FakeIPFilter, "oracle-a1.llz.asia") {
+		t.Fatalf("mihomo fake-ip-filter missing subscription host: %v", mh.DNS.FakeIPFilter)
+	}
+	if len(mh.DNS.NameserverPolicy["oracle-a1.llz.asia"]) == 0 {
+		t.Fatalf("mihomo nameserver-policy missing subscription host: %v", mh.DNS.NameserverPolicy)
+	}
+	if len(mh.Rules) == 0 || mh.Rules[0] != "DOMAIN,oracle-a1.llz.asia,DIRECT" {
+		t.Fatalf("mihomo rules[0] = %q, want DOMAIN,oracle-a1.llz.asia,DIRECT", mh.Rules[0])
+	}
+
+	// 2. sing-box: dns.rules (domain -> dns-local before dns-fakeip) + route.rules (domain -> ClientGroupDirect)
+	sbRaw, err := RenderClientSingBox(st, ClientRenderOptions{})
+	if err != nil {
+		t.Fatalf("RenderClientSingBox: %v", err)
+	}
+	var sb map[string]any
+	if err := json.Unmarshal(sbRaw, &sb); err != nil {
+		t.Fatalf("unmarshal singbox: %v", err)
+	}
+	dnsRules := sb["dns"].(map[string]any)["rules"].([]any)
+	subDNSIdx, fakeIPIdx := -1, -1
+	for i, item := range dnsRules {
+		m := item.(map[string]any)
+		if m["server"] == "dns-local" && slices.Contains(toStringSliceForTest(asAnySlice(m["domain"])), "oracle-a1.llz.asia") {
+			subDNSIdx = i
+		}
+		if fakeIPIdx < 0 && m["server"] == "dns-fakeip" {
+			fakeIPIdx = i
+		}
+	}
+	if subDNSIdx < 0 || (fakeIPIdx >= 0 && subDNSIdx > fakeIPIdx) {
+		t.Fatalf("sing-box dns missing pre-fakeip subscription host rule (subDNSIdx=%d fakeIPIdx=%d)", subDNSIdx, fakeIPIdx)
+	}
+	routeRules := sb["route"].(map[string]any)["rules"].([]any)
+	foundRoute := false
+	for _, item := range routeRules {
+		m := item.(map[string]any)
+		if m["outbound"] == ClientGroupDirect && slices.Contains(toStringSliceForTest(asAnySlice(m["domain"])), "oracle-a1.llz.asia") {
+			foundRoute = true
+			break
+		}
+	}
+	if !foundRoute {
+		t.Fatalf("sing-box route.rules missing direct rule for oracle-a1.llz.asia")
+	}
+
+	// 3. 裸 IP / localhost 不生成 DOMAIN 规则。
+	st.Subscription.Server.PublicURL = "https://129.225.136.78:45935"
+	if got := resolveSubscriptionDirectHost(st, ClientRenderOptions{}); got != "" {
+		t.Fatalf("bare IP PublicURL should return empty host, got %q", got)
+	}
+}
+
+func asAnySlice(v any) []any {
+	if s, ok := v.([]any); ok {
+		return s
+	}
+	return nil
 }
 
 func toStringSliceForTest(in []any) []string {

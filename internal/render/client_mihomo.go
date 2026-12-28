@@ -138,6 +138,16 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 			nameserverPolicy["+."+clean] = overseasDoH
 		}
 	}
+	subHost := resolveSubscriptionDirectHost(st, opts)
+	fakeIPFilter := []string{"+.lan", "+.local", "rule-set:" + ClientFakeIPRulesetTag}
+	if subHost != "" {
+		fakeIPFilter = append(fakeIPFilter, subHost)
+		nameserverPolicy[subHost] = policyDomesticDoH
+	}
+	rules := buildMihomoRules(effectiveRules)
+	if subHost != "" {
+		rules = append([]string{fmt.Sprintf("DOMAIN,%s,DIRECT", subHost)}, rules...)
+	}
 	overrideTrue := true
 	cfg := mihomoConfig{
 		MixedPort:     DefaultClientMixedPort,
@@ -184,7 +194,7 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 			// Mihomo 在未显式指定 tun.inet4-address 时直接取 fake-ip-range 的主机位作为 TUN 网卡 IP；
 			// 使用 198.18.0.1/16（而非 198.18.0.0/15）可确保虚拟网卡获得合法主机地址 198.18.0.1/30 而非 .0 网络号。
 			FakeIPRange:           "198.18.0.1/16",
-			FakeIPFilter:          []string{"+.lan", "+.local", "rule-set:" + ClientFakeIPRulesetTag},
+			FakeIPFilter:          fakeIPFilter,
 			RespectRules:          true,
 			DefaultNameserver:     []string{"223.5.5.5", "119.29.29.29"},
 			ProxyServerNameserver: []string{"https://223.5.5.5/dns-query", "https://doh.pub/dns-query"},
@@ -195,7 +205,7 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 		Proxies:       proxies,
 		ProxyGroups:   groups,
 		RuleProviders: providers,
-		Rules:         buildMihomoRules(effectiveRules),
+		Rules:         rules,
 	}
 
 	raw, err := yaml.Marshal(&cfg)

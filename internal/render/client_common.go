@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -641,6 +642,34 @@ func presetServiceGroups(st *state.State) []string {
 		groups = append(groups, ob)
 	}
 	return groups
+}
+
+// resolveSubscriptionDirectHost 提取订阅服务公开域名（排除空串、localhost 与裸 IP），
+// 供客户端渲染器将其前置直连并绕过 FakeIP，防止开启 TUN 更新订阅时流量绕回代理或自环。
+func resolveSubscriptionDirectHost(st *state.State, opts ClientRenderOptions) string {
+	candidates := []string{opts.PublicBaseURL}
+	if st != nil {
+		candidates = append(candidates, st.Subscription.Server.PublicURL)
+	}
+	for _, raw := range candidates {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if !strings.Contains(trimmed, "://") {
+			trimmed = "https://" + trimmed
+		}
+		u, err := url.Parse(trimmed)
+		if err != nil {
+			continue
+		}
+		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+		if host == "" || host == "localhost" || net.ParseIP(host) != nil {
+			continue
+		}
+		return host
+	}
+	return ""
 }
 
 func isIPRuleset(tag string) bool {
