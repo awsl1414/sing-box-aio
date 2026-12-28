@@ -42,11 +42,15 @@
 - **THEN** `Service.Apply` renders, validates, and atomically writes `config.json`
 
 ### Requirement: Reachable subscription URL fallback
-`ResolveSubscriptionBaseURL` and `ResolveSubscriptionURL` MUST substitute `server.ipv4` (or `[server.ipv6]` per `output_ip_mode`) when `public_url` is empty and `listen` uses a wildcard host (`0.0.0.0`, `::`, `[::]`, or empty host).
+`ResolveSubscriptionBaseURL` and `ResolveSubscriptionURL` MUST substitute `server.ipv4` (or `[server.ipv6]` per `output_ip_mode`) when `public_url` is empty and `listen` uses a wildcard host (`0.0.0.0`, `::`, `[::]`, or empty host), and `replaceListenPort` / `SubServerSetPort` MUST preserve empty host (`:<port>`) for dual-stack listening.
 
 #### Scenario: Wildcard listen address without public_url
-- **WHEN** `public_url` is empty, `listen` is `0.0.0.0:39481`, and `server.ipv4` is `203.0.113.5`
+- **WHEN** `public_url` is empty, `listen` is `:39481` (or `0.0.0.0:39481`), and `server.ipv4` is `203.0.113.5`
 - **THEN** the resolved subscription URL uses `http://203.0.113.5:39481/sub/<token>`
+
+#### Scenario: Changing sub-server port preserves dual-stack listen address
+- **WHEN** `subscription.server.listen` is `:45935` and `SubServerSetPort` changes the port to `46000`
+- **THEN** `subscription.server.listen` SHALL become `:46000` rather than falling back to `0.0.0.0:46000`
 
 ### Requirement: TUI parity and validation alignment
 The TUI MUST default to `service.NewWiredService`, use `rsa-2048` instead of `rsa2048` in certificate providers (with DNS-01/Origin CA fields), support all 7 external outbound types (`socks`, `http`, `wireguard`, `vless`, `hysteria2`, `anytls`, `shadowsocks`), wire `openSubTLSForm` to `SubServerSetTLS` with `cert_ref`, and wire `openProtoEditForm` to `ProtoSet` with credential inputs, while `Service` separates buffered `CoreLogs` from streaming `StreamCoreLogs`.

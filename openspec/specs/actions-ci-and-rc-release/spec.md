@@ -23,7 +23,7 @@ The `internal/render` package SHALL provide `TestLiveSingBoxCheck` in `internal/
 - **THEN** `TestLiveSingBoxCheck` SHALL fail immediately with `t.Fatalf` so CI gates can never silently skip.
 
 #### Scenario: Full server and client configuration matrix passes with zero deprecation warnings
-- **WHEN** `TestLiveSingBoxCheck` executes `sing-box check -c <tmp>` against the primary 3-protocol server config, the full 8-protocol server config (including Hy2 Brutal `50/100`, NAT64 DNS64, WARP endpoint, external WireGuard endpoint with `detour`, `server_rules`, and `custom_override`), and the client Sing-box configs (primary 3 protocols, `cdn_addresses` multi-edge expansion, `output_ip_mode=both`, `client_ipv6=false`/`true`, and Hy2 Brutal, excluding `naive` outbound)
+- **WHEN** `TestLiveSingBoxCheck` executes `sing-box check -c <tmp>` against the primary 3-protocol server config, the full 8-protocol server config (including Hy2 Brutal `50/100`, NAT64 DNS64, WARP endpoint, external WireGuard endpoint with `detour`, `server_rules`, and `custom_override`), and the client Sing-box configs (primary 3 protocols, `cdn_addresses` multi-edge expansion, `output_ip_mode` `"both"`, `client_ipv6` `"false"`/`"true"`, and Hy2 Brutal, excluding `naive` outbound)
 - **THEN** every check MUST exit with code `0` and its combined stdout+stderr MUST NOT contain `deprecated`, `DEPRECATED`, `FATAL`, or `ERROR`.
 
 ### Requirement: Hardened GitHub Actions CI workflow

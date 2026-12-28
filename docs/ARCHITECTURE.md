@@ -125,8 +125,8 @@ sing-box-aio/
   "server": {
     "ipv4": "1.2.3.4",
     "ipv6": "",
-    "output_ip_mode": "v4",             // 必填：v4 | v6 | both（双栈独立输出）
-    "client_ipv6": null,                // 可选布尔值：客户端配置是否启用 IPv6（默认视为 true）
+    "output_ip_mode": "auto",           // 必填：auto | v4 | v6 | both（默认 auto 自适应，双栈可独立输出）
+    "client_ipv6": "auto",              // 三态字符串：auto | true | false（默认 auto，空值归一化为 auto）
     "hostname_tag": "sg-vps-01",
     "ktls_enabled": false,              // 默认关闭；按需开启 Linux TLS 1.3 kernel_tx/rx
     "geo_country": "",
@@ -196,7 +196,7 @@ sing-box-aio/
     "custom_rules": []                  // scope: server | client | both
   },
   "subscription": {
-    "server": { "enabled": true, "listen": "0.0.0.0:<random 10000..60000>", "token": "<32-byte-hex>", "tls_mode": "none", "cert_ref": "", "public_url": "" },
+    "server": { "enabled": true, "listen": ":<random 10000..60000>", "token": "<32-byte-hex>", "tls_mode": "none", "cert_ref": "", "public_url": "" },
     "gitlab":   { "enabled": false, "base_url": "https://gitlab.com", "project_id": "", "branch": "main", "token": "" },
     "telegram": { "enabled": false, "bot_token": "", "chat_id": "" }
   },
@@ -275,13 +275,13 @@ sbaio                                   # TTY 进入 TUI；非 TTY 输出帮助�
 │   ├── ruleset provider|list|sync|schedule ...
 │   ├── server-rule add|del|list|move
 │   ├── custom-rule add|del|list|move   # --scope server|client|both
-│   ├── client-opt set ...              # --block-ads / --final / 双栈模式 / 客户端 IPv6
+│   ├── client-opt set ...              # --block-ads / --final / --output-ip-mode auto|v4|v6|both / --client-ipv6 auto|true|false
 │   ├── warp register|import|enable|disable
 │   ├── outbound add|del|list           # 泛化外部出口 + --detour
 │   ├── ip-strategy <prefer_ipv4|prefer_ipv6|ipv4_only|ipv6_only>
 │   └── nat64 set                       # 纯 IPv6 NAT64 / DNS64
 ├── sub
-│   ├── show [--format uri|sbox|mihomo|base64|qr] [--ipv6=true|false] [--proto <name>] [--public-url <url>]
+│   ├── show [--format uri|sbox|mihomo|base64|qr] [--ipv6 auto|true|false] [--ip-mode auto|v4|v6|both] [--proto <name>] [--public-url <url>]
 │   ├── server enable|disable|rotate-token|set-port|set-tls
 │   ├── gitlab set|push|disable
 │   └── telegram set|push|disable
@@ -311,18 +311,33 @@ sbaio                                   # TTY 进入 TUI；非 TTY 输出帮助�
 - **统一布局原语（`layout.go`）**：集中管理全部断点与高度预算常量（`minTermWidth=40`、`minTermHeight=16`、`wideBreakpoint=112`、`sidebarBreakpoint=100`、`sidebarWidth=22`），实现全终端满屏自适应、宽屏左侧竖排二级导航与窄屏顶部横排切换、订阅二维码居中渲染。
 - **CSI Hitbox 鼠标引擎（`mouse.go`）**：渲染阶段以零宽私有 CSI 序列（`\x1b[9991;...z` / `\x1b[9992;...z`）包裹控件，解析后建立带读写锁保护的精确包围盒注册表（`hitRegistry`，`-race` 零竞态）；统一驱动单击/双击/滚轮、`F2`/`ctrl+g` 鼠标与划词模式切换，以及 OSC 52 剪贴板复制。
 - **自研可点弹窗（`modals.go`）**：统一承载动作菜单（`formKindActionMenu`）、二次确认（`formKindConfirm`）与标准表单（`huh/v2`），顶部/底部按钮均可直接鼠标点击；`theme.go` 驱动浅/深双主题自适应与 `ctrl+t` 切换；`help.go` 在 `m.form != nil` 前拦截 `F1` 实现零丢态上下文帮助。
+- **跨页持久告警原语（`messages.go` / `model.go`）**：`notice` 与 `actionDoneMsg` 携带 `persistent` 标志；`setPersistentNotice(kind, text)` 写入持久告警，`clearNoticeLater()` 在 `m.notice.persistent == true` 时直接跳过自动清除（须由用户按 `Esc` 或新消息替换）；`joinActionWarnings(summary, warnings)` 将带告警操作自动升级为持久 `noticeWarn`；`runApplyAction` 与 `runActionWarnings` 统一透传 `*service.ApplyResult.Warnings` 或 `[]string` 告警切片，通知横幅对 `noticeWarn`/`noticeErr` 允许最多 2–3 行折行显示，仪表盘与内核页同时从 `status.Warnings` 渲染持久风险信息。
 
-### 5.3 独立订阅守护服务（`internal/subserver/`）
-- 以独立 `systemd` 或 OpenRC 服务运行，支持 `SIGHUP` 热重载。
+### 5.3 独立双栈自适应订阅守护服务（`internal/subserver/`）
+- 以独立 `systemd` 或 OpenRC 服务运行，默认双栈监听 `:<port>`（`replaceListenPort` 与 `SubServerSetPort` 保留空 host，禁止静默回退到 `0.0.0.0`），支持 `SIGHUP` 热重载。
 - 路由（未匹配路径统一返回 `404`）：
-  - `GET /sub/<token>`：按 `User-Agent` 协商返回 Sing-box JSON、Mihomo YAML 或 Base64 URI（支持 `?format=` 与按设备覆写 `?ipv6=true|false` / `?client_ipv6=true|false`）；
-  - `GET /sub/<token>/{singbox.json|mihomo.yaml|links.txt|base64.txt}`：显式格式（同样支持 `?ipv6=true|false` 按设备覆写客户端 TUN/DNS IPv6，不影响服务端全局设置与其他双栈设备）；
+  - `GET /sub/<token>`：按 `User-Agent` 协商返回 Sing-box JSON、Mihomo YAML 或 Base64 URI；
+  - `GET /sub/<token>/{singbox.json|mihomo.yaml|links.txt|base64.txt}`：显式格式；
   - `GET /rules/<token>/<name>.{srs|mrs}`：自托管本地规则集缓存分发（支持 `ETag` 协商）。
+- **规范查询参数**（已移除历史别名，非法值返回 `400 Bad Request`）：
+  - `?ipv6=auto|true|false`（兼容简写 `1/0/on/off/yes/no`）；
+  - `?ip_mode=auto|v4|v6|both`；
+  - `?proto=<协议列表>`（支持重复参数与逗号分隔）；
+  - `?format=sbox|sing-box|singbox|mihomo|clash|uri|base64`。
+- **源 IP 协议栈识别（`resolveClientIPFamily(r, behindProxy)` 与 `parseClientAddr`）**：
+  - `behind_proxy` 模式下依次读取 `X-Forwarded-For` 首段 → `X-Real-IP` → `r.RemoteAddr`；非反代模式**严格忽略**转发头，仅读取 `r.RemoteAddr` 防伪造；
+  - 经 `netip.Addr.Unmap()` 将 `::ffff:x.x.x.x` 映射地址归一化为 `ipv4`；
+  - 仅全球单播 IPv6 判为 `ipv6`；回环（`::1`）、私网/ULA（`fc00::/7`）、链路本地（`fe80::/10`）、组播与未指定地址均保守判为 `ipv4`。
+- **生效网络决策（`resolveEffectiveNetwork`）**：优先级为「显式查询参数 > `state.json` 显式值 > `auto` 自适应」。`auto` 下 `ipv4` 客户端解析为 `ipv6=false` + `ip_mode="v4"`，`ipv6` 客户端解析为 `ipv6=true` + `ip_mode="both"`；若宿主机仅单栈，`"both"` 会自动收敛为 `"v4"` 或 `"v6"`。静态渲染（无请求上下文）中 `"auto"` 按宿主机 `server.ipv4` / `server.ipv6` 存在性确定性解析。
+- **全格式缓存策略**：`singbox`、`mihomo`、`links` 与 `base64` 四种格式**统一**受 `canUseCache` 约束（仅当无协议过滤、`eff.ipv6 == snap.defaultIPv6`、`eff.ipMode == snap.defaultIPMode` 且 `self-hosted` 模式下 `baseURL == snap.publicURL` 时命中内存缓存）。
+- **观测响应头与 Mihomo YAML 注释**：所有 `/sub/` 200 响应携带 `Cache-Control: no-store`、`Vary: User-Agent, X-Forwarded-For, X-Real-IP`、`X-Sub-Client-IP-Family`、`X-Sub-Effective-IPv6`、`X-Sub-Effective-IP-Mode`、`Referrer-Policy: no-referrer` 与 `X-Content-Type-Options: nosniff`；Mihomo YAML 响应顶部注入 `# sing-box-aio: client_ip_family=... effective_ipv6=... effective_ip_mode=...` 单行诊断注释。
 - 支持 `none`、`self_signed`/`cert_ref` 原生 HTTPS 与 `behind_proxy` 反代模式。
+- **GitLab 静态产物**：`DefaultSubscriptionRenderer.RenderBundle` 在输出主产物（`sing-box.json`、`mihomo.yaml`、`sub.txt` 及非空 `links.txt`）的同时，固定补齐纯 IPv4 静态产物（`sing-box-v4.json`、`mihomo-v4.yaml`、`sub-v4.txt` 及非空 `links-v4.txt`）。
 
-### 5.4 最小权限防火墙与 UDP 端口跳跃（`internal/sys/firewall.go`）
+### 5.4 最小权限防火墙与 UDP 端口跳跃（`internal/sys/firewall.go` & `internal/service/service.go`）
 - 探测与适配：`nftables` / `ufw` / `firewalld` / `iptables`（含 `ip6tables`）。
 - 隔离命名空间：`nftables` 独占 `table inet sing_box_aio`；`iptables` 独占自定义链 `SING_BOX_AIO_IN` 与 `SING_BOX_AIO_NAT`。更新只 flush 自有链/表，卸载完整清理跳转与表/链。
+- **`Status()` 外部 drop 基链告警**：当防火墙后端为 `nftables` 且注入了 `SysRunner` 时，`Service.Status()` 以 2 秒短超时调用 `detectNFTDropChainWarnings`（底层 `sys.DetectNFTDropChains`）检查外部 `policy drop` `input` 基链并写入 `StatusReport.Warnings`；非 root、命令失败或 `SysRunner == nil` 时静默返回 `nil`，绝不阻塞或导致状态查询失败。
 
 ### 5.5 统一证书中心（`internal/cert/`）
 - 基于标准库实现 `http` / `webdav` / `s3`（纯 Go S3 Signature V4 `GET`/`HEAD`）拉取器，无重型云 SDK 依赖。
@@ -332,7 +347,7 @@ sbaio                                   # TTY 进入 TUI；非 TTY 输出帮助�
 ### 5.6 双端分流规则、同源规则集与无环出口（`internal/routing/` & `internal/state/validate.go`）
 - 以逻辑规则名对称映射 `dustinwin`（默认）/ `metacubex`（缺失条目如 `fakeip-filter` 显式回退至 `dustinwin` 防静默 404）/ `custom` 的 `.srs` 与 `.mrs` 地址。
 - 客户端三档预设统一拆分 `cn`（域名）与 `cnip`（IP）为独立规则组，生效链严格为：`private/privateip` → `custom_rules` → `ads`（若开启）→ 专有服务与国内子集 → `cn` → `proxy` → `cnip` → `final`。
-- 双核客户端 DNS 与规则集引导：`sing-box 1.14+` 省略 `http-client-direct` 的 `detour`（规避空 `direct` detour 运行时崩溃），非 `self-hosted` 镜像默认经 `http-client-proxy` 下载 `.srs`，在 `client_ipv6=false` 时通过 `predefined` `NOERROR` 直接阻断非私网 `AAAA` 解析防止纯 IPv4 网卡黑洞，并在 `eval-local` 前将海外域名规则集直走 `dns-fakeip`、在预设 `cnip` 前插入 `action: resolve, server: dns-local`；`Mihomo` 采用无 `fallback-filter` / 无 MMDB 的 DNS 架构（`fake-ip-range: 198.18.0.1/16` 避免 `tun` 拿到 `.0` 网络号、`respect-rules: true` + `direct-nameserver` / `proxy-server-nameserver` + 带 `#🚀 节点选择` 的海外 DoH）并启用零 MMDB 依赖的 `sniffer`（HTTP/TLS/QUIC + 私网/组网 `skip-dst-address`），非 `self-hosted` 规则集设置 `proxy: "🚀 节点选择"`，且仅 `cnip` 省略 `,no-resolve`。
+- 双核客户端 DNS 与规则集引导：`sing-box 1.14+` 省略 `http-client-direct` 的 `detour`（规避空 `direct` detour 运行时崩溃），非 `self-hosted` 镜像默认经 `http-client-proxy` 下载 `.srs`，在 `server.client_ipv6` 解析为 `false` 时通过 `predefined` `NOERROR` 直接阻断非私网 `AAAA` 解析防止纯 IPv4 网卡黑洞，并在 `eval-local` 前将海外域名规则集直走 `dns-fakeip`、在预设 `cnip` 前插入 `action: resolve, server: dns-local`；`Mihomo` 采用无 `fallback-filter` / 无 MMDB 的 DNS 架构（`fake-ip-range: 198.18.0.1/16` 避免 `tun` 拿到 `.0` 网络号、`respect-rules: true` + `direct-nameserver` / `proxy-server-nameserver` + 带 `#🚀 节点选择` 的海外 DoH）并启用零 MMDB 依赖的 `sniffer`（HTTP/TLS/QUIC + 私网/组网 `skip-dst-address`），非 `self-hosted` 规则集设置 `proxy: "🚀 节点选择"`，且仅 `cnip` 省略 `,no-resolve`。
 - 客户端策略分组通过 `internal/render/client_common.go` 的 `ClientGroup*` 常量作为单一事实源，保证 Sing-box 与 Mihomo 展示名称一致。
 - 外部出口 `detour` 链经 `ValidateExternalOutboundDetours` 执行存在性检查与三色 DFS 环路检测，严禁自引用、引用未启用的 `warp` 或任意长度循环。
 

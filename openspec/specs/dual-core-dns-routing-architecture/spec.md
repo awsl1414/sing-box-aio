@@ -36,11 +36,11 @@
   - `minimal`: `["cn"]`
   - `balanced`: `["cn"]`
   - `full`: `["apple", "cn", "google", "microsoft"]`
-- **AND** 在 `eval-local` 之前 SHALL 存在两条相邻的 `proxyDomainSets` 规则：首条匹配当前 `query_type`（`["A", "AAAA"]` 或 `client_ipv6=false` 时的 `["A"]`）并指向 `dns-fakeip`，次条无 `query_type` 限制并指向 `dns-remote`；`proxyDomainSets` 按字典序去重严格等于：
+- **AND** 在 `eval-local` 之前 SHALL 存在两条相邻的 `proxyDomainSets` 规则：首条匹配当前 `query_type`（`["A", "AAAA"]` 或 `client_ipv6` 解析为 `false` 时的 `["A"]`）并指向 `dns-fakeip`，次条无 `query_type` 限制并指向 `dns-remote`；`proxyDomainSets` 按字典序去重严格等于：
   - `minimal`: `["proxy"]`
   - `balanced`: `["ai", "media", "proxy"]`
   - `full`: `["ai", "disney", "games", "media", "netflix", "proxy", "youtube"]`
-- **AND** `tag == "eval-local"` 规则 SHALL 包含 `"query_type": fakeIPQueryTypes`，未知域名的 `A`/`AAAA`（或 `client_ipv6=false` 时的 `A`）查询走 `eval-local` → `match_response: cnip` → `respond` → 否则 `dns-fakeip`，其余查询类型直接落入 `final: "dns-remote"`
+- **AND** `tag == "eval-local"` 规则 SHALL 包含 `"query_type": fakeIPQueryTypes`，未知域名的 `A`/`AAAA`（或 `client_ipv6` 解析为 `false` 时的 `A`）查询走 `eval-local` → `match_response: cnip` → `respond` → 否则 `dns-fakeip`，其余查询类型直接落入 `final: "dns-remote"`
 
 #### Scenario: 预设 `cnip` 路由规则正前方插入 `dns-local` 解析动作
 - **WHEN** 渲染客户端 `sing-box` 配置（包含 `custom_rules` 时亦然）

@@ -42,11 +42,11 @@
 
 ### Subscriptions & Routing
 
-- **Self-hosted subscriptions & QR**: built-in HTTP/TLS subscription server and rule-set cache with zero third-party converters, rendering `sing-box`, `Mihomo (Clash)`, URIs, and terminal QR codes
+- **Self-hosted & adaptive dual-stack subscriptions**: built-in HTTP/TLS subscription server (default dual-stack listen `:<port>`) and rule-set cache with zero third-party converters; parameterless universal URLs automatically adapt to IPv4 or dual-stack IPv6 (`auto`) based on the client source IP family, with explicit `?ipv6=auto|true|false`, `?ip_mode=auto|v4|v6|both`, `?proto=<list>`, and `?format=<format>` overrides for `sing-box`, `Mihomo (Clash)`, URIs, and terminal QR codes
 - **Three routing presets**: Minimal, Balanced, and Full presets covering AI services, streaming (YouTube, Netflix, Disney+), Telegram, gaming, direct rules, and optional ad-blocking
 - **Dual-stack & weak-network tuning**: stack-isolated IPv4 / IPv6 auto-testing, multi-CDN endpoint expansion, and optional Hysteria-2 Brutal
 - **Outbounds & chained relays**: built-in WARP-WireGuard registration, native Cloudflare Tunnel (no `cloudflared` binary), and custom chained outbounds (SOCKS5 / HTTP / WireGuard / VLESS / Hysteria2 / AnyTLS / SS)
-- **Remote push & alerts**: push subscriptions to private GitLab repos (per-host branches) and Telegram Bot with certificate expiry alerts
+- **Remote push & alerts**: push subscriptions to private GitLab repos (per-host branches, always including static IPv4-only `*-v4.*` artifacts) and Telegram Bot with certificate expiry alerts
 
 ### Certificates & Operations
 
@@ -105,12 +105,17 @@ sudo sbaio
 ```bash
 sudo sbaio                         # Open the interactive terminal panel
 sudo sbaio status                  # Overview of core, ports, certs, firewall, and subscriptions
-sudo sbaio sub show                # Print node share URIs (supports --format sbox|mihomo|base64|qr and --ipv6=false|true)
+sudo sbaio sub show --ipv6 auto --ip-mode auto
+                                   # Render subscription locally (supports --format sbox|mihomo|base64|qr, --ipv6 auto|true|false, --ip-mode auto|v4|v6|both)
+sudo sbaio route client-opt set --output-ip-mode auto --client-ipv6 auto
+                                   # Set adaptive node IP output and client IPv6 mode (both support auto)
 sudo sbaio proto list              # List status of all 8 protocols
 sudo sbaio route preset set full   # Switch to the full routing preset
 sbaio self-update --check          # Check for sing-box-aio updates (no root)
 sbaio doctor                       # Check BBR / kTLS and dual-stack network quality (no root)
 ```
+
+> **Adaptive dual-stack subscription notes**: Parameterless subscription URLs automatically adapt to IPv4 or dual-stack IPv6 based on the visiting device's source IP stack, with explicit `?ipv6=auto|true|false`, `?ip_mode=auto|v4|v6|both`, `?proto=<list>`, and `?format=<format>` fallbacks. Three practical boundaries apply: (1) update subscriptions over a direct connection so an existing proxy exit does not skew IP-family detection; (2) if serving via a domain, publish both A and AAAA DNS records; (3) tap Update Subscription once after switching between IPv4-only and dual-stack/IPv6 networks.
 
 Run `sbaio --help` for all subcommands or `sbaio completion <bash|zsh|fish>` for shell completion.
 

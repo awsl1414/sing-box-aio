@@ -42,11 +42,11 @@
 
 ### 订阅与分流
 
-- **自托管订阅与扫码**：内置独立 HTTP/TLS 订阅服务与规则集缓存，零第三方转换，支持 `sing-box` / `Mihomo (Clash)` / URI / 终端高清二维码
+- **自托管订阅与自适应双栈**：内置独立 HTTP/TLS 订阅服务（默认双栈监听 `:<port>`）与规则集缓存，零第三方转换；无参通用链接支持按来访设备源 IP 协议栈自动适配 IPv4 或双栈 IPv6（`auto`），同时支持 `?ipv6=auto|true|false`、`?ip_mode=auto|v4|v6|both`、`?proto=<协议列表>`、`?format=<格式>` 显式覆写，并支持 `sing-box` / `Mihomo (Clash)` / URI / 终端高清二维码
 - **三档分流预设**：内置极简 / 均衡 / 精细预设，覆盖 AI 服务、流媒体（YouTube / Netflix / Disney+）、Telegram、游戏、直连与可选去广告
 - **双栈与弱网优化**：支持 IPv4 / IPv6 独立测速、CDN 多优选展开与可选 Hysteria-2 Brutal
 - **多出口与中转转发**：内置 WARP-WireGuard 自动注册、原生 Cloudflare Tunnel（免装 `cloudflared`），以及 SOCKS5 / HTTP / WireGuard / VLESS / Hysteria2 / AnyTLS / SS 自定义链式出口
-- **远端推送与告警**：支持推送订阅到私有 GitLab 仓库（多机分分支）与 Telegram Bot（含证书到期预警）
+- **远端推送与告警**：支持推送订阅到私有 GitLab 仓库（多机分分支，固定附带纯 IPv4 静态产物 `*-v4.*`）与 Telegram Bot（含证书到期预警）
 
 ### 证书与运维
 
@@ -105,12 +105,17 @@ sudo sbaio
 ```bash
 sudo sbaio                         # 打开终端管理面板
 sudo sbaio status                  # 查看内核、协议端口、证书、防火墙与订阅状态
-sudo sbaio sub show                # 打印节点分享链接（支持 --format sbox|mihomo|base64|qr 与 --ipv6=false|true）
+sudo sbaio sub show --ipv6 auto --ip-mode auto
+                                   # 本地渲染订阅（支持 --format sbox|mihomo|base64|qr、--ipv6 auto|true|false 与 --ip-mode auto|v4|v6|both）
+sudo sbaio route client-opt set --output-ip-mode auto --client-ipv6 auto
+                                   # 设置自适应双栈节点输出与客户端 IPv6 模式（均支持 auto）
 sudo sbaio proto list              # 查看全部协议状态
 sudo sbaio route preset set full   # 切换为精细全分组分流预设
 sbaio self-update --check          # 检查管理工具自身是否有新版本（免 root）
 sbaio doctor                       # 检查内核 BBR / kTLS 与双栈网络质量（免 root）
 ```
+
+> **自适应双栈订阅说明**：无参订阅链接默认按设备来访源 IP 自动适配 IPv4 或双栈 IPv6，并可在 URL 上使用 `?ipv6=auto|true|false`、`?ip_mode=auto|v4|v6|both`、`?proto=<协议列表>`、`?format=<格式>` 兜底覆写。使用自动适配时注意 3 个边界：① 客户端更新订阅建议直连（避免经旧代理出口误判协议栈）；② 若使用域名访问订阅服务，需同时配齐 A 与 AAAA 记录；③ 设备在纯 IPv4 与双栈/IPv6 网络间切换后，手动点一次「更新订阅」即可生效。
 
 运行 `sbaio --help` 查看完整子命令，运行 `sbaio completion <bash|zsh|fish>` 生成 Shell 补全。
 
