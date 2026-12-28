@@ -602,7 +602,7 @@ func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 			m.pageScroll[m.activeTab] = 0
 			m.syncViewports()
 			if m.coreSub == coreSubLogs && m.logContent == "" {
-				return m, m.fetchLogsCmd()
+				return m, m.loadCoreLogsCmd()
 			}
 			if m.coreSub == coreSubState {
 				m.refreshOverridePreview()
@@ -910,6 +910,9 @@ func (m Model) handleSubscriptionClick(zone string) (tea.Model, tea.Cmd) {
 	switch zone {
 	case "sub:copy":
 		return m, m.copySubscriptionFromSubView()
+	case "sub:mode":
+		m.cycleSubDeviceMode()
+		return m, nil
 	case "sub:qr-zoom":
 		return m, m.openQRModal()
 	case "sub:preset":
@@ -941,7 +944,7 @@ func (m Model) handleCoreClick(zone string) (tea.Model, tea.Cmd) {
 			m.pageScroll[m.activeTab] = 0
 			m.syncViewports()
 			if m.coreSub == coreSubLogs && m.logContent == "" {
-				return m, m.fetchLogsCmd()
+				return m, m.loadCoreLogsCmd()
 			}
 			if m.coreSub == coreSubState {
 				m.refreshOverridePreview()
@@ -949,7 +952,26 @@ func (m Model) handleCoreClick(zone string) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if strings.HasPrefix(zone, "core:logs:lines:") {
+		if n, err := strconv.Atoi(strings.TrimPrefix(zone, "core:logs:lines:")); err == nil && n > 0 {
+			m.coreSub = coreSubLogs
+			m.coreLogsLines = n
+			m.pageScroll[m.activeTab] = 0
+			m.syncViewports()
+			return m, m.loadCoreLogsCmd()
+		}
+		return m, nil
+	}
 	switch zone {
+	case "core:start":
+		if m.isWriteBusy() {
+			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
+			return m, m.clearNoticeLater()
+		}
+		return m, m.runAction("正在启动代理服务...", "代理服务已启动", true, func(ctx context.Context) error {
+			_, err := m.svc.CoreStart(ctx)
+			return err
+		})
 	case "core:reload":
 		if m.isWriteBusy() {
 			m.setNotice(noticeWarn, "当前操作正在进行中，请稍候…")
@@ -994,7 +1016,7 @@ func (m Model) handleCoreClick(zone string) (tea.Model, tea.Cmd) {
 		m.coreSub = coreSubLogs
 		m.pageScroll[m.activeTab] = 0
 		m.syncViewports()
-		return m, m.fetchLogsCmd()
+		return m, m.loadCoreLogsCmd()
 	case "core:logs:wrap":
 		m.logRawMode = !m.logRawMode
 		m.applyLogViewportContent()

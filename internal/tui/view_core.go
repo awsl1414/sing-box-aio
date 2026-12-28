@@ -36,7 +36,7 @@ func (m Model) updateCore(kp tea.KeyPressMsg, key string) (tea.Model, tea.Cmd) {
 		m.pageScroll[m.activeTab] = 0
 		m.syncViewports()
 		if m.coreSub == coreSubLogs && m.logContent == "" {
-			return m, m.fetchLogsCmd()
+			return m, m.loadCoreLogsCmd()
 		}
 		if m.coreSub == coreSubState {
 			m.refreshOverridePreview()
@@ -47,7 +47,7 @@ func (m Model) updateCore(kp tea.KeyPressMsg, key string) (tea.Model, tea.Cmd) {
 		m.pageScroll[m.activeTab] = 0
 		m.syncViewports()
 		if m.coreSub == coreSubLogs && m.logContent == "" {
-			return m, m.fetchLogsCmd()
+			return m, m.loadCoreLogsCmd()
 		}
 		if m.coreSub == coreSubState {
 			m.refreshOverridePreview()
@@ -77,7 +77,7 @@ func (m Model) updateCore(kp tea.KeyPressMsg, key string) (tea.Model, tea.Cmd) {
 func (m *Model) openCoreActionMenu() tea.Cmd {
 	svcActive := m.status != nil && m.status.SingBoxService.Active
 	items := []actionItem{
-		{Group: "常规运维", Label: "刷新最新运行日志", Desc: "读取最近 120 行服务日志", Value: "logs"},
+		{Group: "常规运维", Label: "刷新最新运行日志", Desc: fmt.Sprintf("读取最近 %d 行服务日志", m.effectiveCoreLogsLines()), Value: "logs"},
 	}
 	if svcActive {
 		items = append(items,
@@ -121,7 +121,7 @@ func (m *Model) openCoreActionMenu() tea.Cmd {
 				m.coreSub = coreSubLogs
 				m.pageScroll[m.activeTab] = 0
 				m.syncViewports()
-				return m.fetchLogsCmd()
+				return m.loadCoreLogsCmd()
 			case "reload":
 				return m.runAction("正在重载代理服务...", "代理服务已重载", true, func(ctx context.Context) error {
 					_, err := m.svc.CoreReload(ctx)
@@ -158,20 +158,7 @@ func (m *Model) openCoreActionMenu() tea.Cmd {
 					return m.svc.CoreCheck(ctx, "")
 				})
 			case "sync_firewall":
-				return m.runActionMsg("正在同步自有防火墙规则...", false, func(ctx context.Context) (string, noticeKind, error) {
-					res, err := m.svc.SyncFirewall(ctx)
-					if err != nil {
-						return "同步防火墙规则", noticeErr, err
-					}
-					if res == nil || !res.Synced {
-						return "未检测到可托管防火墙后端，已跳过同步", noticeWarn, nil
-					}
-					msg := fmt.Sprintf("防火墙规则同步完成（%s, 放行 %d, 跳跃 %d）", res.Backend, res.AllowCount, res.UDPHopCount)
-					if len(res.Warnings) > 0 {
-						return msg + " · " + strings.Join(res.Warnings, "; "), noticeWarn, nil
-					}
-					return msg, noticeOK, nil
-				})
+				return m.runSyncFirewallCmd()
 			case "install":
 				return m.openCoreInstallForm()
 			case "check_update":
@@ -195,17 +182,43 @@ func (m *Model) openCoreActionMenu() tea.Cmd {
 	)
 }
 
-func (m *Model) fetchLogsCmd() tea.Cmd {
-	tick := m.beginRead("正在读取服务日志...")
+func (m *Model) runSyncFirewallCmd() tea.Cmd {
+	tick := m.beginWrite("正在同步自有防火墙规则...", nil)
 	svc := m.svc
 	work := func() tea.Msg {
-		content, err := svc.CoreLogs(context.Background(), 120)
-		return logsLoadedMsg{content: content, err: err}
+		res, err := svc.SyncFirewall(context.Background())
+		if err != nil {
+			return actionDoneMsg{
+				summary: "同步防火墙规则",
+				kind:    noticeErr,
+				refresh: false,
+				err:     err,
+			}
+		}
+		if res == nil || !res.Synced {
+			return actionDoneMsg{
+				summary: "未检测到可托管防火墙后端，已跳过同步",
+				kind:    noticeWarn,
+				refresh: true,
+			}
+		}
+		summary := fmt.Sprintf("防火墙规则同步完成（%s, 放行 %d, 跳跃 %d）", res.Backend, res.AllowCount, res.UDPHopCount)
+		text, kind, persistent := joinActionWarnings(summary, res.Warnings)
+		return actionDoneMsg{
+			summary:    text,
+			kind:       kind,
+			refresh:    true,
+			persistent: persistent,
+		}
 	}
 	if tick != nil {
 		return tea.Batch(tick, work)
 	}
 	return work
+}
+
+func (m *Model) fetchLogsCmd() tea.Cmd {
+	return m.loadCoreLogsCmd()
 }
 
 func (m Model) coreVersionLabel() string {
@@ -293,7 +306,7 @@ func (m *Model) openCoreInstallForm() tea.Cmd {
 		activeFormOptions{
 			title:   "升级 / 切换 sing-box 内核",
 			context: m.coreServiceContext(),
-			hint:    "升级前会预检配置兼容性，完成后自动重启代理服务并探活",
+			hint:    "升级或切换前预检配置兼容性，完成后重启活跃服务并探活；升级/切换失败时自动回滚内核、状态与服务",
 			helpID:  helpFormCore,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
@@ -309,12 +322,12 @@ func (m *Model) openCoreInstallForm() tea.Cmd {
 					}
 					opts.Version = ver
 					return m.runLongAction(
-						"正在安装 sing-box 内核…",
-						"sing-box 内核安装完成",
-						[]string{"下载目标版本内核包", "校验并替换可执行文件", "确认版本号并刷新状态"},
+						"正在切换 sing-box 内核版本…",
+						"sing-box 内核切换完成",
+						[]string{"下载目标版本内核包", "预检配置兼容性并替换可执行文件", "重启活跃服务并探活（升级/切换失败时自动回滚内核、状态与服务）"},
 						true,
 						func(ctx context.Context) error {
-							_, err := m.svc.CoreInstall(ctx, opts)
+							_, err := m.svc.CoreUpgrade(ctx, opts)
 							return err
 						},
 					)
@@ -322,7 +335,7 @@ func (m *Model) openCoreInstallForm() tea.Cmd {
 				return m.runLongAction(
 					"正在升级 sing-box 内核…",
 					"sing-box 内核升级完成",
-					[]string{"下载最新兼容版本内核", "预检现有配置兼容性", "重启服务并探活确认"},
+					[]string{"下载目标版本内核", "预检现有配置兼容性", "重启活跃服务并探活（升级/切换失败时自动回滚内核、状态与服务）"},
 					true,
 					func(ctx context.Context) error {
 						_, err := m.svc.CoreUpgrade(ctx, opts)
@@ -371,7 +384,7 @@ func (m *Model) openCoreVersionSwitchForm() tea.Cmd {
 				case "pin":
 					ver := strings.TrimSpace(version)
 					if ver == "" {
-						m.setNotice(noticeWarn, "切换到指定版本时请填写版本号（如 v0.2.1）")
+						m.setNotice(noticeWarn, "切换到指定版本时请填写版本号（如 v0.3.0）")
 						return m.clearNoticeLater()
 					}
 					return m.runSelfUpdateApplyCmd(selfupdate.UpdateOptions{
@@ -399,7 +412,7 @@ func (m *Model) openCoreVersionSwitchForm() tea.Cmd {
 			newConfirmField("更新后自动重启订阅服务（sing-box-aio-sub）？", "自动重启", "暂不重启", &restartSub),
 		),
 		newFormGroup(
-			huh.NewInput().Title("目标版本号（如 v0.2.1）").Value(&version).Validate(validateNonEmpty("目标版本号")),
+			huh.NewInput().Title("目标版本号（如 v0.3.0）").Value(&version).Validate(validateNonEmpty("目标版本号")),
 		).WithHideFunc(func() bool {
 			return mode != "pin"
 		}),
@@ -578,18 +591,16 @@ func (m *Model) openCoreAPIForm() tea.Cmd {
 			isDark:  m.hasDarkBg,
 			onSubmit: func(m *Model) tea.Cmd {
 				if !enabled {
-					return m.runAction("正在关闭管理接口...", "已关闭管理接口", true, func(ctx context.Context) error {
-						_, err := m.svc.CoreAPIDisable(ctx)
-						return err
+					return m.runApplyAction("正在关闭管理接口...", "已关闭管理接口", true, func(ctx context.Context) (*service.ApplyResult, error) {
+						return m.svc.CoreAPIDisable(ctx)
 					})
 				}
-				return m.runAction("正在配置管理接口...", "管理接口配置已生效", true, func(ctx context.Context) error {
-					_, err := m.svc.CoreAPIEnable(ctx, service.CoreAPIEnableOptions{
+				return m.runApplyAction("正在配置管理接口...", "管理接口配置已生效", true, func(ctx context.Context) (*service.ApplyResult, error) {
+					return m.svc.CoreAPIEnable(ctx, service.CoreAPIEnableOptions{
 						Listen:           strings.TrimSpace(listen),
 						Secret:           strings.TrimSpace(secret),
 						DashboardEnabled: &dashOn,
 					})
-					return err
 				})
 			},
 		},
@@ -649,11 +660,15 @@ func (m *Model) openStateExportForm() tea.Cmd {
 	target := "state-export.json"
 	redact := true
 	statePath := m.statePath
+	cwdHint := "相对路径将保存至当前工作目录"
+	if cwd, err := os.Getwd(); err == nil && strings.TrimSpace(cwd) != "" {
+		cwdHint = fmt.Sprintf("当前工作目录: %s（相对路径将保存至此目录）", cwd)
+	}
 	af := newActiveFormWithOptions(
 		activeFormOptions{
 			title:   "导出配置快照",
 			context: fmt.Sprintf("主状态文件: %s · 已启用协议: %d 项", m.statePath, m.enabledProtocolCount()),
-			hint:    "默认开启脱敏导出，避免意外泄露密码与令牌",
+			hint:    "默认开启脱敏导出，避免意外泄露密码与令牌 · " + cwdHint,
 			helpID:  helpFormCore,
 			width:   m.width,
 			isDark:  m.hasDarkBg,
@@ -707,17 +722,16 @@ func (m *Model) openStateImportForm() tea.Cmd {
 					helpFormCore,
 					false,
 					func(m *Model) tea.Cmd {
-						return m.runAction("正在导入配置并生效...", "配置导入并原子生效完成", true, func(ctx context.Context) error {
+						return m.runApplyAction("正在导入配置并生效...", "配置导入并原子生效完成", true, func(ctx context.Context) (*service.ApplyResult, error) {
 							raw, err := os.ReadFile(path)
 							if err != nil {
-								return err
+								return nil, err
 							}
 							st, err := state.ParseAndValidate(raw)
 							if err != nil {
-								return err
+								return nil, err
 							}
-							_, err = m.svc.Apply(ctx, st)
-							return err
+							return m.svc.Apply(ctx, st)
 						})
 					},
 				)
@@ -774,14 +788,13 @@ func (m *Model) openOverrideEditForm() tea.Cmd {
 					m.setNotice(noticeErr, err.Error())
 					return m.clearNoticeLater()
 				}
-				return m.runAction("正在应用自定义覆写...", "自定义 JSON 覆写已校验并生效", true, func(ctx context.Context) error {
+				return m.runApplyAction("正在应用自定义覆写...", "自定义 JSON 覆写已校验并生效", true, func(ctx context.Context) (*service.ApplyResult, error) {
 					fresh, loadErr := state.NewStore(statePath).Load()
 					if loadErr != nil {
-						return loadErr
+						return nil, loadErr
 					}
 					fresh.CustomOverride = patch
-					_, err := m.svc.Apply(ctx, fresh)
-					return err
+					return m.svc.Apply(ctx, fresh)
 				})
 			},
 		},
@@ -800,6 +813,70 @@ func (m Model) enabledProtocolCount() int {
 		}
 	}
 	return n
+}
+
+func formatUninstallSummary(done string, res *service.UninstallResult) string {
+	if res == nil {
+		return done
+	}
+	var parts []string
+	parts = append(parts, done)
+	var cleaned []string
+	if len(res.ServicesRemoved) > 0 {
+		cleaned = append(cleaned, fmt.Sprintf("服务 %d 项", len(res.ServicesRemoved)))
+	}
+	if len(res.SchedulesRemoved) > 0 {
+		cleaned = append(cleaned, fmt.Sprintf("定时任务 %d 项", len(res.SchedulesRemoved)))
+	}
+	if res.FirewallCleaned {
+		cleaned = append(cleaned, "防火墙规则")
+	}
+	if len(res.FilesRemoved) > 0 {
+		cleaned = append(cleaned, fmt.Sprintf("文件 %d 个", len(res.FilesRemoved)))
+	}
+	if len(res.DirsRemoved) > 0 {
+		cleaned = append(cleaned, fmt.Sprintf("目录 %d 个", len(res.DirsRemoved)))
+	}
+	if len(cleaned) > 0 {
+		parts = append(parts, "已清理："+strings.Join(cleaned, "、"))
+	}
+	if len(res.Preserved) > 0 {
+		parts = append(parts, "已保留："+strings.Join(res.Preserved, "、"))
+	}
+	if len(res.Errors) > 0 {
+		parts = append(parts, fmt.Sprintf("存在 %d 项错误：%s", len(res.Errors), strings.Join(res.Errors, "；")))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (m *Model) runUninstallCmd(label, done string, purge bool) tea.Cmd {
+	tick := m.beginWrite(label, nil)
+	svc := m.svc
+	work := func() tea.Msg {
+		res, err := svc.Uninstall(context.Background(), service.UninstallOptions{Purge: purge})
+		if err != nil {
+			summary := done
+			if res != nil {
+				summary = formatUninstallSummary(done, res)
+			}
+			return actionDoneMsg{
+				summary: summary,
+				kind:    noticeErr,
+				refresh: true,
+				err:     err,
+			}
+		}
+		return actionDoneMsg{
+			summary:    formatUninstallSummary(done, res),
+			kind:       noticeOK,
+			refresh:    true,
+			persistent: true,
+		}
+	}
+	if tick != nil {
+		return tea.Batch(tick, work)
+	}
+	return work
 }
 
 func (m *Model) openUninstallForm() tea.Cmd {
@@ -823,16 +900,21 @@ func (m *Model) openUninstallForm() tea.Cmd {
 				}
 				purge := choice == "purge"
 				title := "确认仅卸载服务（保留配置与证书）？"
-				desc := "将停用并移除服务、定时任务与防火墙规则，保留现有配置与证书以便日后恢复。"
+				desc := "将停用并移除服务、定时任务与防火墙规则，保留现有配置、证书与缓存目录以便日后恢复。"
 				btn := "确认卸载服务"
 				label := "正在卸载（保留配置）..."
 				done := "卸载完成（已保留配置与证书）"
 				if purge {
 					title = "确认彻底卸载并清空全部数据？"
-					desc = "将永久删除全部配置、证书与缓存文件，无法恢复！"
+					desc = strings.Join([]string{
+						"此操作不可恢复！将会删除：",
+						"  • state.json、state.json.lock、服务端配置、托管 copy 证书、dashboard/ 面板目录、本地 cache.db 与日志",
+						"安全保留：",
+						"  • 自定义外部 CacheDir、reference 外部证书原文件与宿主机 BBR sysctl 参数",
+					}, "\n")
 					btn = "彻底卸载并删除"
 					label = "正在彻底卸载..."
-					done = "彻底卸载完成（已清空全部数据）"
+					done = "彻底卸载完成"
 				}
 				return m.openConfirmDialogWithContext(
 					title,
@@ -843,10 +925,7 @@ func (m *Model) openUninstallForm() tea.Cmd {
 					helpFormCore,
 					false,
 					func(m *Model) tea.Cmd {
-						return m.runAction(label, done, true, func(ctx context.Context) error {
-							_, err := m.svc.Uninstall(ctx, service.UninstallOptions{Purge: purge})
-							return err
-						})
+						return m.runUninstallCmd(label, done, purge)
 					},
 				)
 			},
@@ -938,7 +1017,31 @@ func (m *Model) applyLogViewportContent() {
 	m.logViewport.SetContent(formatLogContent(m.logContent, !m.logRawMode, m.logViewport.Width()))
 }
 
+var coreLogsLineOptions = []int{120, 300, 500}
+
 const coreLogBarRows = 2 // 刷新按钮行 + 分隔空行
+
+func filterFirewallWarnings(warnings []string) []string {
+	var out []string
+	for _, w := range warnings {
+		trimmed := strings.TrimSpace(w)
+		if trimmed == "" {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		if strings.Contains(lower, "nftables") ||
+			strings.Contains(lower, "iptables") ||
+			strings.Contains(lower, "firewall") ||
+			strings.Contains(lower, "policy drop") ||
+			strings.Contains(lower, "ufw") ||
+			strings.Contains(trimmed, "防火墙") ||
+			strings.Contains(trimmed, "基链") ||
+			strings.Contains(trimmed, "放行") {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
 
 func (m Model) coreStateMetaContent() string {
 	return strings.Join([]string{
@@ -1016,17 +1119,38 @@ func (m Model) renderCore(w int) string {
 					m.theme.kv("程序路径", binPath),
 					m.theme.kv("配置路径", cfgPath),
 				}
+				if m.status != nil && strings.TrimSpace(m.status.FirewallBackend) != "" {
+					leftLines = append(leftLines, m.theme.kv("防火墙后端", m.status.FirewallBackend))
+				}
 				leftW, rightW := mainW, mainW
 				if mainW >= wideBreakpoint {
 					leftW, rightW = splitWidths(mainW, 0.50, 0, 0)
 				}
-				svcBtns := renderToolbarWrap(viewportContentWidth(leftW),
-					m.zones.mark("core:reload", m.theme.btnPrimary("重载配置")),
-					m.zones.mark("core:restart", m.theme.btnSecondary("重启服务")),
+				if m.status != nil {
+					if fwWarns := filterFirewallWarnings(m.status.Warnings); len(fwWarns) > 0 {
+						leftLines = append(leftLines, "", m.theme.warnText.Render("⚠ 防火墙风险提示（持续可见）"))
+						for _, fw := range fwWarns {
+							leftLines = append(leftLines, m.theme.warnText.Render(wrapTextVisual("• "+fw, viewportContentWidth(leftW))))
+						}
+					}
+				}
+				var svcActionBtns []string
+				if active {
+					svcActionBtns = append(svcActionBtns,
+						m.zones.mark("core:reload", m.theme.btnPrimary("重载配置")),
+						m.zones.mark("core:restart", m.theme.btnSecondary("重启服务")),
+					)
+				} else {
+					svcActionBtns = append(svcActionBtns,
+						m.zones.mark("core:start", m.theme.btnPrimary("启动服务")),
+					)
+				}
+				svcActionBtns = append(svcActionBtns,
 					m.zones.mark("core:check", m.theme.btnSecondary("配置校验")),
 					m.zones.mark("core:upgrade", m.theme.btnSecondary("升级内核")),
 				)
-				leftHint := m.theme.muted.Render("影响面：升级前预检配置兼容性，完成后重启代理服务")
+				svcBtns := renderToolbarWrap(viewportContentWidth(leftW), svcActionBtns...)
+				leftHint := m.theme.muted.Render("影响面：升级/切换失败时自动回滚内核、状态与服务")
 				leftFooter := svcBtns + "\n" + leftHint
 				leftBody := strings.Join(leftLines, "\n")
 
@@ -1073,23 +1197,38 @@ func (m Model) renderCore(w int) string {
 				)
 
 			case coreSubLogs:
+				curLines := m.effectiveCoreLogsLines()
 				wrapBtnLabel := "原始单行 w"
-				logTitle := fmt.Sprintf("运行日志（精简折行 · w 切换原始 · %d%%）", int(m.logViewport.ScrollPercent()*100))
+				logTitle := fmt.Sprintf("运行日志（精简折行 · %d 行 · w 切换原始 · %d%%）", curLines, int(m.logViewport.ScrollPercent()*100))
 				if m.logRawMode {
 					wrapBtnLabel = "精简折行 w"
-					logTitle = fmt.Sprintf("运行日志（原始单行 · w 切换折行 · %d%%）", int(m.logViewport.ScrollPercent()*100))
+					logTitle = fmt.Sprintf("运行日志（原始单行 · %d 行 · w 切换折行 · %d%%）", curLines, int(m.logViewport.ScrollPercent()*100))
 				}
-				logBtn := renderToolbarWrap(viewportContentWidth(mainW),
+				logItems := []string{
 					m.zones.mark("core:logs", m.theme.btnPrimary("刷新日志")),
 					m.zones.mark("core:logs:wrap", m.theme.btnSecondary(wrapBtnLabel)),
-				)
-				logH := viewportBoxHeight(mainH, coreLogBarRows)
+				}
+				for _, n := range coreLogsLineOptions {
+					label := fmt.Sprintf("%d行", n)
+					var pill string
+					if curLines == n {
+						pill = m.theme.subActive.Render(label)
+					} else {
+						pill = m.theme.subIdle.Render(label)
+					}
+					logItems = append(logItems, m.zones.mark(fmt.Sprintf("core:logs:lines:%d", n), pill))
+				}
+				logBtn := renderToolbarWrap(viewportContentWidth(mainW), logItems...)
+				cliHint := m.theme.muted.Render(truncateVisual("终端实时跟踪：sbaio core logs -f（按 r 刷新当前行数日志）", viewportContentWidth(mainW)))
+				logHeader := logBtn + "\n" + cliHint
+				actualBarRows := len(strings.Split(logHeader, "\n")) + 1
+				logH := viewportBoxHeight(mainH, actualBarRows)
 				content := clampLinesCount(m.logViewport.View(), logH)
 				if m.logContent == "" {
-					msg := m.theme.muted.Render("点击上方「刷新日志」或按 a 读取最近 120 行服务日志")
+					msg := m.theme.muted.Render(fmt.Sprintf("点击上方「刷新日志」或按 r/a 读取最近 %d 行服务日志", curLines))
 					content = centerBlock(msg, viewportContentWidth(mainW), logH)
 				}
-				return m.theme.renderCardSized(logTitle, logBtn+"\n\n"+content, mainW, mainH, true)
+				return m.theme.renderCardSized(logTitle, logHeader+"\n\n"+content, mainW, mainH, true)
 
 			case coreSubAPI:
 				var leftLines []string
