@@ -810,10 +810,21 @@ func TestSubShowAllFormatsAndIntegrations(t *testing.T) {
 	if !strings.Contains(out, "ipv6: false") {
 		t.Fatalf("mihomo --ipv6=false missing ipv6: false:\n%s", out)
 	}
-	code, out, errOut = env.exec("sub", "show", "--format", "sbox", "--ipv6=false")
-	mustOK(t, code, out, errOut, "sub show sbox --ipv6=false")
+	code, out, errOut = env.exec("sub", "show", "--format", "sbox", "--ipv6=false", "--ip-mode=v4")
+	mustOK(t, code, out, errOut, "sub show sbox --ipv6=false --ip-mode=v4")
 	if strings.Contains(out, "fdfe:dcba:9876::1/126") || !strings.Contains(out, `"rcode": "NOERROR"`) {
 		t.Fatalf("sbox --ipv6=false unexpected:\n%s", out)
+	}
+	code, out, errOut = env.exec("sub", "show", "--format", "mihomo", "--ipv6=auto", "--ip-mode=auto")
+	mustOK(t, code, out, errOut, "sub show mihomo --ipv6=auto --ip-mode=auto")
+	// 非法 --ipv6 与 --ip-mode 返回 ExitUsage
+	code, _, _ = env.exec("sub", "show", "--format", "mihomo", "--ipv6=maybe")
+	if code != app.ExitUsage {
+		t.Fatalf("expected ExitUsage for invalid --ipv6, got %d", code)
+	}
+	code, _, _ = env.exec("sub", "show", "--format", "mihomo", "--ip-mode=dual")
+	if code != app.ExitUsage {
+		t.Fatalf("expected ExitUsage for invalid --ip-mode, got %d", code)
 	}
 	code, out, errOut = env.exec("sub", "show", "--format", "base64")
 	mustOK(t, code, out, errOut, "sub show base64")

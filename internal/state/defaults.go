@@ -166,7 +166,8 @@ func DefaultState() (*State, error) {
 	return &State{
 		SchemaVersion: CurrentSchemaVersion,
 		Server: ServerConfig{
-			OutputIPMode: "v4",
+			OutputIPMode: OutputIPModeAuto,
+			ClientIPv6:   ClientIPv6Auto,
 			KTLSEnabled:  false,
 		},
 		Core: CoreConfig{
@@ -299,7 +300,7 @@ func DefaultState() (*State, error) {
 		Subscription: SubscriptionConfig{
 			Server: SubServerConfig{
 				Enabled: true,
-				Listen:  fmt.Sprintf("0.0.0.0:%d", subPort),
+				Listen:  fmt.Sprintf(":%d", subPort),
 				Token:   subToken,
 				TLSMode: "none",
 			},

@@ -12,10 +12,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -73,17 +75,19 @@ type Options struct {
 }
 
 type subSnapshot struct {
-	state       *state.State
-	token       string
-	tlsMode     string
-	certRef     string
-	publicURL   string
-	cacheDir    string
-	mirror      string
-	singboxJSON []byte
-	mihomoYAML  []byte
-	linksTXT    []byte
-	base64TXT   []byte
+	state         *state.State
+	token         string
+	tlsMode       string
+	certRef       string
+	publicURL     string
+	cacheDir      string
+	mirror        string
+	defaultIPv6   bool
+	defaultIPMode string
+	singboxJSON   []byte
+	mihomoYAML    []byte
+	linksTXT      []byte
+	base64TXT     []byte
 }
 
 type cachedCert struct {
@@ -178,17 +182,26 @@ func (s *Server) Refresh(st *state.State) error {
 	}
 	mirror := strings.ToLower(strings.TrimSpace(cloned.Routing.Ruleset.Mirror))
 
+	defaultIPv6 := render.ResolveClientIPv6(cloned, render.ClientRenderOptions{})
+	defaultIPMode := render.ResolveEffectiveOutputIPMode(cloned, "")
+
 	snap := &subSnapshot{
-		state:     cloned,
-		token:     strings.TrimSpace(cloned.Subscription.Server.Token),
-		tlsMode:   strings.ToLower(strings.TrimSpace(cloned.Subscription.Server.TLSMode)),
-		certRef:   strings.TrimSpace(cloned.Subscription.Server.CertRef),
-		publicURL: publicURL,
-		cacheDir:  cacheDir,
-		mirror:    mirror,
+		state:         cloned,
+		token:         strings.TrimSpace(cloned.Subscription.Server.Token),
+		tlsMode:       strings.ToLower(strings.TrimSpace(cloned.Subscription.Server.TLSMode)),
+		certRef:       strings.TrimSpace(cloned.Subscription.Server.CertRef),
+		publicURL:     publicURL,
+		cacheDir:      cacheDir,
+		mirror:        mirror,
+		defaultIPv6:   defaultIPv6,
+		defaultIPMode: defaultIPMode,
 	}
 
 	baseOpts := s.renderOptions(publicURL)
+	baseIPv6 := defaultIPv6
+	baseOpts.ClientIPv6 = &baseIPv6
+	baseOpts.OutputIPMode = defaultIPMode
+
 	links, err := render.RenderShareLinks(cloned, baseOpts)
 	if err != nil {
 		return fmt.Errorf("render share links cache: %w", err)
@@ -474,21 +487,39 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request, snap *subSnap
 		}
 	}
 
-	ipv6Override, err := parseQueryIPv6(r.URL.Query())
+	q := r.URL.Query()
+	qIPv6, err := parseQueryIPv6(q)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	qIPMode, err := parseQueryIPMode(q)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	protoFilter, err := parseQueryProtocols(q)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	snapIPv6 := true
-	if snap.state.Server.ClientIPv6 != nil {
-		snapIPv6 = *snap.state.Server.ClientIPv6
+	eff, err := resolveEffectiveNetwork(r, snap, qIPv6, qIPMode)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
+
 	baseURL := s.resolveRequestPublicBaseURL(r, snap)
-	canUseCache := (ipv6Override == nil || *ipv6Override == snapIPv6) &&
+	canUseCache := len(protoFilter) == 0 &&
+		eff.ipv6 == snap.defaultIPv6 &&
+		eff.ipMode == snap.defaultIPMode &&
 		(snap.mirror != routing.MirrorSelfHosted || baseURL == snap.publicURL)
 	opts := s.renderOptions(baseURL)
-	opts.ClientIPv6 = ipv6Override
+	opts.Protocols = protoFilter
+	effIPv6 := eff.ipv6
+	opts.ClientIPv6 = &effIPv6
+	opts.OutputIPMode = eff.ipMode
 
 	var body []byte
 	var contentType string
@@ -508,12 +539,40 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request, snap *subSnap
 		} else {
 			body, err = render.RenderClientMihomo(snap.state, opts)
 		}
+		if err == nil {
+			header := fmt.Sprintf("# sing-box-aio: client_ip_family=%s effective_ipv6=%t effective_ip_mode=%s\n",
+				eff.clientFamily, eff.ipv6, eff.ipMode)
+			buf := make([]byte, 0, len(header)+len(body))
+			buf = append(buf, header...)
+			buf = append(buf, body...)
+			body = buf
+		}
 	case "links":
 		contentType = contentTypeText
-		body = snap.linksTXT
+		if snap.linksTXT != nil && canUseCache {
+			body = snap.linksTXT
+		} else {
+			var links []string
+			links, err = render.RenderShareLinks(snap.state, opts)
+			if err == nil {
+				if len(links) == 0 {
+					body = []byte("\n")
+				} else {
+					body = []byte(strings.Join(links, "\n") + "\n")
+				}
+			}
+		}
 	default:
 		contentType = contentTypeText
-		body = snap.base64TXT
+		if snap.base64TXT != nil && canUseCache {
+			body = snap.base64TXT
+		} else {
+			var b64 string
+			b64, err = render.RenderBase64Subscription(snap.state, opts)
+			if err == nil {
+				body = []byte(b64)
+			}
+		}
 	}
 
 	if err != nil {
@@ -523,6 +582,10 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request, snap *subSnap
 
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Vary", "User-Agent, X-Forwarded-For, X-Real-IP")
+	w.Header().Set("X-Sub-Client-IP-Family", eff.clientFamily)
+	w.Header().Set("X-Sub-Effective-IPv6", strconv.FormatBool(eff.ipv6))
+	w.Header().Set("X-Sub-Effective-IP-Mode", eff.ipMode)
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if disposition != "" {
@@ -714,43 +777,193 @@ func sanitizeHostHeader(raw string) string {
 	return u.Host
 }
 
-func parseQueryIPv6(q url.Values) (*bool, error) {
-	rawIPv6 := strings.TrimSpace(q.Get("ipv6"))
-	rawClientIPv6 := strings.TrimSpace(q.Get("client_ipv6"))
-
-	var parsedIPv6, parsedClientIPv6 *bool
-	if rawIPv6 != "" {
-		v, ok := parseQueryBool(rawIPv6)
-		if !ok {
-			return nil, fmt.Errorf("invalid ipv6 query parameter %q (expected true/false/1/0/on/off/yes/no)", rawIPv6)
-		}
-		parsedIPv6 = &v
-	}
-	if rawClientIPv6 != "" {
-		v, ok := parseQueryBool(rawClientIPv6)
-		if !ok {
-			return nil, fmt.Errorf("invalid client_ipv6 query parameter %q (expected true/false/1/0/on/off/yes/no)", rawClientIPv6)
-		}
-		parsedClientIPv6 = &v
-	}
-	if parsedIPv6 != nil && parsedClientIPv6 != nil && *parsedIPv6 != *parsedClientIPv6 {
-		return nil, errors.New("conflicting ipv6 and client_ipv6 query parameters")
-	}
-	if parsedIPv6 != nil {
-		return parsedIPv6, nil
-	}
-	return parsedClientIPv6, nil
+type effectiveSubNetwork struct {
+	clientFamily string // "ipv4" | "ipv6"
+	ipv6         bool
+	ipMode       string // "v4" | "v6" | "both"
 }
 
-func parseQueryBool(raw string) (bool, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "true", "1", "yes", "on":
-		return true, true
-	case "false", "0", "no", "off":
-		return false, true
-	default:
-		return false, false
+// resolveClientIPFamily 根据订阅服务模式与 HTTP 请求提取客户端真实源 IP 协议族。
+// 返回值恒为 "ipv4" 或 "ipv6"。
+func resolveClientIPFamily(r *http.Request, behindProxy bool) string {
+	if r == nil {
+		return "ipv4"
 	}
+	var candidates []string
+	if behindProxy {
+		if xff := firstHeaderValue(r.Header.Get("X-Forwarded-For")); xff != "" {
+			candidates = append(candidates, xff)
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			candidates = append(candidates, xri)
+		}
+	}
+	if ra := strings.TrimSpace(r.RemoteAddr); ra != "" {
+		candidates = append(candidates, ra)
+	}
+	for _, raw := range candidates {
+		addr, ok := parseClientAddr(raw)
+		if !ok {
+			continue
+		}
+		if addr.Is4() {
+			return "ipv4"
+		}
+		if addr.Is6() {
+			if !addr.IsLoopback() &&
+				!addr.IsPrivate() &&
+				!addr.IsLinkLocalUnicast() &&
+				!addr.IsLinkLocalMulticast() &&
+				!addr.IsMulticast() &&
+				!addr.IsUnspecified() {
+				return "ipv6"
+			}
+			return "ipv4"
+		}
+	}
+	return "ipv4"
+}
+
+// parseClientAddr 解析单个 IP 或 host:port 字符串，调用 Unmap 处理 ::ffff:x.x.x.x。
+func parseClientAddr(raw string) (netip.Addr, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return netip.Addr{}, false
+	}
+	if ap, err := netip.ParseAddrPort(s); err == nil {
+		return ap.Addr().Unmap(), true
+	}
+	if addr, err := netip.ParseAddr(strings.Trim(s, "[]")); err == nil {
+		return addr.Unmap(), true
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		if addr, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+			return addr.Unmap(), true
+		}
+	}
+	return netip.Addr{}, false
+}
+
+func resolveEffectiveNetwork(r *http.Request, snap *subSnapshot, qIPv6, qIPMode string) (effectiveSubNetwork, error) {
+	if snap == nil || snap.state == nil {
+		return effectiveSubNetwork{}, errors.New("subserver state not initialized")
+	}
+	clientFamily := resolveClientIPFamily(r, snap.tlsMode == "behind_proxy")
+
+	ipv6Mode := qIPv6
+	if ipv6Mode == "" {
+		ipv6Mode = state.NormalizeClientIPv6Mode(snap.state.Server.ClientIPv6)
+	}
+	if ipv6Mode == "" {
+		ipv6Mode = state.ClientIPv6Auto
+	}
+	var effIPv6 bool
+	switch ipv6Mode {
+	case state.ClientIPv6True:
+		effIPv6 = true
+	case state.ClientIPv6False:
+		effIPv6 = false
+	case state.ClientIPv6Auto:
+		effIPv6 = clientFamily == "ipv6"
+	default:
+		return effectiveSubNetwork{}, fmt.Errorf("invalid ipv6 mode %q", ipv6Mode)
+	}
+
+	ipMode := qIPMode
+	if ipMode == "" {
+		ipMode = state.NormalizeOutputIPMode(snap.state.Server.OutputIPMode)
+	}
+	if ipMode == "" {
+		ipMode = state.OutputIPModeAuto
+	}
+	var effIPMode string
+	switch ipMode {
+	case state.OutputIPModeAuto:
+		if clientFamily == "ipv6" {
+			effIPMode = state.OutputIPModeBoth
+		} else {
+			effIPMode = state.OutputIPModeV4
+		}
+	case state.OutputIPModeV4, state.OutputIPModeV6, state.OutputIPModeBoth:
+		effIPMode = ipMode
+	default:
+		return effectiveSubNetwork{}, fmt.Errorf("invalid ip_mode %q", ipMode)
+	}
+
+	hasV4 := strings.TrimSpace(snap.state.Server.IPv4) != ""
+	hasV6 := strings.TrimSpace(snap.state.Server.IPv6) != ""
+	if effIPMode == state.OutputIPModeBoth {
+		switch {
+		case !hasV6 && hasV4:
+			effIPMode = state.OutputIPModeV4
+		case !hasV4 && hasV6:
+			effIPMode = state.OutputIPModeV6
+		case !hasV4 && !hasV6:
+			effIPMode = state.OutputIPModeV4
+		}
+	}
+
+	return effectiveSubNetwork{
+		clientFamily: clientFamily,
+		ipv6:         effIPv6,
+		ipMode:       effIPMode,
+	}, nil
+}
+
+func parseQueryIPv6(q url.Values) (string, error) {
+	raw := strings.TrimSpace(q.Get("ipv6"))
+	if raw == "" {
+		return "", nil
+	}
+	switch strings.ToLower(raw) {
+	case state.ClientIPv6Auto:
+		return state.ClientIPv6Auto, nil
+	case state.ClientIPv6True, "1", "yes", "on":
+		return state.ClientIPv6True, nil
+	case state.ClientIPv6False, "0", "no", "off":
+		return state.ClientIPv6False, nil
+	default:
+		return "", fmt.Errorf("invalid ipv6 query parameter %q (expected auto/true/false/1/0/on/off/yes/no)", raw)
+	}
+}
+
+func parseQueryIPMode(q url.Values) (string, error) {
+	raw := strings.TrimSpace(q.Get("ip_mode"))
+	if raw == "" {
+		return "", nil
+	}
+	mode := state.NormalizeOutputIPMode(raw)
+	if mode == "" {
+		return "", fmt.Errorf("invalid ip_mode query parameter %q (expected auto/v4/v6/both)", raw)
+	}
+	return mode, nil
+}
+
+func parseQueryProtocols(q url.Values) ([]string, error) {
+	rawList := q["proto"]
+	if len(rawList) == 0 {
+		return nil, nil
+	}
+	var out []string
+	seen := make(map[string]struct{})
+	for _, entry := range rawList {
+		for _, part := range strings.Split(entry, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			canon, ok := render.NormalizeProtoName(trimmed)
+			if !ok {
+				return nil, fmt.Errorf("invalid proto query parameter %q", trimmed)
+			}
+			if _, dup := seen[canon]; dup {
+				continue
+			}
+			seen[canon] = struct{}{}
+			out = append(out, canon)
+		}
+	}
+	return out, nil
 }
 
 func normalizeQueryFormat(raw string) (string, bool) {

@@ -626,6 +626,23 @@ func TestBuildFirewallPlan(t *testing.T) {
 			t.Fatalf("loopback sub-server port should not be allowed on firewall: %+v", planLoop.AllowRules)
 		}
 	}
+
+	// 双栈通配监听 ":45935" 必须正确提取并暴露到防火墙
+	st.Subscription.Server.Listen = ":45935"
+	planDual := BuildFirewallPlan(st)
+	foundDual := false
+	for _, r := range planDual.AllowRules {
+		if r.Proto == "tcp" && r.From == 45935 && r.To == 45935 {
+			foundDual = true
+			break
+		}
+	}
+	if !foundDual {
+		t.Fatalf("expected dual-stack sub-server port 45935 in AllowRules: %+v", planDual.AllowRules)
+	}
+	if p, ok := parsePublicListenPort(":45935"); !ok || p != 45935 {
+		t.Fatalf("parsePublicListenPort(\":45935\") = (%d, %v), want (45935, true)", p, ok)
+	}
 }
 
 func TestDetectFirewallBackendPriority(t *testing.T) {

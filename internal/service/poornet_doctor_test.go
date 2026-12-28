@@ -191,8 +191,8 @@ func TestServerNetworkSetAndPreferLinkage(t *testing.T) {
 		return nil
 	})
 
-	modeBoth := "both"
-	ipv6Off := false
+	modeBoth := state.OutputIPModeBoth
+	ipv6Off := state.ClientIPv6False
 	res, err := env.svc.ServerNetworkSet(ctx, ServerNetworkOptions{
 		OutputIPMode: &modeBoth,
 		ClientIPv6:   &ipv6Off,
@@ -200,19 +200,34 @@ func TestServerNetworkSetAndPreferLinkage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ServerNetworkSet both: %v", err)
 	}
-	if res.OutputIPMode != "both" || res.ClientIPv6 || !res.SubRefreshed || refreshed != 1 {
+	if res.OutputIPMode != state.OutputIPModeBoth || res.ClientIPv6 != state.ClientIPv6False || !res.SubRefreshed || refreshed != 1 {
 		t.Fatalf("unexpected ServerNetworkResult: %+v refreshed=%d", res, refreshed)
 	}
 
-	modeV6 := "v6"
+	modeAuto := state.OutputIPModeAuto
+	ipv6Auto := state.ClientIPv6Auto
+	res, err = env.svc.ServerNetworkSet(ctx, ServerNetworkOptions{
+		OutputIPMode: &modeAuto,
+		ClientIPv6:   &ipv6Auto,
+	})
+	if err != nil {
+		t.Fatalf("ServerNetworkSet auto: %v", err)
+	}
+	if res.OutputIPMode != state.OutputIPModeAuto || res.ClientIPv6 != state.ClientIPv6Auto {
+		t.Fatalf("unexpected auto ServerNetworkResult: %+v", res)
+	}
+
+	modeV6 := state.OutputIPModeV6
+	ipv6False2 := state.ClientIPv6False
 	res, err = env.svc.ServerNetworkSet(ctx, ServerNetworkOptions{
 		OutputIPMode: &modeV6,
+		ClientIPv6:   &ipv6False2,
 		Apply:        true,
 	})
 	if err != nil {
 		t.Fatalf("ServerNetworkSet v6 apply: %v", err)
 	}
-	if res.OutputIPMode != "v6" || res.Apply == nil {
+	if res.OutputIPMode != state.OutputIPModeV6 || res.Apply == nil {
 		t.Fatalf("expected OutputIPMode=v6 and Apply result, got %+v", res)
 	}
 
@@ -224,12 +239,19 @@ func TestServerNetworkSetAndPreferLinkage(t *testing.T) {
 	if _, err := env.svc.ServerNetworkSet(ctx, ServerNetworkOptions{OutputIPMode: &emptyMode}); err == nil {
 		t.Fatalf("expected validation error for empty output_ip_mode")
 	}
+	badIPv6 := "1"
+	if _, err := env.svc.ServerNetworkSet(ctx, ServerNetworkOptions{ClientIPv6: &badIPv6}); err == nil {
+		t.Fatalf("expected validation error for invalid client_ipv6")
+	}
+	if _, err := env.svc.ServerNetworkSet(ctx, ServerNetworkOptions{ClientIPv6: &emptyMode}); err == nil {
+		t.Fatalf("expected validation error for empty client_ipv6")
+	}
 
 	st, err := env.store.Load()
 	if err != nil {
 		t.Fatalf("load state: %v", err)
 	}
-	if st.Server.OutputIPMode != "v6" || st.Server.ClientIPv6 == nil || *st.Server.ClientIPv6 {
+	if st.Server.OutputIPMode != state.OutputIPModeV6 || st.Server.ClientIPv6 != state.ClientIPv6False {
 		t.Fatalf("unexpected persisted server network state: %+v", st.Server)
 	}
 }

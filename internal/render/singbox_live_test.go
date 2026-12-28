@@ -225,8 +225,11 @@ func TestLiveSingBoxCheck(t *testing.T) {
 			st.Server.IPv4 = "203.0.113.10"
 			st.Server.IPv6 = "2001:db8::10"
 			st.Server.OutputIPMode = "both"
-			v := ipv6Enabled
-			st.Server.ClientIPv6 = &v
+			if ipv6Enabled {
+				st.Server.ClientIPv6 = state.ClientIPv6True
+			} else {
+				st.Server.ClientIPv6 = state.ClientIPv6False
+			}
 			st.Server.HostnameTag = "ci01"
 
 			st.Certificates.SelfSigned.CertPath = ss.CertPath

@@ -215,4 +215,57 @@ func TestResolveSubscriptionURLWildcardFallback(t *testing.T) {
 	if got := ResolveSubscriptionURL(st); got != "https://sub.example.com/sub/tok123" {
 		t.Fatalf("explicit public_url got %q", got)
 	}
+
+	// OutputIPMode=auto 下回退首选公网 IP（双栈优先 v4，纯 v6 回落 v6）
+	st.Subscription.Server.PublicURL = ""
+	st.Subscription.Server.TLSMode = "none"
+	st.Subscription.Server.Listen = ":45935"
+	st.Server.OutputIPMode = state.OutputIPModeAuto
+	if got := ResolveSubscriptionURL(st); got != "http://203.0.113.5:45935/sub/tok123" {
+		t.Fatalf("auto dual-stack got %q, want http://203.0.113.5:45935/sub/tok123", got)
+	}
+	st.Server.IPv4 = ""
+	if got := ResolveSubscriptionURL(st); got != "http://[2001:db8::5]:45935/sub/tok123" {
+		t.Fatalf("auto v6-only got %q, want http://[2001:db8::5]:45935/sub/tok123", got)
+	}
+}
+
+func TestDefaultSubscriptionRendererIncludesV4Artifacts(t *testing.T) {
+	env := newTestEnv(t, true)
+	st, err := env.store.Load()
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	st.Server.IPv4 = "203.0.113.10"
+	st.Server.IPv6 = "2001:db8::10"
+	st.Server.OutputIPMode = state.OutputIPModeBoth
+	st.Server.ClientIPv6 = state.ClientIPv6True
+	st.Subscription.Server.PublicURL = "https://sub.example.com"
+
+	var r DefaultSubscriptionRenderer
+	bundle, err := r.RenderBundle(context.Background(), st)
+	if err != nil {
+		t.Fatalf("RenderBundle: %v", err)
+	}
+	byPath := make(map[string]string, len(bundle.Files))
+	for _, f := range bundle.Files {
+		byPath[f.Path] = f.Content
+	}
+	for _, name := range []string{"sing-box.json", "mihomo.yaml", "sub.txt", "links.txt", "sing-box-v4.json", "mihomo-v4.yaml", "sub-v4.txt", "links-v4.txt"} {
+		if strings.TrimSpace(byPath[name]) == "" {
+			t.Fatalf("expected non-empty bundle file %q, got keys=%v", name, len(byPath))
+		}
+	}
+	if strings.Contains(byPath["links-v4.txt"], "2001:db8::10") || !strings.Contains(byPath["links-v4.txt"], "203.0.113.10") {
+		t.Fatalf("links-v4.txt must be IPv4-only:\n%s", byPath["links-v4.txt"])
+	}
+	if !strings.Contains(byPath["mihomo-v4.yaml"], "ipv6: false") {
+		t.Fatalf("mihomo-v4.yaml must disable ipv6:\n%s", byPath["mihomo-v4.yaml"])
+	}
+	if strings.Contains(byPath["sing-box-v4.json"], "fdfe:dcba:9876::1/126") {
+		t.Fatalf("sing-box-v4.json must omit IPv6 TUN address")
+	}
+	if !strings.Contains(byPath["links.txt"], "2001:db8::10") {
+		t.Fatalf("primary links.txt should keep dual-stack IPv6 node")
+	}
 }

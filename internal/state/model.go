@@ -6,6 +6,17 @@ const (
 	DefaultStatePath     = app.DefaultStatePath
 	CurrentSchemaVersion = 1
 	RedactedValue        = "***REDACTED***"
+
+	// OutputIPMode 定义节点地址输出的唯一权威模式常量。
+	OutputIPModeAuto = "auto"
+	OutputIPModeV4   = "v4"
+	OutputIPModeV6   = "v6"
+	OutputIPModeBoth = "both"
+
+	// ClientIPv6 定义客户端 TUN/DNS IPv6 开关的唯一权威三态常量。
+	ClientIPv6Auto  = "auto"
+	ClientIPv6True  = "true"
+	ClientIPv6False = "false"
 )
 
 // State 是 sing-box-aio 的单一事实状态模型（对应 docs/ARCHITECTURE.md §3.1）。
@@ -25,7 +36,7 @@ type ServerConfig struct {
 	IPv4         string `json:"ipv4"`
 	IPv6         string `json:"ipv6"`
 	OutputIPMode string `json:"output_ip_mode"`
-	ClientIPv6   *bool  `json:"client_ipv6,omitempty"`
+	ClientIPv6   string `json:"client_ipv6,omitempty"`
 	HostnameTag  string `json:"hostname_tag"`
 	KTLSEnabled  bool   `json:"ktls_enabled"`
 	GeoCountry   string `json:"geo_country,omitempty"`

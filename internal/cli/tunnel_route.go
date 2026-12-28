@@ -525,12 +525,12 @@ func newRouteClientOptCommand(opts *Options) *cobra.Command {
 		blockAds     bool
 		finalPolicy  string
 		outputIPMode string
-		clientIPv6   bool
+		clientIPv6   string
 		applyNow     bool
 	)
 	setCmd := &cobra.Command{
 		Use:   "set",
-		Short: "设置去广告开关、默认兜底策略、双栈输出模式与客户端 IPv6 开关",
+		Short: "设置去广告开关、默认兜底策略、双栈输出模式与客户端 IPv6 模式",
 		Args:  exactArgs(0),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			f := cmd.Flags()
@@ -589,14 +589,14 @@ func newRouteClientOptCommand(opts *Options) *cobra.Command {
 			return writeOutput(cmd, opts, out, func(w io.Writer) error {
 				switch {
 				case out.Profile != nil && out.Network != nil:
-					_, err := fmt.Fprintf(w, "客户端选项已更新（preset=%s, block_ads=%v, final=%s, output_ip_mode=%s, client_ipv6=%v）\n",
+					_, err := fmt.Fprintf(w, "客户端选项已更新（preset=%s, block_ads=%v, final=%s, output_ip_mode=%s, client_ipv6=%s）\n",
 						out.Profile.Preset, out.Profile.BlockAds, out.Profile.FinalPolicy,
 						out.Network.OutputIPMode, out.Network.ClientIPv6)
 					if err != nil {
 						return err
 					}
 				case out.Network != nil:
-					_, err := fmt.Fprintf(w, "客户端网络选项已更新（output_ip_mode=%s, client_ipv6=%v）\n",
+					_, err := fmt.Fprintf(w, "客户端网络选项已更新（output_ip_mode=%s, client_ipv6=%s）\n",
 						out.Network.OutputIPMode, out.Network.ClientIPv6)
 					if err != nil {
 						return err
@@ -619,8 +619,8 @@ func newRouteClientOptCommand(opts *Options) *cobra.Command {
 	}
 	setCmd.Flags().BoolVar(&blockAds, "block-ads", false, "是否拦截广告")
 	setCmd.Flags().StringVar(&finalPolicy, "final", "", "兜底策略（proxy / direct）")
-	setCmd.Flags().StringVar(&outputIPMode, "output-ip-mode", "", "双栈节点输出模式（v4 / v6 / both）")
-	setCmd.Flags().BoolVar(&clientIPv6, "client-ipv6", true, "是否开启客户端配置 IPv6（TUN/DNS）")
+	setCmd.Flags().StringVar(&outputIPMode, "output-ip-mode", "", "双栈节点输出模式（auto / v4 / v6 / both）")
+	setCmd.Flags().StringVar(&clientIPv6, "client-ipv6", "", "客户端配置 IPv6 模式（auto / true / false）")
 	setCmd.Flags().BoolVar(&applyNow, "apply", false, "同时触发服务端原子 Apply")
 	cmd.AddCommand(setCmd)
 	return cmd

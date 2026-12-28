@@ -120,6 +120,39 @@ func (DefaultSubscriptionRenderer) RenderBundle(_ context.Context, st *state.Sta
 		files = append(files, notify.GitLabFile{Path: "links.txt", Content: urisText + "\n"})
 	}
 
+	// 固定补齐纯 IPv4 静态产物，保证 GitLab Raw 直链稳定可用（不因宿主机默认模式抖动而 404）。
+	ipv6Off := false
+	v4Opts := render.ClientRenderOptions{
+		PublicBaseURL: publicBase,
+		ClientIPv6:    &ipv6Off,
+		OutputIPMode:  state.OutputIPModeV4,
+	}
+	v4Links, err := render.RenderShareLinks(st, v4Opts)
+	if err != nil {
+		return nil, fmt.Errorf("render ipv4 share links: %w", err)
+	}
+	v4URIsText := strings.Join(v4Links, "\n")
+	v4B64, err := render.RenderBase64Subscription(st, v4Opts)
+	if err != nil {
+		return nil, fmt.Errorf("render ipv4 base64 subscription: %w", err)
+	}
+	v4SBJSON, err := render.RenderClientSingBox(st, v4Opts)
+	if err != nil {
+		return nil, fmt.Errorf("render ipv4 sing-box client config: %w", err)
+	}
+	v4MHYAML, err := render.RenderClientMihomo(st, v4Opts)
+	if err != nil {
+		return nil, fmt.Errorf("render ipv4 mihomo client config: %w", err)
+	}
+	files = append(files,
+		notify.GitLabFile{Path: "sing-box-v4.json", Content: string(v4SBJSON)},
+		notify.GitLabFile{Path: "mihomo-v4.yaml", Content: string(v4MHYAML)},
+		notify.GitLabFile{Path: "sub-v4.txt", Content: v4B64},
+	)
+	if v4URIsText != "" {
+		files = append(files, notify.GitLabFile{Path: "links-v4.txt", Content: v4URIsText + "\n"})
+	}
+
 	return &SubscriptionBundle{
 		BaseURL:     subURL,
 		URIsText:    urisText,

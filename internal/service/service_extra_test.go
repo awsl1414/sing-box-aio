@@ -478,7 +478,7 @@ func TestBatch5BServiceRegressions(t *testing.T) {
 		if st2.Protocols.VLESSReality.Port != 24443 ||
 			st2.Protocols.Hysteria2.Port != 24444 ||
 			st2.Protocols.AnyTLS.Port != 24445 ||
-			st2.Subscription.Server.Listen != "0.0.0.0:40446" {
+			st2.Subscription.Server.Listen != ":40446" {
 			t.Fatalf("explicit ports not persisted properly: vless=%d hy2=%d anytls=%d sub=%s",
 				st2.Protocols.VLESSReality.Port, st2.Protocols.Hysteria2.Port, st2.Protocols.AnyTLS.Port, st2.Subscription.Server.Listen)
 		}

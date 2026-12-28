@@ -610,9 +610,8 @@ func (s *Service) Init(ctx context.Context, opts InitOptions) (*InitResult, erro
 		st.Server.NAT64Enabled = true
 		st.Server.NAT64DNS = sys.DefaultNAT64DNS
 	}
-	if hostInfo.PreferOutputIP == "v4" || hostInfo.PreferOutputIP == "v6" {
-		st.Server.OutputIPMode = hostInfo.PreferOutputIP
-	}
+	// 默认保持 OutputIPMode="auto" 与 ClientIPv6="auto"，由订阅服务按客户端 IP 协议族自适应，
+	// 并在单栈宿主机上自动收敛至可用公网协议栈。
 	if tag := strings.TrimSpace(opts.HostnameTag); tag != "" {
 		st.Server.HostnameTag = tag
 	} else if hn, hnErr := os.Hostname(); hnErr == nil && strings.TrimSpace(hn) != "" {
@@ -1019,6 +1018,11 @@ func (s *Service) Status(ctx context.Context) (*StatusReport, error) {
 
 	if s.deps.Firewall != nil {
 		report.FirewallBackend = string(s.deps.Firewall.Backend())
+		if report.FirewallBackend == string(sys.FirewallNFTables) {
+			nftCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			report.Warnings = append(report.Warnings, s.detectNFTDropChainWarnings(nftCtx)...)
+			cancel()
+		}
 	}
 
 	return report, nil
@@ -3009,11 +3013,7 @@ func (s *Service) SubServerSetPort(ctx context.Context, port int) (*SubServerAct
 			return nil, app.ValidationError("port_in_use", fmt.Sprintf("宿主机端口 %d/tcp 当前已被其他进程占用", port), nil)
 		}
 	}
-	host := "0.0.0.0"
-	if h, _, splitErr := net.SplitHostPort(strings.TrimSpace(st.Subscription.Server.Listen)); splitErr == nil && h != "" {
-		host = h
-	}
-	st.Subscription.Server.Listen = net.JoinHostPort(host, strconv.Itoa(port))
+	st.Subscription.Server.Listen = replaceListenPort(st.Subscription.Server.Listen, port)
 	action := ""
 	if st.Subscription.Server.Enabled {
 		action = "restart_if_active"

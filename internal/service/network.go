@@ -11,17 +11,17 @@ import (
 
 const hy2BrutalWarning = "Hysteria-2 Brutal 已启用：请勿超过实测瓶颈带宽，且在高丢包率 p 下会按约 1/(1-p) 消耗额外流量"
 
-// ServerNetworkOptions 描述双栈输出模式与客户端 IPv6 开关配置。
+// ServerNetworkOptions 描述双栈输出模式与客户端 IPv6 三态开关配置。
 type ServerNetworkOptions struct {
-	OutputIPMode *string
-	ClientIPv6   *bool
+	OutputIPMode *string // "auto" | "v4" | "v6" | "both"
+	ClientIPv6   *string // "auto" | "true" | "false"
 	Apply        bool
 }
 
 // ServerNetworkResult 返回更新后的服务端网络输出选项与刷新/应用结果。
 type ServerNetworkResult struct {
 	OutputIPMode string       `json:"output_ip_mode"`
-	ClientIPv6   bool         `json:"client_ipv6"`
+	ClientIPv6   string       `json:"client_ipv6"`
 	SubRefreshed bool         `json:"sub_refreshed"`
 	Apply        *ApplyResult `json:"apply,omitempty"`
 	Warnings     []string     `json:"warnings,omitempty"`
@@ -39,26 +39,27 @@ func (s *Service) ServerNetworkSet(ctx context.Context, opts ServerNetworkOption
 	}
 
 	if opts.OutputIPMode != nil {
-		mode := strings.ToLower(strings.TrimSpace(*opts.OutputIPMode))
-		switch mode {
-		case "v4", "v6", "both":
-		default:
-			return nil, app.ValidationError("invalid_ip_mode", fmt.Sprintf("output_ip_mode 无效: %q（可选: v4 / v6 / both）", *opts.OutputIPMode), nil)
+		mode := state.NormalizeOutputIPMode(*opts.OutputIPMode)
+		if mode == "" {
+			return nil, app.ValidationError("invalid_ip_mode", fmt.Sprintf("output_ip_mode 无效: %q（可选: auto / v4 / v6 / both）", *opts.OutputIPMode), nil)
 		}
 		st.Server.OutputIPMode = mode
 	}
 	if opts.ClientIPv6 != nil {
-		v := *opts.ClientIPv6
-		st.Server.ClientIPv6 = &v
+		raw := strings.TrimSpace(*opts.ClientIPv6)
+		if raw == "" {
+			return nil, app.ValidationError("invalid_client_ipv6", "client_ipv6 不能为空（可选: auto / true / false）", nil)
+		}
+		mode := state.NormalizeClientIPv6Mode(raw)
+		if mode == "" {
+			return nil, app.ValidationError("invalid_client_ipv6", fmt.Sprintf("client_ipv6 无效: %q（可选: auto / true / false）", *opts.ClientIPv6), nil)
+		}
+		st.Server.ClientIPv6 = mode
 	}
 
-	clientIPv6 := true
-	if st.Server.ClientIPv6 != nil {
-		clientIPv6 = *st.Server.ClientIPv6
-	}
 	res := &ServerNetworkResult{
 		OutputIPMode: st.Server.OutputIPMode,
-		ClientIPv6:   clientIPv6,
+		ClientIPv6:   state.NormalizeClientIPv6Mode(st.Server.ClientIPv6),
 	}
 
 	if opts.Apply {

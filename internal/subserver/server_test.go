@@ -563,16 +563,15 @@ func TestSubServerHotReloadCertificateAndRace(t *testing.T) {
 
 func TestSubServerPerDeviceIPv6QueryOverride(t *testing.T) {
 	st := newTestState(t, t.TempDir())
-	ipv6True := true
-	st.Server.ClientIPv6 = &ipv6True
+	st.Server.ClientIPv6 = state.ClientIPv6True
 	srv, err := New(nil, cert.NewManager(), Options{InitialState: st})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	token := st.Subscription.Server.Token
 
-	// 1. 默认请求保持 IPv6 开启，?ipv6=false / 0 / off / no / ?client_ipv6=false 按单次请求关闭 IPv6。
-	for _, q := range []string{"ipv6=false", "ipv6=0", "ipv6=off", "ipv6=no", "client_ipv6=false", "ipv6=false&client_ipv6=0"} {
+	// 1. 默认请求保持 IPv6 开启，?ipv6=false / 0 / off / no 按单次请求关闭 IPv6。
+	for _, q := range []string{"ipv6=false", "ipv6=0", "ipv6=off", "ipv6=no"} {
 		reqMH := httptest.NewRequest(http.MethodGet, "/sub/"+token+"/mihomo.yaml?"+q, nil)
 		recMH := httptest.NewRecorder()
 		srv.ServeHTTP(recMH, reqMH)
@@ -612,8 +611,8 @@ func TestSubServerPerDeviceIPv6QueryOverride(t *testing.T) {
 		}
 	}
 
-	// 2. 不带参数及空参数仍回落到服务端全局默认（true），不受上述单次请求污染。
-	for _, suffix := range []string{"/mihomo.yaml", "/mihomo.yaml?ipv6="} {
+	// 2. 不带参数、空参数及已移除的历史别名 ?client_ipv6=false 均回落到服务端全局默认（true）。
+	for _, suffix := range []string{"/mihomo.yaml", "/mihomo.yaml?ipv6=", "/mihomo.yaml?client_ipv6=false"} {
 		rec := httptest.NewRecorder()
 		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sub/"+token+suffix, nil))
 		if rec.Code != http.StatusOK {
@@ -641,10 +640,9 @@ func TestSubServerPerDeviceIPv6QueryOverride(t *testing.T) {
 	}
 
 	// 4. 反向覆写：服务端全局 client_ipv6=false 时，双栈设备可通过 ?ipv6=true / 1 / on 开启 IPv6。
-	ipv6False := false
 	stOff := newTestState(t, t.TempDir())
 	stOff.Subscription.Server.Token = token
-	stOff.Server.ClientIPv6 = &ipv6False
+	stOff.Server.ClientIPv6 = state.ClientIPv6False
 	if err := srv.Refresh(stOff); err != nil {
 		t.Fatalf("Refresh ipv6=false state: %v", err)
 	}
@@ -663,8 +661,8 @@ func TestSubServerPerDeviceIPv6QueryOverride(t *testing.T) {
 		}
 	}
 
-	// 5. 异常边界：合法令牌 + 非法或冲突参数返回 400；错误令牌仍返回 404（禁止鉴权侧信道）。
-	for _, badQuery := range []string{"ipv6=flase", "client_ipv6=maybe", "ipv6=true&client_ipv6=false"} {
+	// 5. 异常边界：合法令牌 + 非法参数返回 400；错误令牌仍返回 404（禁止鉴权侧信道）。
+	for _, badQuery := range []string{"ipv6=flase", "ip_mode=dual", "proto=unknown_proto"} {
 		recValidTok := httptest.NewRecorder()
 		srv.ServeHTTP(recValidTok, httptest.NewRequest(http.MethodGet, "/sub/"+token+"/mihomo.yaml?"+badQuery, nil))
 		if recValidTok.Code != http.StatusBadRequest {
@@ -838,4 +836,165 @@ func TestSubServerRemediationSecurityAndPrecedence(t *testing.T) {
 			t.Fatalf("ListenAndServe(nil) returned error: %v", err)
 		}
 	})
+}
+
+func TestResolveClientIPFamilyAndAdaptiveSubServer(t *testing.T) {
+	cases := []struct {
+		name        string
+		remoteAddr  string
+		xff         string
+		xRealIP     string
+		behindProxy bool
+		want        string
+	}{
+		{"nil_request", "", "", "", false, "ipv4"},
+		{"direct_ipv4", "203.0.113.10:54321", "2606:4700::1", "", false, "ipv4"},
+		{"direct_ignores_xff_and_xri", "203.0.113.10:54321", "2606:4700::1, 203.0.113.1", "2001:4860:4860::8888", false, "ipv4"},
+		{"direct_global_ipv6", "[2606:4700:4700::1111]:44321", "", "", false, "ipv6"},
+		{"direct_mapped_ipv4", "[::ffff:203.0.113.10]:44321", "", "", false, "ipv4"},
+		{"direct_loopback_ipv6", "[::1]:44321", "", "", false, "ipv4"},
+		{"direct_ula_fc00", "[fc00::1]:44321", "", "", false, "ipv4"},
+		{"direct_ula_fd00", "[fd12:3456:789a::1]:44321", "", "", false, "ipv4"},
+		{"direct_link_local", "[fe80::1]:44321", "", "", false, "ipv4"},
+		{"direct_unspecified", "[::]:44321", "", "", false, "ipv4"},
+		{"proxy_xff_first_ipv6", "127.0.0.1:44321", "2606:4700:4700::1111, 203.0.113.5", "", true, "ipv6"},
+		{"proxy_xff_mapped_ipv4", "127.0.0.1:44321", "::ffff:198.51.100.7", "2606:4700::1", true, "ipv4"},
+		{"proxy_fallback_x_real_ip", "127.0.0.1:44321", "", "2001:4860:4860::8888", true, "ipv6"},
+		{"proxy_fallback_remote_addr", "[2606:4700::1]:44321", "", "", true, "ipv6"},
+		{"proxy_bad_xff_falls_through", "127.0.0.1:44321", "not-an-ip", "2606:4700::1", true, "ipv6"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var r *http.Request
+			if tc.name != "nil_request" {
+				r = httptest.NewRequest(http.MethodGet, "/sub/tok", nil)
+				r.RemoteAddr = tc.remoteAddr
+				if tc.xff != "" {
+					r.Header.Set("X-Forwarded-For", tc.xff)
+				}
+				if tc.xRealIP != "" {
+					r.Header.Set("X-Real-IP", tc.xRealIP)
+				}
+			}
+			if got := resolveClientIPFamily(r, tc.behindProxy); got != tc.want {
+				t.Errorf("resolveClientIPFamily() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// 双栈宿主机 + auto 默认模式：验证 IPv4 客户端、IPv6 客户端、观测头、Mihomo 首行注释与 links/base64 动态过滤。
+	st := newTestState(t, t.TempDir())
+	st.Server.IPv4 = "203.0.113.10"
+	st.Server.IPv6 = "2001:db8::10"
+	st.Server.OutputIPMode = state.OutputIPModeAuto
+	st.Server.ClientIPv6 = state.ClientIPv6Auto
+	st.Subscription.Server.TLSMode = "behind_proxy"
+	st.Protocols.VLESSReality.Enabled = true
+	st.Protocols.Hysteria2.Enabled = true
+	st.Protocols.AnyTLS.Enabled = true
+
+	srv, err := New(nil, cert.NewManager(), Options{InitialState: st})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	tok := st.Subscription.Server.Token
+
+	// IPv4 客户端（via XFF）-> ipv6=false, ip_mode=v4
+	reqV4 := httptest.NewRequest(http.MethodGet, "/sub/"+tok+"/mihomo.yaml", nil)
+	reqV4.Header.Set("X-Forwarded-For", "198.51.100.20")
+	recV4 := httptest.NewRecorder()
+	srv.ServeHTTP(recV4, reqV4)
+	if recV4.Code != http.StatusOK {
+		t.Fatalf("v4 mihomo status=%d", recV4.Code)
+	}
+	if recV4.Header().Get("X-Sub-Client-IP-Family") != "ipv4" ||
+		recV4.Header().Get("X-Sub-Effective-IPv6") != "false" ||
+		recV4.Header().Get("X-Sub-Effective-IP-Mode") != "v4" ||
+		recV4.Header().Get("Vary") != "User-Agent, X-Forwarded-For, X-Real-IP" ||
+		recV4.Header().Get("Cache-Control") != "no-store" ||
+		recV4.Header().Get("Referrer-Policy") != "no-referrer" ||
+		recV4.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("unexpected v4 response headers: %+v", recV4.Header())
+	}
+	wantHeader := "# sing-box-aio: client_ip_family=ipv4 effective_ipv6=false effective_ip_mode=v4\n"
+	if !strings.HasPrefix(recV4.Body.String(), wantHeader) {
+		t.Fatalf("mihomo YAML missing top comment header, got:\n%s", strings.SplitN(recV4.Body.String(), "\n", 3)[0])
+	}
+
+	// IPv6 客户端（via XFF）-> ipv6=true, ip_mode=both
+	reqV6 := httptest.NewRequest(http.MethodGet, "/sub/"+tok+"/mihomo.yaml", nil)
+	reqV6.Header.Set("X-Forwarded-For", "2606:4700:4700::1111")
+	recV6 := httptest.NewRecorder()
+	srv.ServeHTTP(recV6, reqV6)
+	if recV6.Header().Get("X-Sub-Client-IP-Family") != "ipv6" ||
+		recV6.Header().Get("X-Sub-Effective-IPv6") != "true" ||
+		recV6.Header().Get("X-Sub-Effective-IP-Mode") != "both" {
+		t.Fatalf("unexpected v6 response headers: %+v", recV6.Header())
+	}
+	wantV6Header := "# sing-box-aio: client_ip_family=ipv6 effective_ipv6=true effective_ip_mode=both\n"
+	if !strings.HasPrefix(recV6.Body.String(), wantV6Header) {
+		t.Fatalf("v6 mihomo YAML missing top comment header, got:\n%s", strings.SplitN(recV6.Body.String(), "\n", 3)[0])
+	}
+	// 确认缓存切片未被重复 prepend 注释。
+	recV6Again := httptest.NewRecorder()
+	srv.ServeHTTP(recV6Again, reqV6)
+	if strings.Count(recV6Again.Body.String(), "# sing-box-aio:") != 1 {
+		t.Fatalf("mihomo comment header duplicated across requests")
+	}
+
+	// links.txt 与 base64.txt 必须走动态渲染，不受旧缓存旁路影响（?ip_mode=v4&proto=vless_reality,anytls&proto=vless_reality）。
+	reqLinks := httptest.NewRequest(http.MethodGet, "/sub/"+tok+"/links.txt?ip_mode=v4&proto=vless_reality,anytls&proto=vless_reality", nil)
+	reqLinks.Header.Set("X-Forwarded-For", "2606:4700:4700::1111")
+	recLinks := httptest.NewRecorder()
+	srv.ServeHTTP(recLinks, reqLinks)
+	if recLinks.Code != http.StatusOK {
+		t.Fatalf("filtered links.txt status=%d", recLinks.Code)
+	}
+	bodyLinks := recLinks.Body.String()
+	if !strings.Contains(bodyLinks, "vless://") || !strings.Contains(bodyLinks, "anytls://") ||
+		strings.Contains(bodyLinks, "hysteria2://") || strings.Contains(bodyLinks, "2001:db8::10") {
+		t.Fatalf("links.txt dynamic filtering failed:\n%s", bodyLinks)
+	}
+
+	reqB64 := httptest.NewRequest(http.MethodGet, "/sub/"+tok+"/base64.txt?ip_mode=v6&proto=vless_reality", nil)
+	recB64 := httptest.NewRecorder()
+	srv.ServeHTTP(recB64, reqB64)
+	if recB64.Code != http.StatusOK {
+		t.Fatalf("filtered base64.txt status=%d", recB64.Code)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(recB64.Body.String()))
+	if err != nil {
+		t.Fatalf("decode filtered base64: %v", err)
+	}
+	if !strings.Contains(string(decoded), "2001:db8::10") || strings.Contains(string(decoded), "203.0.113.10") || strings.Contains(string(decoded), "hysteria2://") {
+		t.Fatalf("base64.txt dynamic filtering failed:\n%s", string(decoded))
+	}
+
+	// 单栈收敛：无 IPv6 的宿主机上显式 ?ip_mode=both 应收敛为 X-Sub-Effective-IP-Mode: v4。
+	stV4Only := newTestState(t, t.TempDir())
+	stV4Only.Subscription.Server.Token = tok
+	stV4Only.Server.IPv4 = "203.0.113.10"
+	stV4Only.Server.IPv6 = ""
+	if err := srv.Refresh(stV4Only); err != nil {
+		t.Fatalf("Refresh v4-only: %v", err)
+	}
+	recConv := httptest.NewRecorder()
+	srv.ServeHTTP(recConv, httptest.NewRequest(http.MethodGet, "/sub/"+tok+"/mihomo.yaml?ip_mode=both", nil))
+	if recConv.Header().Get("X-Sub-Effective-IP-Mode") != "v4" {
+		t.Fatalf("expected both->v4 convergence on v4-only host, got %q", recConv.Header().Get("X-Sub-Effective-IP-Mode"))
+	}
+
+	// 纯 IPv6 宿主机上显式 ?ip_mode=both 应收敛为 X-Sub-Effective-IP-Mode: v6。
+	stV6Only := newTestState(t, t.TempDir())
+	stV6Only.Subscription.Server.Token = tok
+	stV6Only.Server.IPv4 = ""
+	stV6Only.Server.IPv6 = "2001:db8::10"
+	if err := srv.Refresh(stV6Only); err != nil {
+		t.Fatalf("Refresh v6-only: %v", err)
+	}
+	recConv6 := httptest.NewRecorder()
+	srv.ServeHTTP(recConv6, httptest.NewRequest(http.MethodGet, "/sub/"+tok+"/mihomo.yaml?ip_mode=both", nil))
+	if recConv6.Header().Get("X-Sub-Effective-IP-Mode") != "v6" {
+		t.Fatalf("expected both->v6 convergence on v6-only host, got %q", recConv6.Header().Get("X-Sub-Effective-IP-Mode"))
+	}
 }

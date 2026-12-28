@@ -74,6 +74,37 @@ func Migrate(raw []byte) ([]byte, error) {
 	return raw, nil
 }
 
+// NormalizeOutputIPMode 将节点 IP 输出模式归一化为合法常量；空串或非法值返回空串。
+func NormalizeOutputIPMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case OutputIPModeAuto:
+		return OutputIPModeAuto
+	case OutputIPModeV4:
+		return OutputIPModeV4
+	case OutputIPModeV6:
+		return OutputIPModeV6
+	case OutputIPModeBoth:
+		return OutputIPModeBoth
+	default:
+		return ""
+	}
+}
+
+// NormalizeClientIPv6Mode 将客户端 IPv6 三态配置归一化为 "auto" / "true" / "false"；
+// 空串归一化为 "auto"，非法值返回空串。
+func NormalizeClientIPv6Mode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", ClientIPv6Auto:
+		return ClientIPv6Auto
+	case ClientIPv6True:
+		return ClientIPv6True
+	case ClientIPv6False:
+		return ClientIPv6False
+	default:
+		return ""
+	}
+}
+
 // Validate 校验状态关键字段与 sing-box 1.14+ 安全合规约束。
 func (s *State) Validate() error {
 	if s == nil {
@@ -83,10 +114,11 @@ func (s *State) Validate() error {
 		return fmt.Errorf("%w: schema_version must be %d, got %d", ErrUnsupportedSchemaVersion, CurrentSchemaVersion, s.SchemaVersion)
 	}
 
-	switch s.Server.OutputIPMode {
-	case "v4", "v6", "both":
-	default:
-		return fmt.Errorf("%w: server.output_ip_mode must be \"v4\", \"v6\", or \"both\", got %q", ErrValidation, s.Server.OutputIPMode)
+	if NormalizeOutputIPMode(s.Server.OutputIPMode) == "" {
+		return fmt.Errorf("%w: server.output_ip_mode must be \"auto\", \"v4\", \"v6\", or \"both\", got %q", ErrValidation, s.Server.OutputIPMode)
+	}
+	if NormalizeClientIPv6Mode(s.Server.ClientIPv6) == "" {
+		return fmt.Errorf("%w: server.client_ipv6 must be \"auto\", \"true\", or \"false\", got %q", ErrValidation, s.Server.ClientIPv6)
 	}
 	if nat64DNS := strings.TrimSpace(s.Server.NAT64DNS); nat64DNS != "" && !isValidIPOrHost(nat64DNS) {
 		return fmt.Errorf("%w: server.nat64_dns %q must be a valid IP address or hostname", ErrValidation, s.Server.NAT64DNS)

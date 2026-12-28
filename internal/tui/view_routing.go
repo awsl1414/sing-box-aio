@@ -691,21 +691,16 @@ func (m *Model) openCustomRuleAddForm() tea.Cmd {
 }
 
 func (m *Model) openServerNetworkForm() tea.Cmd {
-	outputMode := "v4"
-	clientIPv6 := true
+	outputMode := state.OutputIPModeAuto
+	clientIPv6 := state.ClientIPv6Auto
 	applyNow := false
 	if m.rawState != nil {
 		if m.rawState.Server.OutputIPMode != "" {
 			outputMode = m.rawState.Server.OutputIPMode
 		}
-		if m.rawState.Server.ClientIPv6 != nil {
-			clientIPv6 = *m.rawState.Server.ClientIPv6
-		}
+		clientIPv6 = state.NormalizeClientIPv6Mode(m.rawState.Server.ClientIPv6)
 	}
-	ipv6Label := "启用"
-	if !clientIPv6 {
-		ipv6Label = "禁用"
-	}
+	ipv6Label := clientIPv6
 	af := newActiveFormWithOptions(
 		activeFormOptions{
 			title:   "节点 IP 输出方式与客户端 IPv6",
@@ -727,11 +722,16 @@ func (m *Model) openServerNetworkForm() tea.Cmd {
 		},
 		newFormGroup(
 			huh.NewSelect[string]().Title("节点 IP 输出方式").Options(
-				huh.NewOption("仅 IPv4", "v4"),
-				huh.NewOption("仅 IPv6", "v6"),
-				huh.NewOption("双栈分离（同时生成 v4 与 v6）", "both"),
+				huh.NewOption("自适应", state.OutputIPModeAuto),
+				huh.NewOption("仅 IPv4", state.OutputIPModeV4),
+				huh.NewOption("仅 IPv6", state.OutputIPModeV6),
+				huh.NewOption("双栈分离（同时生成 v4 与 v6）", state.OutputIPModeBoth),
 			).Value(&outputMode),
-			newConfirmField("客户端启用 IPv6", "启用", "禁用", &clientIPv6),
+			huh.NewSelect[string]().Title("客户端启用 IPv6").Options(
+				huh.NewOption("自适应", state.ClientIPv6Auto),
+				huh.NewOption("启用", state.ClientIPv6True),
+				huh.NewOption("禁用", state.ClientIPv6False),
+			).Value(&clientIPv6),
 			newConfirmField("保存后立即重载服务端配置？", "立即重载", "稍后生效", &applyNow),
 		),
 	)
@@ -1236,9 +1236,7 @@ func (m Model) renderRouteProfile(w, h int) string {
 		nat64On = m.rawState.Server.NAT64Enabled
 		nat64DNS = orDash(m.rawState.Server.NAT64DNS)
 		outputMode = displayIPMode(m.rawState.Server.OutputIPMode)
-		if m.rawState.Server.ClientIPv6 != nil {
-			clientIPv6 = *m.rawState.Server.ClientIPv6
-		}
+		clientIPv6 = state.NormalizeClientIPv6Mode(m.rawState.Server.ClientIPv6) != state.ClientIPv6False
 	}
 	nat64Line := boolText(m.theme, nat64On, "已启用", "已禁用")
 	if nat64On {

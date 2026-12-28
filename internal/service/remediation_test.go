@@ -570,3 +570,99 @@ func TestProtoSetAllTLSCertBindAndPortConflicts(t *testing.T) {
 		}
 	})
 }
+
+func TestDualStackListenPortConflictErrorAndStatusNFTWarnings(t *testing.T) {
+	// 1. replaceListenPort 保留空 host（双栈 ":<port>"）与显式 host。
+	cases := []struct {
+		in   string
+		port int
+		want string
+	}{
+		{":45935", 50001, ":50001"},
+		{"", 50002, ":50002"},
+		{"0.0.0.0:45935", 50003, "0.0.0.0:50003"},
+		{"127.0.0.1:45935", 50004, "127.0.0.1:50004"},
+		{"[::1]:45935", 50005, "[::1]:50005"},
+	}
+	for _, tc := range cases {
+		if got := replaceListenPort(tc.in, tc.port); got != tc.want {
+			t.Errorf("replaceListenPort(%q, %d) = %q, want %q", tc.in, tc.port, got, tc.want)
+		}
+	}
+
+	// 2. SubServerSetPort 在默认双栈监听 ":<port>" 下修改端口后继续保持双栈格式。
+	env := newTestEnv(t, true)
+	env.svc.deps.PortAvailable = func(string, int) bool { return true }
+	st, _ := env.store.Load()
+	st.Subscription.Server.Listen = ":45935"
+	if err := env.store.Save(st); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+	if _, err := env.svc.SubServerSetPort(context.Background(), 46000); err != nil {
+		t.Fatalf("SubServerSetPort: %v", err)
+	}
+	st, _ = env.store.Load()
+	if st.Subscription.Server.Listen != ":46000" {
+		t.Fatalf("expected dual-stack listen :46000, got %q", st.Subscription.Server.Listen)
+	}
+
+	// 3. ProtoEnable 遇到冲突时返回 *ProtoPortConflictError（含 SuggestedPort 且兼容 app.AsAppError）。
+	st.Protocols.AnyTLS.Enabled = false
+	st.Protocols.AnyTLS.Port = 443
+	if err := env.store.Save(st); err != nil {
+		t.Fatalf("save state: %v", err)
+	}
+	_, err := env.svc.ProtoEnable(context.Background(), "anytls", ProtoEnableOptions{})
+	if err == nil {
+		t.Fatalf("expected ProtoEnable conflict error")
+	}
+	var conflict *ProtoPortConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("expected *ProtoPortConflictError, got %T: %v", err, err)
+	}
+	if conflict.Protocol != "anytls" || conflict.Network != "tcp" || conflict.Port != 443 || conflict.Owner != "vless_reality" || conflict.SuggestedPort <= 0 {
+		t.Fatalf("unexpected ProtoPortConflictError fields: %+v", conflict)
+	}
+	if appErr := app.AsAppError(err); appErr == nil || appErr.Code != "port_in_use" {
+		t.Fatalf("expected app error code port_in_use, got %+v", appErr)
+	}
+
+	// 4. Service.Status() 在 nftables 后端注入外部 drop 基链告警，且报错 / SysRunner==nil 安全静默。
+	nftJSON := `{"nftables":[{"chain":{"family":"inet","table":"filter","name":"input","hook":"input","policy":"drop"}}]}`
+	env.svc.deps.Firewall = &fakeFirewall{backend: sys.FirewallNFTables}
+	env.svc.deps.SysRunner = doctorFakeRunner{
+		outputs: map[string]string{
+			"nft -j list ruleset": nftJSON,
+		},
+	}
+	rep, err := env.svc.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status with nft drop chain: %v", err)
+	}
+	foundNFTWarn := false
+	for _, w := range rep.Warnings {
+		if strings.Contains(w, "policy drop") && strings.Contains(w, "inet filter input") {
+			foundNFTWarn = true
+			break
+		}
+	}
+	if !foundNFTWarn {
+		t.Fatalf("expected nftables policy drop warning in Status.Warnings, got %v", rep.Warnings)
+	}
+
+	env.svc.deps.SysRunner = doctorFakeRunner{}
+	if rep, err := env.svc.Status(context.Background()); err != nil {
+		t.Fatalf("Status must stay non-fatal when nft command fails: %v", err)
+	} else {
+		for _, w := range rep.Warnings {
+			if strings.Contains(w, "policy drop") {
+				t.Fatalf("unexpected policy drop warning on nft error: %v", rep.Warnings)
+			}
+		}
+	}
+
+	env.svc.deps.SysRunner = nil
+	if _, err := env.svc.Status(context.Background()); err != nil {
+		t.Fatalf("Status must stay non-fatal when SysRunner is nil: %v", err)
+	}
+}
