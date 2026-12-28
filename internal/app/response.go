@@ -45,6 +45,15 @@ func WriteJSONOK(w io.Writer, data any) error {
 }
 
 func WriteJSONError(w io.Writer, err error) error {
+	if err == nil {
+		return WriteJSON(w, JSONResponse{
+			OK: false,
+			Error: &ErrorDetail{
+				Code:    "internal_error",
+				Message: "unknown error",
+			},
+		})
+	}
 	appErr := AsAppError(err)
 	return WriteJSON(w, JSONResponse{
 		OK: false,

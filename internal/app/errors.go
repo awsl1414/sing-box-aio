@@ -95,8 +95,27 @@ func IsPermissionError(err error) bool {
 		errors.Is(err, syscall.EPERM) {
 		return true
 	}
-	var appErr *AppError
-	return errors.As(err, &appErr) && appErr.ExitCode == ExitPermission
+	return hasPermissionAppError(err)
+}
+
+func hasPermissionAppError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if appErr, ok := err.(*AppError); ok && appErr != nil && appErr.ExitCode == ExitPermission {
+		return true
+	}
+	switch u := err.(type) {
+	case interface{ Unwrap() error }:
+		return hasPermissionAppError(u.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, inner := range u.Unwrap() {
+			if hasPermissionAppError(inner) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // SystemError 构造系统或 I/O 错误（退出码 1）。
@@ -109,14 +128,27 @@ func SystemError(code, message string, err error) *AppError {
 	}
 }
 
-// AsAppError 将任意错误规范化为 *AppError；未知错误映射为 ExitSystem。
+// AsAppError 将任意错误规范化为 *AppError；未知错误映射为 ExitSystem（裸权限错误映射为 ExitPermission）。
 func AsAppError(err error) *AppError {
 	if err == nil {
 		return nil
 	}
 	var appErr *AppError
-	if errors.As(err, &appErr) {
+	if errors.As(err, &appErr) && appErr != nil {
+		if err.Error() != appErr.Error() {
+			return &AppError{
+				Code:     appErr.Code,
+				Message:  err.Error(),
+				ExitCode: appErr.ExitCode,
+				Err:      err,
+			}
+		}
 		return appErr
+	}
+	if errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, syscall.EACCES) ||
+		errors.Is(err, syscall.EPERM) {
+		return PermissionError("permission_denied", fmt.Sprintf("%v", err), err)
 	}
 	return SystemError("internal_error", fmt.Sprintf("%v", err), err)
 }

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -165,11 +166,16 @@ func TestDefaultStateRandomHighPorts(t *testing.T) {
 		if hopStart < 20000 || hopStart > 49000 || hopWidth < 5000 || hopWidth > 10000 || hopEnd > RandomPortMax {
 			t.Fatalf("invalid hop range %q (start=%d end=%d width=%d)", hopSpec, hopStart, hopEnd, hopWidth)
 		}
-		if st.Protocols.Hysteria2.Port >= hopStart && st.Protocols.Hysteria2.Port <= hopEnd {
-			t.Fatalf("hysteria2 port %d overlaps hop range %q", st.Protocols.Hysteria2.Port, hopSpec)
+		for name, p := range directPorts {
+			if p >= hopStart && p <= hopEnd {
+				t.Fatalf("%s port %d overlaps hop range %q", name, p, hopSpec)
+			}
 		}
-		if st.Protocols.TUICv5.Port >= hopStart && st.Protocols.TUICv5.Port <= hopEnd {
-			t.Fatalf("tuic_v5 port %d overlaps hop range %q", st.Protocols.TUICv5.Port, hopSpec)
+		if st.Protocols.VMessWS.Port >= hopStart && st.Protocols.VMessWS.Port <= hopEnd {
+			t.Fatalf("vmess_ws port %d overlaps hop range %q", st.Protocols.VMessWS.Port, hopSpec)
+		}
+		if st.Protocols.VLESSHTTPUpgradeECH.Port >= hopStart && st.Protocols.VLESSHTTPUpgradeECH.Port <= hopEnd {
+			t.Fatalf("vless_httpupgrade_ech port %d overlaps hop range %q", st.Protocols.VLESSHTTPUpgradeECH.Port, hopSpec)
 		}
 
 		if !slices.Contains(CloudflareHTTPOriginPorts, st.Protocols.VMessWS.Port) || st.Protocols.VMessWS.Port == 80 {
@@ -233,8 +239,8 @@ func TestStoreSaveLoadPermissionsAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat dir: %v", err)
 	}
-	if perm := dirInfo.Mode().Perm(); perm != 0o700 {
-		t.Fatalf("state dir perm = %04o, want 0700", perm)
+	if perm := dirInfo.Mode().Perm(); perm != 0o755 {
+		t.Fatalf("state dir perm = %04o, want 0755", perm)
 	}
 
 	fileInfo, err := os.Stat(path)
@@ -243,6 +249,14 @@ func TestStoreSaveLoadPermissionsAndErrors(t *testing.T) {
 	}
 	if perm := fileInfo.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("state file perm = %04o, want 0600", perm)
+	}
+
+	lockInfo, err := os.Stat(path + ".lock")
+	if err != nil {
+		t.Fatalf("stat lock file: %v", err)
+	}
+	if perm := lockInfo.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("lock file perm = %04o, want 0600", perm)
 	}
 
 	loaded, err := store.Load()
@@ -269,13 +283,18 @@ func TestStoreSaveLoadPermissionsAndErrors(t *testing.T) {
 		t.Fatalf("Load() mutated corrupt file content")
 	}
 
-	// 确认原子保存后不残留临时文件。
+	// 确认原子保存后不残留临时文件（仅允许 state.json 与 sidecar 锁文件 state.json.lock）。
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "state.json" {
-		t.Fatalf("unexpected directory entries after save: %v", entries)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"state.json", "state.json.lock"}) {
+		t.Fatalf("unexpected directory entries after save: %v", names)
 	}
 }
 
@@ -995,6 +1014,8 @@ func TestPoorNetworkValidationAndDetours(t *testing.T) {
 			name: "detour linear chain ending at enabled warp allowed",
 			mutate: func(s *State) {
 				s.Routing.WARP.Enabled = true
+				s.Routing.WARP.PrivateKey = "warp-priv"
+				s.Routing.WARP.LocalV4 = "172.16.0.2/32"
 				s.Routing.ExternalOutbounds = []ExternalOutbound{
 					{Tag: "a", Type: "socks", Server: "10.0.0.1", ServerPort: 1080, Detour: "b"},
 					{Tag: "b", Type: "vless", Server: "10.0.0.2", ServerPort: 443, Options: map[string]any{"uuid": "11111111-1111-1111-1111-111111111111"}, Detour: "warp"},
@@ -1152,5 +1173,370 @@ func TestManagedCertRemoteBackwardCompat(t *testing.T) {
 	}
 	if !roundTrip.PathStyle || !roundTrip.AllowInsecure {
 		t.Fatalf("expected round-trip PathStyle=true AllowInsecure=true, got %+v", roundTrip)
+	}
+}
+
+func TestStoreUpdateWithLockAndImportLimit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	store := NewStore(path)
+
+	st, err := DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.CustomOverride = map[string]any{"counter": 0}
+	if err := store.Save(st); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	const workers = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := store.Update(func(s *State) error {
+				cur := int(s.CustomOverride["counter"].(float64))
+				s.CustomOverride["counter"] = cur + 1
+				return nil
+			})
+			if err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Update failed: %v", err)
+	}
+
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := int(loaded.CustomOverride["counter"].(float64)); got != workers {
+		t.Fatalf("counter after %d concurrent Updates = %d, want %d", workers, got, workers)
+	}
+
+	locked := false
+	if err := store.WithLock(func() error {
+		locked = true
+		return nil
+	}); err != nil || !locked {
+		t.Fatalf("WithLock failed: locked=%v err=%v", locked, err)
+	}
+
+	// Import 超过 10 MiB 必须被拒绝。
+	oversize := bytes.NewReader(bytes.Repeat([]byte("a"), maxImportBytes+1))
+	if _, err := store.Import(oversize); !errors.Is(err, ErrValidation) {
+		t.Fatalf("Import(oversize) error = %v, want ErrValidation", err)
+	}
+}
+
+func TestRedactedCopyRecursiveAndCustomOverride(t *testing.T) {
+	st, err := DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	st.Routing.ExternalOutbounds = []ExternalOutbound{
+		{
+			Tag:        "ext-nested",
+			Type:       "socks",
+			Server:     "1.2.3.4",
+			ServerPort: 1080,
+			Options: map[string]any{
+				"api_token":       "t1",
+				"dns_api_token":   "t2",
+				"secret_key":      "t3",
+				"access_key":      "t4",
+				"bot_token":       "t5",
+				"origin_ca_key":   "t6",
+				"short_id":        "t7",
+				"ech_key":         "t8",
+				"authorization":   "Bearer abc",
+				"bearer":          "raw-bearer",
+				"private_key_pem": "-----BEGIN PRIVATE KEY-----",
+				"passphrase":      "pass",
+				"auth_token":      "auth",
+				"client_secret":   "csec",
+				"nested_list": []any{
+					map[string]any{"token": "list-token", "label": "ok"},
+				},
+			},
+		},
+	}
+	st.CustomOverride = map[string]any{
+		"dns": map[string]any{
+			"servers": []any{
+				map[string]any{"authorization": "Bearer override", "tag": "dns-1"},
+			},
+		},
+		"api_token": "override-token",
+	}
+
+	cp, err := st.RedactedCopy()
+	if err != nil {
+		t.Fatalf("RedactedCopy: %v", err)
+	}
+
+	opts := cp.Routing.ExternalOutbounds[0].Options
+	for _, k := range []string{
+		"api_token", "dns_api_token", "secret_key", "access_key", "bot_token",
+		"origin_ca_key", "short_id", "ech_key", "authorization", "bearer",
+		"private_key_pem", "passphrase", "auth_token", "client_secret",
+	} {
+		if opts[k] != RedactedValue {
+			t.Errorf("options[%q] = %v, want %q", k, opts[k], RedactedValue)
+		}
+	}
+	nestedItem := opts["nested_list"].([]any)[0].(map[string]any)
+	if nestedItem["token"] != RedactedValue || nestedItem["label"] != "ok" {
+		t.Fatalf("unexpected nested_list redaction: %+v", nestedItem)
+	}
+	if cp.CustomOverride["api_token"] != RedactedValue {
+		t.Fatalf("custom_override.api_token not redacted: %+v", cp.CustomOverride)
+	}
+	srvEntry := cp.CustomOverride["dns"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+	if srvEntry["authorization"] != RedactedValue || srvEntry["tag"] != "dns-1" {
+		t.Fatalf("unexpected custom_override nested redaction: %+v", srvEntry)
+	}
+	if st.CustomOverride["api_token"] != "override-token" {
+		t.Fatalf("original CustomOverride mutated")
+	}
+
+	// Verify redactAny handles Go []string values directly.
+	direct := redactAny(map[string]any{"token": []string{"s1", "", "s2"}, "hosts": []string{"a.com"}}).(map[string]any)
+	if !slices.Equal(direct["token"].([]string), []string{RedactedValue, "", RedactedValue}) {
+		t.Fatalf("redactAny([]string) sensitive failed: %+v", direct["token"])
+	}
+	if !slices.Equal(direct["hosts"].([]string), []string{"a.com"}) {
+		t.Fatalf("redactAny([]string) non-sensitive failed: %+v", direct["hosts"])
+	}
+}
+
+func TestValidateCertTagAndNewValidationGaps(t *testing.T) {
+	for _, good := range []string{"prod", "edge-1.example_com", "A1", strings.Repeat("a", 64)} {
+		if err := ValidateCertTag(good); err != nil {
+			t.Errorf("ValidateCertTag(%q) unexpected error: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "../evil", `a\b`, "a b", "self_signed", "SELF_SIGNED", "-lead", strings.Repeat("a", 65)} {
+		if err := ValidateCertTag(bad); err == nil {
+			t.Errorf("ValidateCertTag(%q) expected error, got nil", bad)
+		}
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(*State)
+		errSub string
+	}{
+		{
+			name: "duplicate cert tag across provider and managed rejected",
+			mutate: func(s *State) {
+				s.Certificates.Providers = []CertProvider{{Tag: "shared", Type: "acme"}}
+				s.Certificates.Managed = []ManagedCert{{Tag: "shared", SourceType: "local"}}
+			},
+			errSub: "duplicate certificate tag",
+		},
+		{
+			name: "managed cert reference mode requires absolute paths without dotdot",
+			mutate: func(s *State) {
+				s.Certificates.Managed = []ManagedCert{{
+					Tag: "ref1", SourceType: "local", Mode: "reference",
+					CertPath: "/etc/ssl/../evil.pem", KeyPath: "/etc/ssl/priv.key",
+				}}
+			},
+			errSub: "..",
+		},
+		{
+			name: "managed cert reference mode rejects relative path",
+			mutate: func(s *State) {
+				s.Certificates.Managed = []ManagedCert{{
+					Tag: "ref2", SourceType: "local", Mode: "reference",
+					CertPath: "rel.pem", KeyPath: "/etc/ssl/priv.key",
+				}}
+			},
+			errSub: "absolute",
+		},
+		{
+			name: "managed cert reference mode rejects empty key path",
+			mutate: func(s *State) {
+				s.Certificates.Managed = []ManagedCert{{
+					Tag: "ref3", SourceType: "local", Mode: "reference",
+					CertPath: "/etc/ssl/full.pem", KeyPath: "",
+				}}
+			},
+			errSub: "key_path",
+		},
+		{
+			name: "hysteria2 hop_ports rejects reversed range",
+			mutate: func(s *State) {
+				s.Protocols.Hysteria2.HopPorts = []string{"30000:20000"}
+			},
+			errSub: "hop_ports",
+		},
+		{
+			name: "hysteria2 hop_ports rejects mixed separators",
+			mutate: func(s *State) {
+				s.Protocols.Hysteria2.HopPorts = []string{"20000:25000-30000"}
+			},
+			errSub: "hop_ports",
+		},
+		{
+			name: "hysteria2 hop_interval_max rejects invalid duration",
+			mutate: func(s *State) {
+				s.Protocols.Hysteria2.HopIntervalMax = "not-a-duration"
+			},
+			errSub: "hop_interval_max",
+		},
+		{
+			name: "hysteria2 obfs packet size min > max rejected",
+			mutate: func(s *State) {
+				s.Protocols.Hysteria2.Obfs.MinPacketSize = 1000
+				s.Protocols.Hysteria2.Obfs.MaxPacketSize = 500
+			},
+			errSub: "min_packet_size",
+		},
+		{
+			name: "hysteria2 obfs negative packet size rejected",
+			mutate: func(s *State) {
+				s.Protocols.Hysteria2.Obfs.MinPacketSize = -1
+			},
+			errSub: "non-negative",
+		},
+		{
+			name: "shadowtls invalid ss_method when enabled rejected",
+			mutate: func(s *State) {
+				s.Protocols.ShadowTLSSS2022.Enabled = true
+				s.Protocols.ShadowTLSSS2022.SSMethod = "aes-256-gcm"
+			},
+			errSub: "ss_method",
+		},
+		{
+			name: "external outbound empty type rejected",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{{Tag: "x", Server: "1.2.3.4", ServerPort: 1080}}
+			},
+			errSub: "type must not be empty",
+		},
+		{
+			name: "external outbound socks missing server rejected",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{{Tag: "x", Type: "socks", ServerPort: 1080}}
+			},
+			errSub: "server",
+		},
+		{
+			name: "external outbound reserved tag rejected",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{{Tag: "dns-out", Type: "socks", Server: "1.2.3.4", ServerPort: 1080}}
+			},
+			errSub: "reserved",
+		},
+		{
+			name: "external outbound empty tag rejected",
+			mutate: func(s *State) {
+				s.Routing.ExternalOutbounds = []ExternalOutbound{{Tag: " ", Type: "socks", Server: "1.2.3.4", ServerPort: 1080}}
+			},
+			errSub: "tag must not be empty",
+		},
+		{
+			name: "subscription listen invalid rejected",
+			mutate: func(s *State) {
+				s.Subscription.Server.Listen = "invalid-listen"
+			},
+			errSub: "subscription.server.listen",
+		},
+		{
+			name: "warp enabled missing private_key rejected",
+			mutate: func(s *State) {
+				s.Routing.WARP.Enabled = true
+				s.Routing.WARP.LocalV4 = "172.16.0.2/32"
+			},
+			errSub: "private_key",
+		},
+		{
+			name: "warp enabled invalid local_v4 rejected",
+			mutate: func(s *State) {
+				s.Routing.WARP.Enabled = true
+				s.Routing.WARP.PrivateKey = "pk"
+				s.Routing.WARP.LocalV4 = "172.16.0.2"
+			},
+			errSub: "local_v4",
+		},
+		{
+			name: "warp enabled invalid local_v6 rejected",
+			mutate: func(s *State) {
+				s.Routing.WARP.Enabled = true
+				s.Routing.WARP.PrivateKey = "pk"
+				s.Routing.WARP.LocalV4 = "172.16.0.2/32"
+				s.Routing.WARP.LocalV6 = "10.0.0.1/32"
+			},
+			errSub: "local_v6",
+		},
+		{
+			name: "cert sync schedule invalid interval rejected",
+			mutate: func(s *State) {
+				s.Certificates.SyncSchedule.Enabled = true
+				s.Certificates.SyncSchedule.Interval = "0s"
+			},
+			errSub: "sync_schedule.interval",
+		},
+		{
+			name: "ruleset schedule invalid interval rejected",
+			mutate: func(s *State) {
+				s.Routing.Ruleset.Schedule.Enabled = true
+				s.Routing.Ruleset.Schedule.Interval = "bad"
+			},
+			errSub: "ruleset.schedule.interval",
+		},
+		{
+			name: "server rule invalid ip_cidr rejected",
+			mutate: func(s *State) {
+				s.Routing.ServerRules = []ServerRule{{ID: "r1", Outbound: "direct", IPCIDRs: []string{"10.0.0.1"}}}
+			},
+			errSub: "server_rules[0].ip_cidrs",
+		},
+		{
+			name: "custom rule invalid ip_cidr rejected",
+			mutate: func(s *State) {
+				s.Routing.CustomRules = []CustomRule{{ID: "c1", Scope: "server", Outbound: "direct", IPCIDRs: []string{"bad"}}}
+			},
+			errSub: "custom_rules[0].ip_cidrs",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := DefaultState()
+			if err != nil {
+				t.Fatalf("DefaultState: %v", err)
+			}
+			tc.mutate(st)
+			err = st.Validate()
+			if err == nil || !errors.Is(err, ErrValidation) || !strings.Contains(err.Error(), tc.errSub) {
+				t.Fatalf("Validate() err = %v, want ErrValidation containing %q", err, tc.errSub)
+			}
+		})
+	}
+
+	// Positive cases for day-based schedule interval, dash hop range, and open-ended obfs min packet size.
+	valid, err := DefaultState()
+	if err != nil {
+		t.Fatalf("DefaultState: %v", err)
+	}
+	valid.Certificates.SyncSchedule.Enabled = true
+	valid.Certificates.SyncSchedule.Interval = "1d"
+	valid.Routing.Ruleset.Schedule.Enabled = true
+	valid.Routing.Ruleset.Schedule.Interval = "2d"
+	valid.Protocols.Hysteria2.HopPorts = []string{"20000-30000", "40000"}
+	valid.Protocols.Hysteria2.Obfs.MinPacketSize = 512
+	valid.Protocols.Hysteria2.Obfs.MaxPacketSize = 0
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid day schedule / dash hop range / open-ended obfs rejected: %v", err)
 	}
 }
