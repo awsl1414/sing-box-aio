@@ -1,7 +1,9 @@
 package state
 
+import "github.com/awsl1414/sing-box-aio/internal/app"
+
 const (
-	DefaultStatePath     = "/etc/sing-box-aio/state.json"
+	DefaultStatePath     = app.DefaultStatePath
 	CurrentSchemaVersion = 1
 	RedactedValue        = "***REDACTED***"
 )
@@ -140,6 +142,7 @@ type VLESSRealityConfig struct {
 }
 
 // Hysteria2Config 描述 Hysteria2 入站配置（含 gecko 混淆、端口跳跃、BBR profile 与可选 Brutal 带宽）。
+// UpMbps 与 DownMbps 均以客户端视角表示（客户端上行 / 客户端下行），渲染服务端入站时互换。
 type Hysteria2Config struct {
 	Enabled        bool          `json:"enabled"`
 	Port           int           `json:"port"`

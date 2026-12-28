@@ -7,13 +7,29 @@ import (
 )
 
 var sensitiveOptionKeys = map[string]struct{}{
-	"uuid":           {},
-	"private_key":    {},
-	"pre_shared_key": {},
-	"obfs_password":  {},
-	"secret":         {},
-	"password":       {},
-	"token":          {},
+	"uuid":            {},
+	"private_key":     {},
+	"private_key_pem": {},
+	"pre_shared_key":  {},
+	"obfs_password":   {},
+	"stls_password":   {},
+	"ss_password":     {},
+	"secret":          {},
+	"secret_key":      {},
+	"access_key":      {},
+	"client_secret":   {},
+	"password":        {},
+	"passphrase":      {},
+	"token":           {},
+	"api_token":       {},
+	"auth_token":      {},
+	"dns_api_token":   {},
+	"bot_token":       {},
+	"origin_ca_key":   {},
+	"short_id":        {},
+	"ech_key":         {},
+	"authorization":   {},
+	"bearer":          {},
 }
 
 func maskIfSet(val string) string {
@@ -23,17 +39,53 @@ func maskIfSet(val string) string {
 	return RedactedValue
 }
 
-func redactOptionsMap(m map[string]any) {
-	for k, v := range m {
-		if _, sensitive := sensitiveOptionKeys[strings.ToLower(strings.TrimSpace(k))]; sensitive {
-			if s, ok := v.(string); ok {
-				m[k] = maskIfSet(s)
+func redactAny(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(tv))
+		for k, item := range tv {
+			if _, sensitive := sensitiveOptionKeys[strings.ToLower(strings.TrimSpace(k))]; sensitive {
+				out[k] = redactSensitiveValue(item)
+				continue
 			}
-			continue
+			out[k] = redactAny(item)
 		}
-		if nested, ok := v.(map[string]any); ok {
-			redactOptionsMap(nested)
+		return out
+	case []any:
+		out := make([]any, len(tv))
+		for i, item := range tv {
+			out[i] = redactAny(item)
 		}
+		return out
+	case []string:
+		out := make([]string, len(tv))
+		copy(out, tv)
+		return out
+	default:
+		return v
+	}
+}
+
+func redactSensitiveValue(v any) any {
+	switch tv := v.(type) {
+	case string:
+		return maskIfSet(tv)
+	case []string:
+		out := make([]string, len(tv))
+		for i, s := range tv {
+			out[i] = maskIfSet(s)
+		}
+		return out
+	case []any:
+		out := make([]any, len(tv))
+		for i, item := range tv {
+			out[i] = redactSensitiveValue(item)
+		}
+		return out
+	case map[string]any:
+		return redactAny(tv)
+	default:
+		return v
 	}
 }
 
@@ -94,13 +146,17 @@ func (s *State) RedactedCopy() (*State, error) {
 	for i := range cp.Routing.ExternalOutbounds {
 		cp.Routing.ExternalOutbounds[i].Password = maskIfSet(cp.Routing.ExternalOutbounds[i].Password)
 		if len(cp.Routing.ExternalOutbounds[i].Options) > 0 {
-			redactOptionsMap(cp.Routing.ExternalOutbounds[i].Options)
+			cp.Routing.ExternalOutbounds[i].Options = redactAny(cp.Routing.ExternalOutbounds[i].Options).(map[string]any)
 		}
 	}
 
 	cp.Subscription.Server.Token = maskIfSet(cp.Subscription.Server.Token)
 	cp.Subscription.GitLab.Token = maskIfSet(cp.Subscription.GitLab.Token)
 	cp.Subscription.Telegram.BotToken = maskIfSet(cp.Subscription.Telegram.BotToken)
+
+	if len(cp.CustomOverride) > 0 {
+		cp.CustomOverride = redactAny(cp.CustomOverride).(map[string]any)
+	}
 
 	return &cp, nil
 }

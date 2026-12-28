@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math/big"
+
+	"github.com/awsl1414/sing-box-aio/internal/app"
 )
 
 const (
@@ -148,10 +150,6 @@ func DefaultState() (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	hy2HopRange, err := RandomHopPortRange(hy2Port, tuicPort)
-	if err != nil {
-		return nil, fmt.Errorf("generate hysteria2 hop ports: %w", err)
-	}
 	vmessPort, err := pickRandomPort(CloudflareHTTPOriginPorts)
 	if err != nil {
 		return nil, fmt.Errorf("generate vmess_ws port: %w", err)
@@ -159,6 +157,10 @@ func DefaultState() (*State, error) {
 	huPort, err := pickRandomPort(CloudflareHTTPSOriginPorts)
 	if err != nil {
 		return nil, fmt.Errorf("generate vless_httpupgrade_ech port: %w", err)
+	}
+	hy2HopRange, err := RandomHopPortRange(hy2Port, anytlsPort, tuicPort, naivePort, stlsPort, subPort, vmessPort, huPort)
+	if err != nil {
+		return nil, fmt.Errorf("generate hysteria2 hop ports: %w", err)
 	}
 
 	return &State{
@@ -169,8 +171,8 @@ func DefaultState() (*State, error) {
 		},
 		Core: CoreConfig{
 			Version:    "1.14.11",
-			BinaryPath: "/usr/local/bin/sing-box",
-			ConfigPath: "/etc/sing-box/config.json",
+			BinaryPath: app.DefaultCoreBinaryPath,
+			ConfigPath: app.DefaultConfigPath,
 			API: CoreAPIConfig{
 				Enabled:          true,
 				Listen:           "127.0.0.1:9090",
@@ -180,8 +182,8 @@ func DefaultState() (*State, error) {
 		},
 		Certificates: CertificatesConfig{
 			SelfSigned: SelfSignedCertConfig{
-				CertPath: "/etc/sing-box-aio/certs/self.pem",
-				KeyPath:  "/etc/sing-box-aio/certs/self.key",
+				CertPath: app.DefaultCertsDir + "/self.pem",
+				KeyPath:  app.DefaultCertsDir + "/self.key",
 				SNI:      "www.bing.com",
 			},
 			Providers: []CertProvider{},
@@ -274,7 +276,7 @@ func DefaultState() (*State, error) {
 			Ruleset: RulesetConfig{
 				Provider: "dustinwin",
 				Mirror:   "github",
-				CacheDir: "/var/lib/sing-box-aio/rulesets",
+				CacheDir: app.DefaultRulesetCacheDir,
 				Schedule: RulesetSchedule{
 					Enabled:  true,
 					Interval: "24h",
