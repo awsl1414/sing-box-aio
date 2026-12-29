@@ -540,8 +540,7 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request, snap *subSnap
 			body, err = render.RenderClientMihomo(snap.state, opts)
 		}
 		if err == nil {
-			header := fmt.Sprintf("# sing-box-aio: client_ip_family=%s effective_ipv6=%t effective_ip_mode=%s\n",
-				eff.clientFamily, eff.ipv6, eff.ipMode)
+			header := formatMihomoSubHeader(eff)
 			buf := make([]byte, 0, len(header)+len(body))
 			buf = append(buf, header...)
 			buf = append(buf, body...)
@@ -908,6 +907,15 @@ func resolveEffectiveNetwork(r *http.Request, snap *subSnapshot, qIPv6, qIPMode 
 		ipv6:         effIPv6,
 		ipMode:       effIPMode,
 	}, nil
+}
+
+func formatMihomoSubHeader(eff effectiveSubNetwork) string {
+	diag := fmt.Sprintf("# sing-box-aio: client_ip_family=%s effective_ipv6=%t effective_ip_mode=%s\n",
+		eff.clientFamily, eff.ipv6, eff.ipMode)
+	if !eff.ipv6 {
+		return diag + "# 客户端提示：当前下发纯 IPv4 配置（已内置国内裸 IPv6 防黑洞快失败兜底）；若使用 Clash Verge Rev 建议关闭客户端设置中的全局 IPv6 开关，未关亦可防直连黑洞。\n"
+	}
+	return diag + "# 客户端提示：当前下发双栈 IPv6 配置；若使用 Clash Verge Rev 建议保持客户端设置中的全局 IPv6 开关开启，以使用双栈节点与国内直连 IPv6。\n"
 }
 
 func parseQueryIPv6(q url.Values) (string, error) {

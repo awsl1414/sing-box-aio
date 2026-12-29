@@ -144,7 +144,7 @@ func RenderClientMihomo(st *state.State, opts ClientRenderOptions) ([]byte, erro
 		fakeIPFilter = append(fakeIPFilter, subHost)
 		nameserverPolicy[subHost] = policyDomesticDoH
 	}
-	rules := buildMihomoRules(effectiveRules)
+	rules := buildMihomoRules(effectiveRules, ipv6Enabled)
 	if subHost != "" {
 		rules = append([]string{fmt.Sprintf("DOMAIN,%s,DIRECT", subHost)}, rules...)
 	}
@@ -727,7 +727,13 @@ func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta, includeReje
 	return groups
 }
 
-func buildMihomoRules(effectiveRules []routing.RuleSpec) []string {
+// mihomoIPv4OnlyDirectCNIPv6GuardRule 在订阅判定为纯 IPv4（effective_ipv6=false）时插在 RULE-SET,cnip 正前方，
+// 仅对无域名的国内公网裸 IPv6（如微信 HTTPDNS、P2P/STUN）执行 REJECT 快失败，防止 Clash Verge Rev 等客户端开启全局
+// IPv6 开关强行覆写 ipv6: true 后出现直连 IPv6 黑洞与零流量堆积，迫使应用毫秒级回落 IPv4；
+// 域名流量（含 FakeIP/SNI 还原域名）、私网/Tailscale IPv6（非 2000::/3 且由 private 优先直连）与海外 IPv6 均不受影响。
+const mihomoIPv4OnlyDirectCNIPv6GuardRule = "AND,((NOT,((DOMAIN-REGEX,.))),(IP-CIDR6,2000::/3,no-resolve),(RULE-SET,cnip)),REJECT"
+
+func buildMihomoRules(effectiveRules []routing.RuleSpec, ipv6Enabled bool) []string {
 	var rules []string
 	for _, r := range effectiveRules {
 		target := mihomoTarget(r.Outbound)
@@ -737,6 +743,9 @@ func buildMihomoRules(effectiveRules []routing.RuleSpec) []string {
 		}
 		for _, tag := range r.RuleSets {
 			// cnip 排在 proxy 之后，省略 no-resolve 以便冷门国内域名解析后精准直连并由 direct-nameserver 获取国内 CDN IP。
+			if tag == "cnip" && r.Outbound == routing.OutboundDirect && !ipv6Enabled {
+				rules = append(rules, mihomoIPv4OnlyDirectCNIPv6GuardRule)
+			}
 			if isIPRuleset(tag) && tag != "cnip" {
 				rules = append(rules, fmt.Sprintf("RULE-SET,%s,%s,no-resolve", tag, target))
 			} else {

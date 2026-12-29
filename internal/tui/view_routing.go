@@ -896,11 +896,13 @@ func (m *Model) openServerNetworkForm() tea.Cmd {
 				huh.NewOption("仅 IPv6", state.OutputIPModeV6),
 				huh.NewOption("双栈分离（同时生成 v4 与 v6）", state.OutputIPModeBoth),
 			).Value(&outputMode),
-			huh.NewSelect[string]().Title("客户端 TUN/DNS IPv6").Options(
-				huh.NewOption("自适应（按拉取订阅的来源协议栈自动开关，保护纯 IPv4 设备防黑洞）", state.ClientIPv6Auto),
-				huh.NewOption("始终开启", state.ClientIPv6True),
-				huh.NewOption("始终关闭", state.ClientIPv6False),
-			).Value(&clientIPv6),
+			huh.NewSelect[string]().Title("客户端 TUN/DNS IPv6").
+				Description("Clash Verge Rev 无公网 IPv6 设备建议关全局 IPv6（忘关也已内置防黑洞兜底）；双栈保持开；sing-box 无需手动调整").
+				Options(
+					huh.NewOption("自适应（按拉取订阅的来源协议栈自动开关，保护纯 IPv4 设备防黑洞）", state.ClientIPv6Auto),
+					huh.NewOption("始终开启", state.ClientIPv6True),
+					huh.NewOption("始终关闭", state.ClientIPv6False),
+				).Value(&clientIPv6),
 			newConfirmField("保存后立即重载服务端配置？", "立即重载", "稍后生效", &applyNow),
 		),
 	)

@@ -920,6 +920,10 @@ func TestResolveClientIPFamilyAndAdaptiveSubServer(t *testing.T) {
 	if !strings.HasPrefix(recV4.Body.String(), wantHeader) {
 		t.Fatalf("mihomo YAML missing top comment header, got:\n%s", strings.SplitN(recV4.Body.String(), "\n", 3)[0])
 	}
+	if !strings.Contains(recV4.Body.String(), "# 客户端提示：当前下发纯 IPv4 配置") ||
+		!strings.Contains(recV4.Body.String(), "Clash Verge Rev") {
+		t.Fatalf("v4 mihomo YAML missing client IPv6 guidance comment:\n%s", strings.Join(strings.SplitN(recV4.Body.String(), "\n", 4)[:2], "\n"))
+	}
 
 	// IPv6 客户端（via XFF）-> ipv6=true, ip_mode=both
 	reqV6 := httptest.NewRequest(http.MethodGet, "/sub/"+tok+"/mihomo.yaml", nil)
@@ -934,6 +938,10 @@ func TestResolveClientIPFamilyAndAdaptiveSubServer(t *testing.T) {
 	wantV6Header := "# sing-box-aio: client_ip_family=ipv6 effective_ipv6=true effective_ip_mode=both\n"
 	if !strings.HasPrefix(recV6.Body.String(), wantV6Header) {
 		t.Fatalf("v6 mihomo YAML missing top comment header, got:\n%s", strings.SplitN(recV6.Body.String(), "\n", 3)[0])
+	}
+	if !strings.Contains(recV6.Body.String(), "# 客户端提示：当前下发双栈 IPv6 配置") ||
+		!strings.Contains(recV6.Body.String(), "Clash Verge Rev") {
+		t.Fatalf("v6 mihomo YAML missing dual-stack client IPv6 guidance comment:\n%s", strings.Join(strings.SplitN(recV6.Body.String(), "\n", 4)[:2], "\n"))
 	}
 	// 确认缓存切片未被重复 prepend 注释。
 	recV6Again := httptest.NewRecorder()

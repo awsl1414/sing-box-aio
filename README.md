@@ -115,7 +115,7 @@ sbaio self-update --check          # 检查管理工具自身是否有新版本�
 sbaio doctor                       # 检查内核 BBR / kTLS 与双栈网络质量（免 root）
 ```
 
-> **自适应双栈订阅说明**：无参订阅链接默认按设备来访源 IP 自动适配 IPv4 或双栈 IPv6，并可在 URL 上使用 `?ipv6=auto|true|false`、`?ip_mode=auto|v4|v6|both`、`?proto=<协议列表>`、`?format=<格式>` 兜底覆写。使用自动适配时注意 3 个边界：① 客户端更新订阅建议直连（避免经旧代理出口误判协议栈）；② 若使用域名访问订阅服务，需同时配齐 A 与 AAAA 记录；③ 设备在纯 IPv4 与双栈/IPv6 网络间切换后，手动点一次「更新订阅」即可生效。
+> **自适应双栈订阅说明**：无参订阅链接默认按设备来访源 IP 自动适配 IPv4 或双栈 IPv6，并可在 URL 上使用 `?ipv6=auto|true|false`、`?ip_mode=auto|v4|v6|both`、`?proto=<协议列表>`、`?format=<格式>` 兜底覆写。使用自动适配时注意 4 个要点：① 客户端更新订阅建议直连（已自动为订阅域名注入直连与 FakeIP 旁路，避免经旧代理出口误判协议栈）；② 若使用域名访问订阅服务，需同时配齐 A 与 AAAA 记录；③ 设备在纯 IPv4 与双栈/IPv6 网络间切换后，手动点一次「更新订阅」即可生效；④ **Clash Verge Rev 全局 IPv6 开关指引**：无公网 IPv6 设备建议在客户端设置中关闭 `IPv6`（即使忘关，纯 IPv4 订阅也已内置国内裸 IPv6 防黑洞快失败兜底，不卡微信/P2P）；双栈设备保持开启即可；`sing-box` 客户端无需手动调整。
 
 运行 `sbaio --help` 查看完整子命令，运行 `sbaio completion <bash|zsh|fish>` 生成 Shell 补全。
 

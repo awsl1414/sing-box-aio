@@ -178,6 +178,7 @@ func defaultHelpSpecs() map[string]helpSpec {
 			Tips: []string{
 				"按 v 切换设备模式会同步更新：订阅链接查询参数、左侧居中二维码、全屏放大二维码、c 复制结果与右侧实时预览。",
 				"自适应（auto）按请求源 IP 协议栈自动下发；若设备开启了 TUN/代理更新订阅，服务端会识别到代理出口 IP，固定双栈设备建议选「双栈」锁定或直连更新。",
+				"客户端 IPv6 开关指引：Clash Verge Rev 在无公网 IPv6 设备建议关闭全局 IPv6（忘关时纯 IPv4 订阅也已内置国内裸 IPv6 防黑洞快失败兜底）；双栈设备保持开启即可；sing-box 客户端无需手动调整。",
 				"订阅端点支持规范参数 ?ipv6=auto|true|false、?ip_mode=auto|v4|v6|both、?proto=<列表>、?format=<格式>；也支持 /singbox.json、/mihomo.yaml、/links.txt、/base64.txt 显式端点。",
 				"在「分享 URI / Base64」子页或未启用订阅服务时，按钮显示「复制当前内容 c」；其余场景显示「复制订阅链接 c」。未启用订阅服务时二维码会自动回退首条节点分享 URI。",
 				"GitLab 推送自动生成含 -v4 后缀的纯 IPv4 静态产物（sing-box-v4.json 等），可在「更多操作 a → 复制 GitLab 直链」获取。",

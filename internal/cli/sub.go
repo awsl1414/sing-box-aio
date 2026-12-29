@@ -46,7 +46,8 @@ func newSubShowCommand(opts *Options) *cobra.Command {
 		Short: "本地渲染订阅内容（uri / sbox[sing-box] / mihomo[clash] / base64 / qr）",
 		Long: "本地渲染订阅内容（支持 uri / sbox[sing-box] / mihomo[clash] / base64 / qr）。\n\n" +
 			"在线订阅服务默认采用双栈监听（:<port>）与自适应模式（auto），\n" +
-			"也支持通过查询参数按设备覆写：?ipv6=auto|true|false、?ip_mode=auto|v4|v6|both、?proto=<协议列表>。",
+			"也支持通过查询参数按设备覆写：?ipv6=auto|true|false、?ip_mode=auto|v4|v6|both、?proto=<协议列表>。\n" +
+			"客户端 IPv6 提示：Clash Verge Rev 在纯 IPv4 设备建议关闭全局 IPv6（忘关时纯 IPv4 订阅也已内置国内裸 IPv6 防黑洞快失败兜底）；双栈设备保持开启；sing-box 无需手动调整。",
 		Example: "  sbaio sub show --format mihomo --ipv6 auto --ip-mode auto\n" +
 			"  sbaio sub show --format sbox --ipv6 false --ip-mode v4\n" +
 			"  sbaio sub show --format uri --proto vless_reality,hysteria2",

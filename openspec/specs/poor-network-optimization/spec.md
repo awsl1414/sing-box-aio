@@ -45,9 +45,9 @@ The system SHALL support `server.output_ip_mode` (`"auto"`, `"v4"`, `"v6"`, `"bo
 - **THEN** Mihomo `🔄 故障转移` group SHALL place IPv4 and CDN nodes strictly before IPv6 nodes.
 
 #### Scenario: Client IPv6 switch disables client IPv6 dataplane
-- **WHEN** `server.client_ipv6` is explicitly set to `"false"`
+- **WHEN** `server.client_ipv6` is explicitly set to `"false"` (or resolves to `false` in `auto` mode)
 - **THEN** Sing-box TUN inbound SHALL only include the IPv4 address (`172.19.0.1/30`), FakeIP DNS server SHALL omit `inet6_range`, and DNS fakeip rule SHALL match `A` queries only.
-- **THEN** Mihomo SHALL emit `ipv6: false` and `dns.ipv6: false`.
+- **THEN** Mihomo SHALL emit `ipv6: false` and `dns.ipv6: false`, and when the active rules include `RULE-SET,cnip` targeting `DIRECT`, Mihomo SHALL place `AND,((NOT,((DOMAIN-REGEX,.))),(IP-CIDR6,2000::/3,no-resolve),(RULE-SET,cnip)),REJECT` immediately before `RULE-SET,cnip,🎯 国内直连` so raw domestic IPv6 traffic fails fast to IPv4 even if a Clash GUI client forces global `ipv6: true`, while omitting that guard rule when `client_ipv6` resolves to `true` or `cnip` is absent.
 
 ### Requirement: Hysteria-2 optional Brutal bandwidth parameters
 `Hysteria2Config` SHALL support optional `up_mbps` and `down_mbps` integers (default `0` preserving existing `bbr_profile` behavior).

@@ -14,6 +14,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/awsl1414/sing-box-aio/internal/cert"
+	"github.com/awsl1414/sing-box-aio/internal/routing"
 	"github.com/awsl1414/sing-box-aio/internal/state"
 )
 
@@ -335,9 +336,32 @@ func assertMihomoNoDanglingRefs(t *testing.T, mh map[string]any) {
 			}
 		}
 	}
+	splitTopLevelComma := func(s string) []string {
+		var parts []string
+		depth := 0
+		start := 0
+		for i := 0; i < len(s); i++ {
+			switch s[i] {
+			case '(':
+				depth++
+			case ')':
+				if depth > 0 {
+					depth--
+				}
+			case ',':
+				if depth == 0 {
+					parts = append(parts, s[start:i])
+					start = i + 1
+				}
+			}
+		}
+		parts = append(parts, s[start:])
+		return parts
+	}
+	providers, _ := mh["rule-providers"].(map[string]any)
 	for _, rawR := range mh["rules"].([]any) {
 		rule := rawR.(string)
-		parts := strings.Split(rule, ",")
+		parts := splitTopLevelComma(rule)
 		if len(parts) < 2 {
 			t.Errorf("invalid mihomo rule %q", rule)
 			continue
@@ -349,6 +373,24 @@ func assertMihomoNoDanglingRefs(t *testing.T, mh map[string]any) {
 		default:
 			if len(parts) >= 3 {
 				target = parts[2]
+			}
+		}
+		if parts[0] == "AND" || parts[0] == "OR" || parts[0] == "NOT" {
+			const rsPrefix = "(RULE-SET,"
+			rest := parts[1]
+			for {
+				idx := strings.Index(rest, rsPrefix)
+				if idx < 0 {
+					break
+				}
+				rest = rest[idx+len(rsPrefix):]
+				end := strings.IndexAny(rest, ",)")
+				if end > 0 {
+					tag := rest[:end]
+					if _, ok := providers[tag]; !ok {
+						t.Errorf("mihomo logic rule %q references missing rule-provider %q", rule, tag)
+					}
+				}
 			}
 		}
 		if !validTargets[target] {
@@ -2574,6 +2616,52 @@ func TestRenderClientMihomoFakeIPRangeSnifferAndPerRenderIPv6(t *testing.T) {
 	}
 	if st.Server.ClientIPv6 != state.ClientIPv6True {
 		t.Errorf("ClientRenderOptions.ClientIPv6 must not mutate state.Server.ClientIPv6")
+	}
+
+	// 2b. 校验纯 IPv4 Mihomo 在 RULE-SET,cnip 正前方注入国内裸 IPv6 快失败防黑洞规则，而双栈与无 cnip 的 none 预设不注入。
+	findRuleIndex := func(rulesAny []any, target string) int {
+		for i, item := range rulesAny {
+			if s, ok := item.(string); ok && s == target {
+				return i
+			}
+		}
+		return -1
+	}
+	defaultRules := mhDefault["rules"].([]any)
+	if idx := findRuleIndex(defaultRules, mihomoIPv4OnlyDirectCNIPv6GuardRule); idx >= 0 {
+		t.Errorf("dual-stack mihomo must not emit IPv4-only CN IPv6 guard rule, found at %d", idx)
+	}
+	offRules := mhOff["rules"].([]any)
+	guardIdx := findRuleIndex(offRules, mihomoIPv4OnlyDirectCNIPv6GuardRule)
+	cnipIdx := findRuleIndex(offRules, "RULE-SET,cnip,"+ClientGroupDirect)
+	if guardIdx < 0 || cnipIdx < 0 || guardIdx != cnipIdx-1 {
+		t.Errorf("IPv4-only mihomo must place CN IPv6 guard rule immediately before RULE-SET,cnip: guard=%d cnip=%d rules=%+v", guardIdx, cnipIdx, offRules)
+	}
+	stMinimal := makeFullClientTestState(t)
+	stMinimal.Routing.ClientProfile.Preset = routing.PresetMinimal
+	mhMinOffRaw, err := RenderClientMihomo(stMinimal, ClientRenderOptions{ClientIPv6: &ipv6False})
+	if err != nil {
+		t.Fatalf("RenderClientMihomo minimal preset off: %v", err)
+	}
+	var mhMinOff map[string]any
+	if err := yaml.Unmarshal(mhMinOffRaw, &mhMinOff); err != nil {
+		t.Fatalf("yaml.Unmarshal minimal preset off: %v", err)
+	}
+	minOffRules := mhMinOff["rules"].([]any)
+	minGuardIdx := findRuleIndex(minOffRules, mihomoIPv4OnlyDirectCNIPv6GuardRule)
+	minCNIPIdx := findRuleIndex(minOffRules, "RULE-SET,cnip,"+ClientGroupDirect)
+	if minGuardIdx < 0 || minCNIPIdx < 0 || minGuardIdx != minCNIPIdx-1 {
+		t.Errorf("minimal preset IPv4-only mihomo must place CN IPv6 guard rule immediately before RULE-SET,cnip: guard=%d cnip=%d", minGuardIdx, minCNIPIdx)
+	}
+	noCNIPRules := buildMihomoRules([]routing.RuleSpec{
+		{RuleSets: []string{"private"}, Outbound: routing.OutboundDirect},
+		{RuleSets: []string{"cnip"}, Outbound: routing.OutboundProxy},
+		{Final: true, Outbound: routing.OutboundProxy},
+	}, false)
+	for _, r := range noCNIPRules {
+		if r == mihomoIPv4OnlyDirectCNIPv6GuardRule {
+			t.Errorf("non-direct cnip must not emit CN IPv6 guard rule: %+v", noCNIPRules)
+		}
 	}
 
 	// 3. sing-box 单次渲染覆写 ClientIPv6=false：校验 TUN 仅 IPv4、fakeip 无 inet6_range、且在 private/ads 之后阻断 AAAA。

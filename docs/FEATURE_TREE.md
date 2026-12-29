@@ -92,7 +92,7 @@ sing-box-aio
 │   │   │   ☁️ CDN 优选、🛡️ 稳定 TCP 与 🚄 高速吞吐（直连 TCP 与 UDP/QUIC 并存时按需生成，含 Mihomo 自动 TCP 兜底）、
 │   │   │   🔄 故障转移、🤖 AI 服务、🎬 流媒体、📹 YouTube、🎬 Netflix、🏰 Disney+、
 │   │   │   ✈️ Telegram、🎮 游戏平台、🎯 国内直连、🐟 漏网之鱼、🛑 广告拦截（按需）
-│   │   └── 独立开关（去广告默认关可一键开、默认兜底策略切换、客户端 IPv6 三态 `auto`/`true`/`false` 开关与 FakeIP 防污染过滤）
+│   │   └── 独立开关（去广告默认关可一键开、默认兜底策略切换、客户端 IPv6 三态 `auto`/`true`/`false` 开关与 FakeIP 防污染过滤；纯 IPv4 Mihomo 自动内置国内裸 IPv6 防黑洞快失败兜底）
 │   ├── 服务端多通道出口与出站分流
 │   │   ├── VPS 本地直连（支持 IPv4 / IPv6 优先级与单栈策略）
 │   │   ├── WARP-WireGuard 出口（原生自动注册设备凭据，支持导入自有或 WARP+ 凭据）
@@ -106,7 +106,7 @@ sing-box-aio
 │   ├── 线路与弱网策略优化（双栈节点独立输出、紧容差 `⚡ 自动选择` 实测低延迟、按需生成 `🛡️ 稳定 TCP` 抗限速/禁 UDP 稳态与 `🚄 高速吞吐` 大带宽 UDP 锁定及 Mihomo 自动 TCP 兜底、CDN 多优选展开）
 │   ├── 独立 HTTP/TLS 双栈自适应订阅服务（默认双栈监听 `:<port>` + 长令牌鉴权、按 `User-Agent` 协商格式、按来访源 IP 协议栈自动适配 IPv4/双栈 IPv6、自托管规则集分发、支持反代）
 │   │   ├── 查询参数矩阵：`?ipv6=auto|true|false`（支持 `1/0/on/off/yes/no` 简写）、`?ip_mode=auto|v4|v6|both`、`?proto=<协议列表>`（逗号或重复参数）、`?format=sbox|sing-box|singbox|mihomo|clash|uri|base64`
-│   │   └── 透明诊断响应头：所有 `/sub/` 成功响应携带 `X-Sub-Client-IP-Family`、`X-Sub-Effective-IPv6`、`X-Sub-Effective-IP-Mode`、`Vary` 与 `Cache-Control: no-store`；Mihomo YAML 首行注入 `# sing-box-aio:` 诊断注释
+│   │   └── 透明诊断响应头：所有 `/sub/` 成功响应携带 `X-Sub-Client-IP-Family`、`X-Sub-Effective-IPv6`、`X-Sub-Effective-IP-Mode`、`Vary` 与 `Cache-Control: no-store`；Mihomo YAML 顶部注入 `# sing-box-aio:` 诊断注释与客户端 IPv6 开关指引
 │   ├── GitLab 私有仓库推送（支持多机分分支隔离，固定补齐 `sing-box-v4.json`、`mihomo-v4.yaml`、`sub-v4.txt`、`links-v4.txt` 纯 IPv4 静态产物，输出 Raw 私有订阅直链与二维码）
 │   └── Telegram Bot 推送与告警（订阅链接、超长配置切片、自定义附言、变更回执与证书到期/同步异常告警）
 │

@@ -381,7 +381,7 @@ func TestHelpSpecsV040Alignment(t *testing.T) {
 		helpProtocols:    {"Brutal", "ProtoResetAll", "CDN", "端口占用"},
 		helpCerts:        {"ValidateCertTag", "NotBefore", "fail-closed", "Path-Style", "copy", "reference", "sub-server"},
 		helpRouting:      {"n", "both", "server", "client", "OR", "Cloudflared", "ClientIPv6", "?ipv6="},
-		helpSubscription: {"v", "设备模式", "?ipv6=", "?ip_mode=", "?proto=", "?format=", "/singbox.json", "复制当前内容", "-v4"},
+		helpSubscription: {"v", "设备模式", "?ipv6=", "?ip_mode=", "?proto=", "?format=", "/singbox.json", "复制当前内容", "-v4", "Clash Verge Rev", "防黑洞"},
 		helpCore:         {"sync-firewall", "nftables", "CoreUpgrade", "Uninstall --purge", "dashboard/", "r", "sbaio core logs -f"},
 	}
 
