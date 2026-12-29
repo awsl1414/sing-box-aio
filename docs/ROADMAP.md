@@ -49,6 +49,7 @@
 | **双端协议 UoT v2、DNS 零泄漏与 TUN 私网排除** | 已完成 | `sing-box` `NaiveProxy` 与双端 `ShadowTLS v3 + SS2022` 补齐 UDP over TCP v2；`sing-box` DNS 消除海外域名 `HTTPS`/`SOA` 等非 `A`/`AAAA` 泄漏与投毒并对称纳入 `full` 预设国内子集；`tun-in` 排除安全私网与组网网段避开 TUN/FakeIP 冲突；精简 ECH 冗余 `query_server_name` | `b44-client-protocol-dns-tun-fixes` |
 | **全仓架构深度治理与按设备 IPv6 订阅** | 已完成 | 订阅支持按设备 `?ipv6=false|true` 覆写、修复 Mihomo `fake-ip-range` (`198.18.0.1/16`) 与补齐零 MMDB `sniffer`、`sing-box` 纯 IPv4 阻断 `AAAA` 及 `eval-local` 私网直连；根治全仓 16 项 P0 与 50+ 项 P1/P2（`buildMatchRule` OR 语义、WARP `:0` 端口、Hy2 上下行方向、CDN 零源站钉扎、状态 `flock` 与递归脱敏、防火墙/Alpine BusyBox 定时任务、`subserver` 与 `selfupdate` 原子安全、TUI 实时 `*Model` 回调/读写锁/纯 `View()` 重写、CLI 流式 `core logs -f` 与 `sbaio` 补全、OpenSpec 与文档全量同步） | 全仓深度审计整改（`v0.3.0`） |
 | **自适应 IPv4/IPv6 订阅与全 6 页 TUI 深度优化** | 已完成 | `state.json` 升级三态 `client_ipv6` 与四态 `output_ip_mode`（默认 `auto`）及双栈 `:<port>` 默认监听；`sub-server` 移除历史参数别名、补齐源 IP 协议栈识别/全格式缓存约束/诊断响应头与 Mihomo YAML 顶部注释；GitLab 固定补齐 `*-v4.*` 静态产物；`Service.Status()` 接入 `nftables` `policy drop` 短超时告警；CLI 升级 `--ipv6`/`--ip-mode`；TUI 落地跨页持久告警原语、全 6 页交互优化（Tab 2 端口冲突恢复菜单、Tab 4 动态合法出口、Tab 5 `v` 键四档模式五处联动、Tab 6 `pin` 升级自动重启回滚）及全页面零跳变防抖打磨（等尺寸锁版本 QR、底栏通知槽、120 列侧栏稳定分栏、等宽按钮与定高弹窗/帮助） | 自适应订阅与全 6 页 TUI 深度优化（`v0.4.0`） |
+| **双核场景策略分组与 Mihomo IPv6 防黑洞兜底** | 已完成 | 双核客户端 `⚡ 自动选择*` 统一收紧至 `tolerance: 50` / `3m` 实测低延迟切换，TCP 与 UDP/QUIC 并存时按需生成 `🛡️ 稳定 TCP`（抗限速/禁 UDP 稳态）与 `🚄 高速吞吐`（Mihomo `fallback` 末尾挂 `🛡️ 稳定 TCP` 自动兜底，sing-box `urltest` `tolerance: 500`）；纯 IPv4 Mihomo 在 `RULE-SET,cnip` 前自动注入国内裸 IPv6 快失败防黑洞规则，免疫 Clash Verge Rev 全局 `IPv6` 开关强行覆写，并同步补齐订阅注释、TUI `F1`/表单、CLI 与文档指引 | 场景化策略分组与客户端防黑洞（`v0.4.1`） |
 
 ---
 
@@ -56,7 +57,7 @@
 
 保持务实克制，优先围绕真实部署稳定性与用户反馈推进：
 
-1. **正式版持续演进（`v0.1.0` → `v0.1.1` → `v0.2.0` → `v0.2.1` → `v0.2.2` → `v0.3.0` → `v0.4.0`）**：通过 GitHub Actions Release 流水线持续交付 `linux/amd64` 与 `linux/arm64` 静态二进制、SHA-256 校验和与一键安装脚本，并支持 `sbaio self-update` 原生自更新。
+1. **正式版持续演进（`v0.1.0` → `v0.1.1` → `v0.2.0` → `v0.2.1` → `v0.2.2` → `v0.3.0` → `v0.4.0` → `v0.4.1`）**：通过 GitHub Actions Release 流水线持续交付 `linux/amd64` 与 `linux/arm64` 静态二进制、SHA-256 校验和与一键安装脚本，并支持 `sbaio self-update` 原生自更新。
 2. **多发行版实机回归矩阵**：在 Debian / Ubuntu / RHEL 系 / Alpine（`amd64` 与 `arm64`）实机上持续回归安装、防火墙隔离、服务热重载与证书同步闭环。
 3. **真实链路反馈驱动调优**：基于跨境实测与 `doctor` 反馈持续优化客户端分流预设、弱网参数引导与故障排障文案。
 4. **按需扩展进阶能力**：如确有需求，再以独立 OpenSpec 提案评估 `Snell`、`Tailscale Exit Node`、`Hysteria2 Realm`、`MASQUE` 等进阶协议或特性。
