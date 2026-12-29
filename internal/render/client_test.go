@@ -1371,12 +1371,12 @@ func TestRenderClientCDNMultiAddresses(t *testing.T) {
 		t.Errorf("single-entry cdn_addresses should keep original tag and use configured address")
 	}
 
-	// 验证 ☁️ CDN 优选 组包含全部 CDN 节点。
+	// 验证 ☁️ CDN 优选 组包含全部 CDN 节点且保持 5m / 150ms 测速策略。
 	autoCDN, ok := sbByTag[ClientGroupAutoCDN]
 	if !ok {
 		t.Fatalf("expected %q urltest outbound", ClientGroupAutoCDN)
 	}
-	if autoCDN["type"] != "urltest" || autoCDN["idle_timeout"] != "30m" || autoCDN["tolerance"] != float64(150) {
+	if autoCDN["type"] != "urltest" || autoCDN["interval"] != CDNURLTestIntervalSB || autoCDN["idle_timeout"] != "30m" || autoCDN["tolerance"] != float64(CDNURLTestTolerance) {
 		t.Errorf("unexpected %s config: %+v", ClientGroupAutoCDN, autoCDN)
 	}
 	cdnMembers := autoCDN["outbounds"].([]any)
@@ -1444,8 +1444,18 @@ func TestRenderClientDualStackGroupsAndAntiMisselection(t *testing.T) {
 			t.Fatalf("sing-box must NEVER emit nonexistent outbound type \"fallback\": %+v", m)
 		}
 		if m["type"] == "urltest" {
-			if m["idle_timeout"] != "30m" || m["tolerance"] != float64(150) {
-				t.Errorf("urltest %v must set idle_timeout=30m & tolerance=150, got %+v", m["tag"], m)
+			wantInterval := AutoURLTestIntervalSB
+			wantTol := float64(AutoURLTestTolerance)
+			switch m["tag"] {
+			case ClientGroupHighSpeed:
+				wantInterval = HighSpeedURLTestIntervalSB
+				wantTol = float64(HighSpeedURLTestToleranceSB)
+			case ClientGroupAutoCDN:
+				wantInterval = CDNURLTestIntervalSB
+				wantTol = float64(CDNURLTestTolerance)
+			}
+			if m["interval"] != wantInterval || m["idle_timeout"] != "30m" || m["tolerance"] != wantTol {
+				t.Errorf("urltest %v must set interval=%s idle_timeout=30m tolerance=%v, got %+v", m["tag"], wantInterval, wantTol, m)
 			}
 		}
 		byTag[m["tag"].(string)] = m
@@ -1454,7 +1464,7 @@ func TestRenderClientDualStackGroupsAndAntiMisselection(t *testing.T) {
 	for _, want := range []string{
 		"sg01-vless-reality-v4", "sg01-vless-reality-v6",
 		"sg01-hysteria2-v4", "sg01-hysteria2-v6",
-		ClientGroupAutoV4, ClientGroupAutoV6, ClientGroupAutoCDN,
+		ClientGroupAutoV4, ClientGroupAutoV6, ClientGroupStableTCP, ClientGroupHighSpeed, ClientGroupAutoCDN,
 		ClientGroupProxy, ClientGroupFinal, ClientGroupDirect,
 	} {
 		if _, ok := byTag[want]; !ok {
@@ -1462,13 +1472,18 @@ func TestRenderClientDualStackGroupsAndAntiMisselection(t *testing.T) {
 		}
 	}
 
-	// 主 selector 必须以 ⚡ 自动选择 (IPv4)、⚡ 自动选择 (IPv6)、☁️ CDN 优选 开头，默认 IPv4 测速组。
+	// 主 selector 必须以 ⚡ 自动选择 (IPv4)、⚡ 自动选择 (IPv6)、🛡️ 稳定 TCP、🚄 高速吞吐、☁️ CDN 优选 开头，默认 IPv4 测速组。
 	proxySel := byTag[ClientGroupProxy]
 	if proxySel["default"] != ClientGroupAutoV4 {
 		t.Errorf("%s default = %v, want %s", ClientGroupProxy, proxySel["default"], ClientGroupAutoV4)
 	}
 	proxyMembers := proxySel["outbounds"].([]any)
-	if len(proxyMembers) < 3 || proxyMembers[0] != ClientGroupAutoV4 || proxyMembers[1] != ClientGroupAutoV6 || proxyMembers[2] != ClientGroupAutoCDN {
+	if len(proxyMembers) < 5 ||
+		proxyMembers[0] != ClientGroupAutoV4 ||
+		proxyMembers[1] != ClientGroupAutoV6 ||
+		proxyMembers[2] != ClientGroupStableTCP ||
+		proxyMembers[3] != ClientGroupHighSpeed ||
+		proxyMembers[4] != ClientGroupAutoCDN {
 		t.Errorf("unexpected %s selector order: %+v", ClientGroupProxy, proxyMembers)
 	}
 
@@ -1506,7 +1521,7 @@ func TestRenderClientDualStackGroupsAndAntiMisselection(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{ClientGroupProxy, ClientGroupAutoV4, ClientGroupAutoV6, ClientGroupAutoCDN, ClientGroupFallback, ClientGroupDirect, ClientGroupFinal} {
+	for _, want := range []string{ClientGroupProxy, ClientGroupAutoV4, ClientGroupAutoV6, ClientGroupStableTCP, ClientGroupHighSpeed, ClientGroupAutoCDN, ClientGroupFallback, ClientGroupDirect, ClientGroupFinal} {
 		if !mhGroupSet[want] {
 			t.Errorf("missing expected dual-stack mihomo group %q", want)
 		}
@@ -1733,6 +1748,10 @@ func TestClientGroupDisplayNamesAndFullPresetGroups(t *testing.T) {
 		{"auto-v4", "⚡ 自动选择 (IPv4)"},
 		{"auto_v6", "⚡ 自动选择 (IPv6)"},
 		{"auto-v6", "⚡ 自动选择 (IPv6)"},
+		{"stable_tcp", "🛡️ 稳定 TCP"},
+		{"stable-tcp", "🛡️ 稳定 TCP"},
+		{"high_speed", "🚄 高速吞吐"},
+		{"high-speed", "🚄 高速吞吐"},
 		{"auto_cdn", "☁️ CDN 优选"},
 		{"auto-cdn", "☁️ CDN 优选"},
 		{"fallback", "🔄 故障转移"},
@@ -1779,7 +1798,7 @@ func TestClientGroupDisplayNamesAndFullPresetGroups(t *testing.T) {
 		mhGroupNames = append(mhGroupNames, rawG.(map[string]any)["name"].(string))
 	}
 	wantMHGroups := []string{
-		"🚀 节点选择", "⚡ 自动选择", "☁️ CDN 优选", "🔄 故障转移",
+		"🚀 节点选择", "⚡ 自动选择", "🛡️ 稳定 TCP", "🚄 高速吞吐", "☁️ CDN 优选", "🔄 故障转移",
 		"🤖 AI 服务", "🎬 Netflix", "🏰 Disney+", "📹 YouTube", "🎬 流媒体", "✈️ Telegram", "🎮 游戏平台",
 		"🎯 国内直连", "🐟 漏网之鱼", "🛑 广告拦截",
 	}
@@ -1801,7 +1820,7 @@ func TestClientGroupDisplayNamesAndFullPresetGroups(t *testing.T) {
 		}
 	}
 	wantSBGroups := []string{
-		"🚀 节点选择", "⚡ 自动选择", "☁️ CDN 优选",
+		"🚀 节点选择", "⚡ 自动选择", "🛡️ 稳定 TCP", "🚄 高速吞吐", "☁️ CDN 优选",
 		"🤖 AI 服务", "🎬 Netflix", "🏰 Disney+", "📹 YouTube", "🎬 流媒体", "✈️ Telegram", "🎮 游戏平台",
 		"🐟 漏网之鱼", "🎯 国内直连",
 	}
@@ -3017,4 +3036,357 @@ func toStringSliceForTest(in []any) []string {
 		}
 	}
 	return out
+}
+
+func TestClientCapabilityGroupsDualCore(t *testing.T) {
+	newMixedState := func(t *testing.T, outputIPMode string, naiveQUIC bool) *state.State {
+		t.Helper()
+		st := makeFullClientTestState(t)
+		st.Server.OutputIPMode = outputIPMode
+		// 关闭 gecko 以便 Mihomo 同样输出 Hysteria2 完整高速 UDP 顺序。
+		st.Protocols.Hysteria2.Obfs.Type = ""
+		st.Protocols.Hysteria2.Obfs.Password = ""
+		st.Protocols.TUICv5.ExtraPorts = nil
+		st.Protocols.Naive.QUIC = naiveQUIC
+		st.Routing.ClientProfile.Preset = "full"
+		return st
+	}
+
+	cases := []struct {
+		name              string
+		setup             func(t *testing.T) *state.State
+		opts              ClientRenderOptions
+		wantCapGroups     bool
+		wantAutoTag       string
+		wantAutoDual      bool
+		wantStableTCP     []string
+		wantSBHighSpeed   []string
+		wantMHHighSpeed   []string
+		wantCDNGroup      bool
+		wantMHFallbackV46 bool
+	}{
+		{
+			name: "single_stack_mixed_naive_quic",
+			setup: func(t *testing.T) *state.State {
+				return newMixedState(t, "v4", true)
+			},
+			wantCapGroups: true,
+			wantAutoTag:   ClientGroupAuto,
+			wantStableTCP: []string{"sg01-vless-reality", "sg01-anytls", "sg01-shadowtls-ss2022"},
+			wantSBHighSpeed: []string{
+				"sg01-hysteria2", "sg01-tuic-v5", "sg01-naive",
+			},
+			wantMHHighSpeed: []string{
+				"sg01-hysteria2", "sg01-tuic-v5", "sg01-naive", ClientGroupStableTCP,
+			},
+			wantCDNGroup: true,
+		},
+		{
+			name: "single_stack_mixed_naive_https",
+			setup: func(t *testing.T) *state.State {
+				return newMixedState(t, "v4", false)
+			},
+			wantCapGroups: true,
+			wantAutoTag:   ClientGroupAuto,
+			wantStableTCP: []string{"sg01-vless-reality", "sg01-anytls", "sg01-naive", "sg01-shadowtls-ss2022"},
+			wantSBHighSpeed: []string{
+				"sg01-hysteria2", "sg01-tuic-v5",
+			},
+			wantMHHighSpeed: []string{
+				"sg01-hysteria2", "sg01-tuic-v5", ClientGroupStableTCP,
+			},
+			wantCDNGroup: true,
+		},
+		{
+			name: "dual_stack_mixed_naive_quic",
+			setup: func(t *testing.T) *state.State {
+				return newMixedState(t, "both", true)
+			},
+			wantCapGroups: true,
+			wantAutoDual:  true,
+			wantStableTCP: []string{
+				"sg01-vless-reality-v4", "sg01-vless-reality-v6",
+				"sg01-anytls-v4", "sg01-anytls-v6",
+				"sg01-shadowtls-ss2022-v4", "sg01-shadowtls-ss2022-v6",
+			},
+			wantSBHighSpeed: []string{
+				"sg01-hysteria2-v4", "sg01-hysteria2-v6",
+				"sg01-tuic-v5-v4", "sg01-tuic-v5-v6",
+				"sg01-naive-v4", "sg01-naive-v6",
+			},
+			wantMHHighSpeed: []string{
+				"sg01-hysteria2-v4", "sg01-hysteria2-v6",
+				"sg01-tuic-v5-v4", "sg01-tuic-v5-v6",
+				"sg01-naive-v4", "sg01-naive-v6",
+				ClientGroupStableTCP,
+			},
+			wantCDNGroup:      true,
+			wantMHFallbackV46: true,
+		},
+		{
+			name: "dual_stack_mixed_naive_https",
+			setup: func(t *testing.T) *state.State {
+				return newMixedState(t, "both", false)
+			},
+			wantCapGroups: true,
+			wantAutoDual:  true,
+			wantStableTCP: []string{
+				"sg01-vless-reality-v4", "sg01-vless-reality-v6",
+				"sg01-anytls-v4", "sg01-anytls-v6",
+				"sg01-naive-v4", "sg01-naive-v6",
+				"sg01-shadowtls-ss2022-v4", "sg01-shadowtls-ss2022-v6",
+			},
+			wantSBHighSpeed: []string{
+				"sg01-hysteria2-v4", "sg01-hysteria2-v6",
+				"sg01-tuic-v5-v4", "sg01-tuic-v5-v6",
+			},
+			wantMHHighSpeed: []string{
+				"sg01-hysteria2-v4", "sg01-hysteria2-v6",
+				"sg01-tuic-v5-v4", "sg01-tuic-v5-v6",
+				ClientGroupStableTCP,
+			},
+			wantCDNGroup:      true,
+			wantMHFallbackV46: true,
+		},
+		{
+			name: "only_tcp_omits_capability_groups",
+			setup: func(t *testing.T) *state.State {
+				return newMixedState(t, "v4", false)
+			},
+			opts:          ClientRenderOptions{Protocols: []string{"vless_reality", "anytls", "naive", "shadowtls_ss2022"}},
+			wantCapGroups: false,
+			wantAutoTag:   ClientGroupAuto,
+		},
+		{
+			name: "only_udp_omits_capability_groups",
+			setup: func(t *testing.T) *state.State {
+				return newMixedState(t, "v4", true)
+			},
+			opts:          ClientRenderOptions{Protocols: []string{"hysteria2", "tuic_v5", "naive"}},
+			wantCapGroups: false,
+			wantAutoTag:   ClientGroupAuto,
+		},
+		{
+			name: "tcp_plus_cdn_without_udp_omits_capability_groups",
+			setup: func(t *testing.T) *state.State {
+				return newMixedState(t, "v4", false)
+			},
+			opts:          ClientRenderOptions{Protocols: []string{"vless_reality", "vmess_ws", "cloudflared"}},
+			wantCapGroups: false,
+			wantAutoTag:   ClientGroupAuto,
+			wantCDNGroup:  true,
+		},
+		{
+			name: "only_cdn_omits_capability_groups",
+			setup: func(t *testing.T) *state.State {
+				return newMixedState(t, "v4", true)
+			},
+			opts:          ClientRenderOptions{Protocols: []string{"vmess_ws", "vless_httpupgrade_ech", "cloudflared"}},
+			wantCapGroups: false,
+			wantAutoTag:   ClientGroupAuto,
+			wantCDNGroup:  true,
+		},
+	}
+
+	serviceGroups := []string{
+		ClientGroupAI, ClientGroupMedia, ClientGroupYouTube,
+		ClientGroupNetflix, ClientGroupDisney, ClientGroupTelegram, ClientGroupGames,
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := tc.setup(t)
+
+			// 1. Mihomo 校验。
+			mhRaw, err := RenderClientMihomo(st, tc.opts)
+			if err != nil {
+				t.Fatalf("RenderClientMihomo: %v", err)
+			}
+			var mh map[string]any
+			if err := yaml.Unmarshal(mhRaw, &mh); err != nil {
+				t.Fatalf("yaml.Unmarshal mihomo: %v\n%s", err, string(mhRaw))
+			}
+			assertMihomoNoDanglingRefs(t, mh)
+
+			mhGroups := map[string]map[string]any{}
+			for _, rawG := range mh["proxy-groups"].([]any) {
+				gm := rawG.(map[string]any)
+				name := gm["name"].(string)
+				mhGroups[name] = gm
+				if strings.HasPrefix(name, ClientGroupStableTCP+" ") || strings.HasPrefix(name, ClientGroupHighSpeed+" ") {
+					t.Errorf("capability group must not split by IP stack in mihomo: %q", name)
+				}
+			}
+
+			if tc.wantAutoDual {
+				for _, autoTag := range []string{ClientGroupAutoV4, ClientGroupAutoV6} {
+					g := mhGroups[autoTag]
+					if g == nil || g["type"] != "url-test" || g["interval"] != AutoURLTestIntervalSec || g["tolerance"] != AutoURLTestTolerance {
+						t.Errorf("mihomo %s unexpected: %+v", autoTag, g)
+					}
+				}
+			} else {
+				g := mhGroups[tc.wantAutoTag]
+				if g == nil || g["type"] != "url-test" || g["interval"] != AutoURLTestIntervalSec || g["tolerance"] != AutoURLTestTolerance {
+					t.Errorf("mihomo %s unexpected: %+v", tc.wantAutoTag, g)
+				}
+			}
+
+			_, hasMHStable := mhGroups[ClientGroupStableTCP]
+			_, hasMHHigh := mhGroups[ClientGroupHighSpeed]
+			if hasMHStable != tc.wantCapGroups || hasMHHigh != tc.wantCapGroups {
+				t.Fatalf("mihomo capability groups present=(stable:%v high:%v), want %v", hasMHStable, hasMHHigh, tc.wantCapGroups)
+			}
+
+			if tc.wantCapGroups {
+				stable := mhGroups[ClientGroupStableTCP]
+				if stable["type"] != "url-test" || stable["interval"] != AutoURLTestIntervalSec || stable["tolerance"] != AutoURLTestTolerance || stable["url"] != DefaultURLTestURL {
+					t.Errorf("mihomo %s unexpected params: %+v", ClientGroupStableTCP, stable)
+				}
+				if got := toStringSliceForTest(asAnySlice(stable["proxies"])); !slices.Equal(got, tc.wantStableTCP) {
+					t.Errorf("mihomo %s proxies = %v, want %v", ClientGroupStableTCP, got, tc.wantStableTCP)
+				}
+
+				high := mhGroups[ClientGroupHighSpeed]
+				if high["type"] != "fallback" || high["interval"] != HighSpeedFallbackIntervalSec || high["url"] != DefaultURLTestURL {
+					t.Errorf("mihomo %s unexpected params: %+v", ClientGroupHighSpeed, high)
+				}
+				if _, hasTol := high["tolerance"]; hasTol {
+					t.Errorf("mihomo fallback group %s must omit tolerance: %+v", ClientGroupHighSpeed, high)
+				}
+				if got := toStringSliceForTest(asAnySlice(high["proxies"])); !slices.Equal(got, tc.wantMHHighSpeed) {
+					t.Errorf("mihomo %s proxies = %v, want %v", ClientGroupHighSpeed, got, tc.wantMHHighSpeed)
+				}
+
+				// 验证全部业务组默认指向 🚀 节点选择 且包含 🛡️ 稳定 TCP 与 🚄 高速吞吐。
+				for _, sg := range serviceGroups {
+					g := mhGroups[sg]
+					if g == nil {
+						t.Fatalf("mihomo missing service group %q", sg)
+					}
+					members := toStringSliceForTest(asAnySlice(g["proxies"]))
+					if len(members) == 0 || members[0] != ClientGroupProxy {
+						t.Errorf("mihomo %s default member = %v, want %q", sg, members, ClientGroupProxy)
+					}
+					if !slices.Contains(members, ClientGroupStableTCP) || !slices.Contains(members, ClientGroupHighSpeed) {
+						t.Errorf("mihomo %s missing capability groups: %v", sg, members)
+					}
+				}
+				finalMembers := toStringSliceForTest(asAnySlice(mhGroups[ClientGroupFinal]["proxies"]))
+				if !slices.Contains(finalMembers, ClientGroupStableTCP) || !slices.Contains(finalMembers, ClientGroupHighSpeed) {
+					t.Errorf("mihomo %s missing capability groups: %v", ClientGroupFinal, finalMembers)
+				}
+			}
+
+			if tc.wantCDNGroup {
+				cdnG := mhGroups[ClientGroupAutoCDN]
+				if cdnG == nil || cdnG["type"] != "url-test" || cdnG["interval"] != CDNURLTestIntervalSec || cdnG["tolerance"] != CDNURLTestTolerance {
+					t.Errorf("mihomo %s unexpected: %+v", ClientGroupAutoCDN, cdnG)
+				}
+			}
+
+			fb := mhGroups[ClientGroupFallback]
+			if fb == nil || fb["type"] != "fallback" || fb["interval"] != HighSpeedFallbackIntervalSec {
+				t.Errorf("mihomo %s unexpected: %+v", ClientGroupFallback, fb)
+			}
+			if tc.wantMHFallbackV46 {
+				fbMembers := toStringSliceForTest(asAnySlice(fb["proxies"]))
+				firstV6 := slices.IndexFunc(fbMembers, func(s string) bool { return strings.HasSuffix(s, "-v6") })
+				if firstV6 <= 0 {
+					t.Fatalf("mihomo %s expected v4/CDN before v6: %v", ClientGroupFallback, fbMembers)
+				}
+				for _, m := range fbMembers[firstV6:] {
+					if !strings.HasSuffix(m, "-v6") {
+						t.Errorf("mihomo %s non-v6 node %q after v6: %v", ClientGroupFallback, m, fbMembers)
+					}
+				}
+			}
+
+			// 2. sing-box 1.14+ 校验。
+			sbRaw, err := RenderClientSingBox(st, tc.opts)
+			if err != nil {
+				t.Fatalf("RenderClientSingBox: %v", err)
+			}
+			sbDoc := assertClientSingBoxZeroDeprecation(t, sbRaw)
+
+			sbByTag := map[string]map[string]any{}
+			for _, item := range sbDoc["outbounds"].([]any) {
+				m := item.(map[string]any)
+				tag := m["tag"].(string)
+				if m["type"] == "fallback" {
+					t.Fatalf("sing-box must never emit fallback outbound: %+v", m)
+				}
+				if strings.HasPrefix(tag, ClientGroupStableTCP+" ") || strings.HasPrefix(tag, ClientGroupHighSpeed+" ") {
+					t.Errorf("capability group must not split by IP stack in sing-box: %q", tag)
+				}
+				sbByTag[tag] = m
+			}
+
+			if tc.wantAutoDual {
+				for _, autoTag := range []string{ClientGroupAutoV4, ClientGroupAutoV6} {
+					g := sbByTag[autoTag]
+					if g == nil || g["type"] != "urltest" || g["interval"] != AutoURLTestIntervalSB || g["idle_timeout"] != "30m" || g["tolerance"] != float64(AutoURLTestTolerance) {
+						t.Errorf("sing-box %s unexpected: %+v", autoTag, g)
+					}
+				}
+				if sbByTag[ClientGroupProxy]["default"] != ClientGroupAutoV4 {
+					t.Errorf("sing-box %s default = %v, want %q", ClientGroupProxy, sbByTag[ClientGroupProxy]["default"], ClientGroupAutoV4)
+				}
+			} else {
+				g := sbByTag[tc.wantAutoTag]
+				if g == nil || g["type"] != "urltest" || g["interval"] != AutoURLTestIntervalSB || g["idle_timeout"] != "30m" || g["tolerance"] != float64(AutoURLTestTolerance) {
+					t.Errorf("sing-box %s unexpected: %+v", tc.wantAutoTag, g)
+				}
+				if sbByTag[ClientGroupProxy]["default"] != ClientGroupAuto {
+					t.Errorf("sing-box %s default = %v, want %q", ClientGroupProxy, sbByTag[ClientGroupProxy]["default"], ClientGroupAuto)
+				}
+			}
+
+			_, hasSBStable := sbByTag[ClientGroupStableTCP]
+			_, hasSBHigh := sbByTag[ClientGroupHighSpeed]
+			if hasSBStable != tc.wantCapGroups || hasSBHigh != tc.wantCapGroups {
+				t.Fatalf("sing-box capability groups present=(stable:%v high:%v), want %v", hasSBStable, hasSBHigh, tc.wantCapGroups)
+			}
+
+			if tc.wantCapGroups {
+				stable := sbByTag[ClientGroupStableTCP]
+				if stable["type"] != "urltest" || stable["interval"] != AutoURLTestIntervalSB || stable["idle_timeout"] != "30m" || stable["tolerance"] != float64(AutoURLTestTolerance) || stable["url"] != DefaultURLTestURL {
+					t.Errorf("sing-box %s unexpected params: %+v", ClientGroupStableTCP, stable)
+				}
+				if got := toStringSliceForTest(asAnySlice(stable["outbounds"])); !slices.Equal(got, tc.wantStableTCP) {
+					t.Errorf("sing-box %s outbounds = %v, want %v", ClientGroupStableTCP, got, tc.wantStableTCP)
+				}
+
+				high := sbByTag[ClientGroupHighSpeed]
+				if high["type"] != "urltest" || high["interval"] != HighSpeedURLTestIntervalSB || high["idle_timeout"] != "30m" || high["tolerance"] != float64(HighSpeedURLTestToleranceSB) || high["url"] != DefaultURLTestURL {
+					t.Errorf("sing-box %s unexpected params: %+v", ClientGroupHighSpeed, high)
+				}
+				gotHigh := toStringSliceForTest(asAnySlice(high["outbounds"]))
+				if !slices.Equal(gotHigh, tc.wantSBHighSpeed) {
+					t.Errorf("sing-box %s outbounds = %v, want %v", ClientGroupHighSpeed, gotHigh, tc.wantSBHighSpeed)
+				}
+				if slices.Contains(gotHigh, ClientGroupStableTCP) {
+					t.Errorf("sing-box %s must stay pure UDP without %q: %v", ClientGroupHighSpeed, ClientGroupStableTCP, gotHigh)
+				}
+
+				for _, sg := range serviceGroups {
+					g := sbByTag[sg]
+					if g == nil || g["default"] != ClientGroupProxy {
+						t.Errorf("sing-box %s unexpected default: %+v", sg, g)
+					}
+					members := toStringSliceForTest(asAnySlice(g["outbounds"]))
+					if !slices.Contains(members, ClientGroupStableTCP) || !slices.Contains(members, ClientGroupHighSpeed) {
+						t.Errorf("sing-box %s missing capability groups: %v", sg, members)
+					}
+				}
+			}
+
+			if tc.wantCDNGroup {
+				cdnG := sbByTag[ClientGroupAutoCDN]
+				if cdnG == nil || cdnG["type"] != "urltest" || cdnG["interval"] != CDNURLTestIntervalSB || cdnG["idle_timeout"] != "30m" || cdnG["tolerance"] != float64(CDNURLTestTolerance) {
+					t.Errorf("sing-box %s unexpected: %+v", ClientGroupAutoCDN, cdnG)
+				}
+			}
+		})
+	}
 }

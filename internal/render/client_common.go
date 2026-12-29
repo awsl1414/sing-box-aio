@@ -26,22 +26,39 @@ const (
 	ClientFakeIPRulesetTag = "fakeip-filter"
 
 	// 客户端策略分组与直连/拦截出站统一展示名称（Mihomo 与 sing-box 单一事实源）。
-	ClientGroupProxy    = "🚀 节点选择"
-	ClientGroupAuto     = "⚡ 自动选择"
-	ClientGroupAutoV4   = "⚡ 自动选择 (IPv4)"
-	ClientGroupAutoV6   = "⚡ 自动选择 (IPv6)"
-	ClientGroupAutoCDN  = "☁️ CDN 优选"
-	ClientGroupFallback = "🔄 故障转移"
-	ClientGroupAI       = "🤖 AI 服务"
-	ClientGroupMedia    = "🎬 流媒体"
-	ClientGroupYouTube  = "📹 YouTube"
-	ClientGroupNetflix  = "🎬 Netflix"
-	ClientGroupDisney   = "🏰 Disney+"
-	ClientGroupTelegram = "✈️ Telegram"
-	ClientGroupGames    = "🎮 游戏平台"
-	ClientGroupDirect   = "🎯 国内直连"
-	ClientGroupFinal    = "🐟 漏网之鱼"
-	ClientGroupReject   = "🛑 广告拦截"
+	ClientGroupProxy     = "🚀 节点选择"
+	ClientGroupAuto      = "⚡ 自动选择"
+	ClientGroupAutoV4    = "⚡ 自动选择 (IPv4)"
+	ClientGroupAutoV6    = "⚡ 自动选择 (IPv6)"
+	ClientGroupStableTCP = "🛡️ 稳定 TCP"
+	ClientGroupHighSpeed = "🚄 高速吞吐"
+	ClientGroupAutoCDN   = "☁️ CDN 优选"
+	ClientGroupFallback  = "🔄 故障转移"
+	ClientGroupAI        = "🤖 AI 服务"
+	ClientGroupMedia     = "🎬 流媒体"
+	ClientGroupYouTube   = "📹 YouTube"
+	ClientGroupNetflix   = "🎬 Netflix"
+	ClientGroupDisney    = "🏰 Disney+"
+	ClientGroupTelegram  = "✈️ Telegram"
+	ClientGroupGames     = "🎮 游戏平台"
+	ClientGroupDirect    = "🎯 国内直连"
+	ClientGroupFinal     = "🐟 漏网之鱼"
+	ClientGroupReject    = "🛑 广告拦截"
+
+	// 节点传输分类常量（直连 TCP 与直连高速 UDP/QUIC 池）。
+	clientTransportTCP = "tcp"
+	clientTransportUDP = "udp"
+
+	// 双核统一测速策略常量（兼顾优质低丢包线路与拥塞弱网线路，Mihomo 与 sing-box 唯一真相源）。
+	AutoURLTestIntervalSec       = 180
+	AutoURLTestIntervalSB        = "3m"
+	AutoURLTestTolerance         = 50
+	HighSpeedFallbackIntervalSec = 300
+	HighSpeedURLTestIntervalSB   = "5m"
+	HighSpeedURLTestToleranceSB  = 500
+	CDNURLTestIntervalSec        = 300
+	CDNURLTestIntervalSB         = "5m"
+	CDNURLTestTolerance          = 150
 )
 
 // clientGroupDisplayName 将内部逻辑分组键映射为统一的中文 + Emoji 客户端展示名称。
@@ -56,6 +73,10 @@ func clientGroupDisplayName(tag string) string {
 		return ClientGroupAutoV4
 	case "auto_v6", "auto-v6":
 		return ClientGroupAutoV6
+	case "stable_tcp", "stable-tcp":
+		return ClientGroupStableTCP
+	case "high_speed", "high-speed":
+		return ClientGroupHighSpeed
 	case "auto_cdn", "auto-cdn":
 		return ClientGroupAutoCDN
 	case "fallback":
@@ -150,9 +171,71 @@ type stackTarget struct {
 }
 
 type clientNodeMeta struct {
-	tag   string
-	stack string
-	isCDN bool
+	tag       string
+	stack     string
+	isCDN     bool
+	proto     string
+	transport string
+}
+
+type clientNodeClassification struct {
+	allTags      []string
+	v4Tags       []string
+	v6Tags       []string
+	cdnTags      []string
+	tcpTags      []string
+	udpTags      []string
+	hasDualStack bool
+}
+
+func (c clientNodeClassification) emitCapabilityGroups() bool {
+	return len(c.tcpTags) > 0 && len(c.udpTags) > 0
+}
+
+func naiveTransport(quic bool) string {
+	if quic {
+		return clientTransportUDP
+	}
+	return clientTransportTCP
+}
+
+func clientTCPProtoRank(proto string) int {
+	switch proto {
+	case "vless_reality":
+		return 0
+	case "anytls":
+		return 1
+	case "naive":
+		return 2
+	case "shadowtls_ss2022":
+		return 3
+	default:
+		return 99
+	}
+}
+
+func clientUDPProtoRank(proto string) int {
+	switch proto {
+	case "hysteria2":
+		return 0
+	case "tuic_v5":
+		return 1
+	case "naive":
+		return 2
+	default:
+		return 99
+	}
+}
+
+func clientStackRank(stack string) int {
+	switch stack {
+	case "v4":
+		return 0
+	case "v6":
+		return 1
+	default:
+		return 2
+	}
 }
 
 // ResolveClientIPv6 解析本次渲染最终生效的客户端 TUN/DNS IPv6 开关。
@@ -285,21 +368,57 @@ func cdnNodeSuffix(base string, idx, total int) string {
 	return fmt.Sprintf("%s-cdn-%d", base, idx+1)
 }
 
-func classifyClientNodes(nodes []clientNodeMeta) (allTags, v4Tags, v6Tags, cdnTags []string, hasDualStack bool) {
-	allTags = make([]string, 0, len(nodes))
+func classifyClientNodes(nodes []clientNodeMeta) clientNodeClassification {
+	c := clientNodeClassification{
+		allTags: make([]string, 0, len(nodes)),
+	}
+	var tcpNodes, udpNodes []clientNodeMeta
 	for _, n := range nodes {
-		allTags = append(allTags, n.tag)
+		c.allTags = append(c.allTags, n.tag)
 		switch {
 		case n.isCDN:
-			cdnTags = append(cdnTags, n.tag)
+			c.cdnTags = append(c.cdnTags, n.tag)
 		case n.stack == "v4":
-			v4Tags = append(v4Tags, n.tag)
+			c.v4Tags = append(c.v4Tags, n.tag)
 		case n.stack == "v6":
-			v6Tags = append(v6Tags, n.tag)
+			c.v6Tags = append(c.v6Tags, n.tag)
+		}
+		if n.isCDN {
+			continue
+		}
+		switch n.transport {
+		case clientTransportTCP:
+			tcpNodes = append(tcpNodes, n)
+		case clientTransportUDP:
+			udpNodes = append(udpNodes, n)
 		}
 	}
-	hasDualStack = len(v4Tags) > 0 && len(v6Tags) > 0
-	return allTags, v4Tags, v6Tags, cdnTags, hasDualStack
+	slices.SortStableFunc(tcpNodes, func(a, b clientNodeMeta) int {
+		if r := clientTCPProtoRank(a.proto) - clientTCPProtoRank(b.proto); r != 0 {
+			return r
+		}
+		return clientStackRank(a.stack) - clientStackRank(b.stack)
+	})
+	slices.SortStableFunc(udpNodes, func(a, b clientNodeMeta) int {
+		if r := clientUDPProtoRank(a.proto) - clientUDPProtoRank(b.proto); r != 0 {
+			return r
+		}
+		return clientStackRank(a.stack) - clientStackRank(b.stack)
+	})
+	if len(tcpNodes) > 0 {
+		c.tcpTags = make([]string, len(tcpNodes))
+		for i, n := range tcpNodes {
+			c.tcpTags[i] = n.tag
+		}
+	}
+	if len(udpNodes) > 0 {
+		c.udpTags = make([]string, len(udpNodes))
+		for i, n := range udpNodes {
+			c.udpTags[i] = n.tag
+		}
+	}
+	c.hasDualStack = len(c.v4Tags) > 0 && len(c.v6Tags) > 0
+	return c
 }
 
 func nodeLabel(st *state.State, opts ClientRenderOptions, suffix string) string {
