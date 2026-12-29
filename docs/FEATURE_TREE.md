@@ -88,8 +88,9 @@ sing-box-aio
 │   │   ├── 极简（minimal）：私网直连、国内直连、代理兜底
 │   │   ├── 均衡推荐（balanced，默认）：增加独立 AI、流媒体与 Telegram 分组
 │   │   ├── 精细全分组（full）：细化拆分 Netflix、Disney+、YouTube、游戏平台及主流大厂直连
-│   │   ├── 统一策略组命名：🚀 节点选择、⚡ 自动选择（含双栈时拆分为 IPv4 / IPv6 独立测速组）、
-│   │   │   ☁️ CDN 优选、🔄 故障转移、🤖 AI 服务、🎬 流媒体、📹 YouTube、🎬 Netflix、🏰 Disney+、
+│   │   ├── 统一策略组命名：🚀 节点选择、⚡ 自动选择（含双栈时拆分为 IPv4 / IPv6 独立测速组，紧容差低延迟优先）、
+│   │   │   ☁️ CDN 优选、🛡️ 稳定 TCP 与 🚄 高速吞吐（直连 TCP 与 UDP/QUIC 并存时按需生成，含 Mihomo 自动 TCP 兜底）、
+│   │   │   🔄 故障转移、🤖 AI 服务、🎬 流媒体、📹 YouTube、🎬 Netflix、🏰 Disney+、
 │   │   │   ✈️ Telegram、🎮 游戏平台、🎯 国内直连、🐟 漏网之鱼、🛑 广告拦截（按需）
 │   │   └── 独立开关（去广告默认关可一键开、默认兜底策略切换、客户端 IPv6 三态 `auto`/`true`/`false` 开关与 FakeIP 防污染过滤）
 │   ├── 服务端多通道出口与出站分流
@@ -102,7 +103,7 @@ sing-box-aio
 │
 ├── 8. 全本地化订阅渲染与多渠道分发
 │   ├── 多格式本地渲染（单协议分享链接、聚合明文/Base64、居中终端二维码、Sing-box 与 Mihomo 现代配置）
-│   ├── 劣质网络客户端优化（双栈节点独立输出、栈隔离自动测速、CDN 多优选节点自动展开）
+│   ├── 线路与弱网策略优化（双栈节点独立输出、紧容差 `⚡ 自动选择` 实测低延迟、按需生成 `🛡️ 稳定 TCP` 抗限速/禁 UDP 稳态与 `🚄 高速吞吐` 大带宽 UDP 锁定及 Mihomo 自动 TCP 兜底、CDN 多优选展开）
 │   ├── 独立 HTTP/TLS 双栈自适应订阅服务（默认双栈监听 `:<port>` + 长令牌鉴权、按 `User-Agent` 协商格式、按来访源 IP 协议栈自动适配 IPv4/双栈 IPv6、自托管规则集分发、支持反代）
 │   │   ├── 查询参数矩阵：`?ipv6=auto|true|false`（支持 `1/0/on/off/yes/no` 简写）、`?ip_mode=auto|v4|v6|both`、`?proto=<协议列表>`（逗号或重复参数）、`?format=sbox|sing-box|singbox|mihomo|clash|uri|base64`
 │   │   └── 透明诊断响应头：所有 `/sub/` 成功响应携带 `X-Sub-Client-IP-Family`、`X-Sub-Effective-IPv6`、`X-Sub-Effective-IP-Mode`、`Vary` 与 `Cache-Control: no-store`；Mihomo YAML 首行注入 `# sing-box-aio:` 诊断注释

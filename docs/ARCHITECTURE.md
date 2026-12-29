@@ -348,7 +348,7 @@ sbaio                                   # TTY 进入 TUI；非 TTY 输出帮助�
 - 以逻辑规则名对称映射 `dustinwin`（默认）/ `metacubex`（缺失条目如 `fakeip-filter` 显式回退至 `dustinwin` 防静默 404）/ `custom` 的 `.srs` 与 `.mrs` 地址。
 - 客户端三档预设统一拆分 `cn`（域名）与 `cnip`（IP）为独立规则组，生效链严格为：`private/privateip` → `custom_rules` → `ads`（若开启）→ 专有服务与国内子集 → `cn` → `proxy` → `cnip` → `final`。
 - 双核客户端 DNS 与规则集引导：`sing-box 1.14+` 省略 `http-client-direct` 的 `detour`（规避空 `direct` detour 运行时崩溃），非 `self-hosted` 镜像默认经 `http-client-proxy` 下载 `.srs`，在 `server.client_ipv6` 解析为 `false` 时通过 `predefined` `NOERROR` 直接阻断非私网 `AAAA` 解析防止纯 IPv4 网卡黑洞，并在 `eval-local` 前将海外域名规则集直走 `dns-fakeip`、在预设 `cnip` 前插入 `action: resolve, server: dns-local`；`Mihomo` 采用无 `fallback-filter` / 无 MMDB 的 DNS 架构（`fake-ip-range: 198.18.0.1/16` 避免 `tun` 拿到 `.0` 网络号、`respect-rules: true` + `direct-nameserver` / `proxy-server-nameserver` + 带 `#🚀 节点选择` 的海外 DoH）并启用零 MMDB 依赖的 `sniffer`（HTTP/TLS/QUIC + 私网/组网 `skip-dst-address`），非 `self-hosted` 规则集设置 `proxy: "🚀 节点选择"`，且仅 `cnip` 省略 `,no-resolve`。
-- 客户端策略分组通过 `internal/render/client_common.go` 的 `ClientGroup*` 常量作为单一事实源，保证 Sing-box 与 Mihomo 展示名称一致。
+- 客户端策略分组以 `internal/render/client_common.go` 为唯一事实源，保证 Sing-box 与 Mihomo 展示名称一致：`⚡ 自动选择`（双栈拆分为 IPv4 / IPv6）与按需生成的 `🛡️ 稳定 TCP` 均采用紧容差 `tolerance: 50`（`interval: 180` / `"3m"`），`☁️ CDN 优选` 采用 `tolerance: 150`（`300` / `"5m"`）；仅在直连 TCP 与 UDP/QUIC 协议并存时生成 `🛡️ 稳定 TCP` 与 `🚄 高速吞吐`（按 `Hysteria2` → `TUIC-v5` → `Naive(QUIC)` 排序，Mihomo 用 `fallback` 并以 `🛡️ 稳定 TCP` 兜底防禁 UDP 断网，Sing-box 用 `tolerance: 500` 的 `urltest` 仅含 UDP 节点），全部业务分流组默认指向 `🚀 节点选择` 并在候选项顶部暴露上述两个场景组供按需锁定。
 - 外部出口 `detour` 链经 `ValidateExternalOutboundDetours` 执行存在性检查与三色 DFS 环路检测，严禁自引用、引用未启用的 `warp` 或任意长度循环。
 
 ### 5.7 并行验证流水线与 CI/Release（`scripts/verify.mjs` & `.github/workflows/`）
