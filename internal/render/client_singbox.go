@@ -240,9 +240,15 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 	var outbounds []map[string]any
 	var nodes []clientNodeMeta
 
-	appendNode := func(tag, stack string, isCDN bool, ob map[string]any) {
+	appendNode := func(tag, stack, proto, transport string, isCDN bool, ob map[string]any) {
 		outbounds = append(outbounds, ob)
-		nodes = append(nodes, clientNodeMeta{tag: tag, stack: stack, isCDN: isCDN})
+		nodes = append(nodes, clientNodeMeta{
+			tag:       tag,
+			stack:     stack,
+			isCDN:     isCDN,
+			proto:     proto,
+			transport: transport,
+		})
 	}
 
 	if cfg := st.Protocols.VLESSReality; cfg.Enabled && allowsProto(filter, "vless_reality") {
@@ -255,7 +261,7 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 			if cfg.ShortID != "" {
 				reality["short_id"] = cfg.ShortID
 			}
-			appendNode(tag, target.stack, false, map[string]any{
+			appendNode(tag, target.stack, "vless_reality", clientTransportTCP, false, map[string]any{
 				"type":        "vless",
 				"tag":         tag,
 				"server":      target.addr,
@@ -317,7 +323,7 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 			} else if cfg.BBRProfile != "" {
 				ob["bbr_profile"] = cfg.BBRProfile
 			}
-			appendNode(tag, target.stack, false, ob)
+			appendNode(tag, target.stack, "hysteria2", clientTransportUDP, false, ob)
 		}
 	}
 
@@ -325,7 +331,7 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 		sni, _, pin := resolveClientCertInfo(st, cfg.CertRef)
 		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
 			tag := nodeLabel(st, opts, "anytls"+target.suffix)
-			appendNode(tag, target.stack, false, map[string]any{
+			appendNode(tag, target.stack, "anytls", clientTransportTCP, false, map[string]any{
 				"type":        "anytls",
 				"tag":         tag,
 				"server":      target.addr,
@@ -354,10 +360,10 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 				}
 			}
 			primaryTag := nodeLabel(st, opts, "tuic-v5"+target.suffix)
-			appendNode(primaryTag, target.stack, false, makeTUIC(primaryTag, cfg.Port))
+			appendNode(primaryTag, target.stack, "tuic_v5", clientTransportUDP, false, makeTUIC(primaryTag, cfg.Port))
 			for _, ep := range cfg.ExtraPorts {
 				extraTag := nodeLabel(st, opts, fmt.Sprintf("tuic-v5-%d%s", ep, target.suffix))
-				appendNode(extraTag, target.stack, false, makeTUIC(extraTag, ep))
+				appendNode(extraTag, target.stack, "tuic_v5", clientTransportUDP, false, makeTUIC(extraTag, ep))
 			}
 		}
 	}
@@ -401,12 +407,12 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNHost); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				tag := nodeLabel(st, opts, cdnNodeSuffix("vmess-ws", i, len(cdnAddrs)))
-				appendNode(tag, "", true, makeVMess(tag, addr, true))
+				appendNode(tag, "", "vmess_ws", "", true, makeVMess(tag, addr, true))
 			}
 		} else {
 			for _, target := range resolveClientStackTargets(st, opts, "") {
 				tag := nodeLabel(st, opts, "vmess-ws"+target.suffix)
-				appendNode(tag, target.stack, false, makeVMess(tag, target.addr, false))
+				appendNode(tag, target.stack, "vmess_ws", "", false, makeVMess(tag, target.addr, false))
 			}
 		}
 	}
@@ -415,7 +421,7 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 		sni, _, _ := resolveClientCertInfo(st, cfg.CertRef)
 		for _, target := range resolveClientStackTargets(st, opts, "") {
 			tag := nodeLabel(st, opts, "naive"+target.suffix)
-			appendNode(tag, target.stack, false, map[string]any{
+			appendNode(tag, target.stack, "naive", naiveTransport(cfg.QUIC), false, map[string]any{
 				"type":        "naive",
 				"tag":         tag,
 				"server":      target.addr,
@@ -454,7 +460,7 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 					},
 				},
 			})
-			appendNode(tag, target.stack, false, map[string]any{
+			appendNode(tag, target.stack, "shadowtls_ss2022", clientTransportTCP, false, map[string]any{
 				"type":     "shadowsocks",
 				"tag":      tag,
 				"method":   cfg.SSMethod,
@@ -514,12 +520,12 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNHost); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				tag := nodeLabel(st, opts, cdnNodeSuffix("vless-hu-ech", i, len(cdnAddrs)))
-				appendNode(tag, "", true, makeHU(tag, addr, true))
+				appendNode(tag, "", "vless_httpupgrade_ech", "", true, makeHU(tag, addr, true))
 			}
 		} else {
 			for _, target := range resolveClientStackTargets(st, opts, "") {
 				tag := nodeLabel(st, opts, "vless-hu-ech"+target.suffix)
-				appendNode(tag, target.stack, false, makeHU(tag, target.addr, false))
+				appendNode(tag, target.stack, "vless_httpupgrade_ech", "", false, makeHU(tag, target.addr, false))
 			}
 		}
 	}
@@ -579,7 +585,7 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 						"tls": tls,
 					}
 				}
-				appendNode(tag, "", true, ob)
+				appendNode(tag, "", "cloudflared", "", true, ob)
 			}
 		}
 	}
@@ -587,42 +593,47 @@ func buildClientSingBoxNodeOutbounds(st *state.State, opts ClientRenderOptions, 
 	return outbounds, nodes
 }
 
-func makeClientURLTestOutbound(tag string, memberTags []string) map[string]any {
+func makeClientURLTestOutbound(tag string, memberTags []string, interval string, tolerance int) map[string]any {
 	return map[string]any{
 		"type":         "urltest",
 		"tag":          tag,
 		"outbounds":    memberTags,
 		"url":          DefaultURLTestURL,
-		"interval":     "5m",
+		"interval":     interval,
 		"idle_timeout": "30m",
-		"tolerance":    150,
+		"tolerance":    tolerance,
 	}
 }
 
 func buildClientSingBoxOutbounds(st *state.State, nodeOutbounds []map[string]any, nodes []clientNodeMeta) []map[string]any {
-	nodeTags, v4Tags, v6Tags, cdnTags, hasDualStack := classifyClientNodes(nodes)
-	outbounds := make([]map[string]any, 0, len(nodeOutbounds)+12)
+	c := classifyClientNodes(nodes)
+	nodeTags, v4Tags, v6Tags, cdnTags := c.allTags, c.v4Tags, c.v6Tags, c.cdnTags
+	outbounds := make([]map[string]any, 0, len(nodeOutbounds)+14)
 
 	var autoGroupTags []string
 	var autoGroupOutbounds []map[string]any
 	if len(nodeTags) > 0 {
-		if hasDualStack {
+		if c.hasDualStack {
 			autoGroupTags = append(autoGroupTags, ClientGroupAutoV4, ClientGroupAutoV6)
 			autoGroupOutbounds = append(autoGroupOutbounds,
-				makeClientURLTestOutbound(ClientGroupAutoV4, v4Tags),
-				makeClientURLTestOutbound(ClientGroupAutoV6, v6Tags),
+				makeClientURLTestOutbound(ClientGroupAutoV4, v4Tags, AutoURLTestIntervalSB, AutoURLTestTolerance),
+				makeClientURLTestOutbound(ClientGroupAutoV6, v6Tags, AutoURLTestIntervalSB, AutoURLTestTolerance),
 			)
-			if len(cdnTags) > 0 {
-				autoGroupTags = append(autoGroupTags, ClientGroupAutoCDN)
-				autoGroupOutbounds = append(autoGroupOutbounds, makeClientURLTestOutbound(ClientGroupAutoCDN, cdnTags))
-			}
 		} else {
 			autoGroupTags = append(autoGroupTags, ClientGroupAuto)
-			autoGroupOutbounds = append(autoGroupOutbounds, makeClientURLTestOutbound(ClientGroupAuto, nodeTags))
-			if len(cdnTags) > 1 {
-				autoGroupTags = append(autoGroupTags, ClientGroupAutoCDN)
-				autoGroupOutbounds = append(autoGroupOutbounds, makeClientURLTestOutbound(ClientGroupAutoCDN, cdnTags))
-			}
+			autoGroupOutbounds = append(autoGroupOutbounds, makeClientURLTestOutbound(ClientGroupAuto, nodeTags, AutoURLTestIntervalSB, AutoURLTestTolerance))
+		}
+		if c.emitCapabilityGroups() {
+			autoGroupTags = append(autoGroupTags, ClientGroupStableTCP, ClientGroupHighSpeed)
+			autoGroupOutbounds = append(autoGroupOutbounds,
+				makeClientURLTestOutbound(ClientGroupStableTCP, c.tcpTags, AutoURLTestIntervalSB, AutoURLTestTolerance),
+				// 🚄 高速吞吐仅含高速 UDP 节点，避免优质线路 TCP 延迟低 10ms 抢走高速组。
+				makeClientURLTestOutbound(ClientGroupHighSpeed, c.udpTags, HighSpeedURLTestIntervalSB, HighSpeedURLTestToleranceSB),
+			)
+		}
+		if (c.hasDualStack && len(cdnTags) > 0) || (!c.hasDualStack && len(cdnTags) > 1) {
+			autoGroupTags = append(autoGroupTags, ClientGroupAutoCDN)
+			autoGroupOutbounds = append(autoGroupOutbounds, makeClientURLTestOutbound(ClientGroupAutoCDN, cdnTags, CDNURLTestIntervalSB, CDNURLTestTolerance))
 		}
 	}
 

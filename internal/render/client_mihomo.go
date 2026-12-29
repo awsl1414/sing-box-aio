@@ -219,9 +219,15 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 	var proxies []map[string]any
 	var nodes []clientNodeMeta
 
-	appendProxy := func(name, stack string, isCDN bool, p map[string]any) {
+	appendProxy := func(name, stack, proto, transport string, isCDN bool, p map[string]any) {
 		proxies = append(proxies, p)
-		nodes = append(nodes, clientNodeMeta{tag: name, stack: stack, isCDN: isCDN})
+		nodes = append(nodes, clientNodeMeta{
+			tag:       name,
+			stack:     stack,
+			isCDN:     isCDN,
+			proto:     proto,
+			transport: transport,
+		})
 	}
 
 	if cfg := st.Protocols.VLESSReality; cfg.Enabled && allowsProto(filter, "vless_reality") {
@@ -233,7 +239,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 			if cfg.ShortID != "" {
 				ro["short-id"] = cfg.ShortID
 			}
-			appendProxy(name, target.stack, false, map[string]any{
+			appendProxy(name, target.stack, "vless_reality", clientTransportTCP, false, map[string]any{
 				"name":               name,
 				"type":               "vless",
 				"server":             target.addr,
@@ -283,7 +289,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 				p["up"] = fmt.Sprintf("%d Mbps", cfg.UpMbps)
 				p["down"] = fmt.Sprintf("%d Mbps", cfg.DownMbps)
 			}
-			appendProxy(name, target.stack, false, p)
+			appendProxy(name, target.stack, "hysteria2", clientTransportUDP, false, p)
 		}
 	}
 
@@ -305,7 +311,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 			if sha != "" {
 				p["fingerprint"] = sha
 			}
-			appendProxy(name, target.stack, false, p)
+			appendProxy(name, target.stack, "anytls", clientTransportTCP, false, p)
 		}
 	}
 
@@ -333,10 +339,10 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 				return p
 			}
 			primaryName := nodeLabel(st, opts, "tuic-v5"+target.suffix)
-			appendProxy(primaryName, target.stack, false, makeTUIC(primaryName, cfg.Port))
+			appendProxy(primaryName, target.stack, "tuic_v5", clientTransportUDP, false, makeTUIC(primaryName, cfg.Port))
 			for _, ep := range cfg.ExtraPorts {
 				extraName := nodeLabel(st, opts, fmt.Sprintf("tuic-v5-%d%s", ep, target.suffix))
-				appendProxy(extraName, target.stack, false, makeTUIC(extraName, ep))
+				appendProxy(extraName, target.stack, "tuic_v5", clientTransportUDP, false, makeTUIC(extraName, ep))
 			}
 		}
 	}
@@ -385,12 +391,12 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNHost); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				name := nodeLabel(st, opts, cdnNodeSuffix("vmess-ws", i, len(cdnAddrs)))
-				appendProxy(name, "", true, makeVMess(name, addr, true))
+				appendProxy(name, "", "vmess_ws", "", true, makeVMess(name, addr, true))
 			}
 		} else {
 			for _, target := range resolveClientStackTargets(st, opts, "") {
 				name := nodeLabel(st, opts, "vmess-ws"+target.suffix)
-				appendProxy(name, target.stack, false, makeVMess(name, target.addr, false))
+				appendProxy(name, target.stack, "vmess_ws", "", false, makeVMess(name, target.addr, false))
 			}
 		}
 	}
@@ -419,14 +425,14 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 			if sni != "" {
 				p["sni"] = sni
 			}
-			appendProxy(name, target.stack, false, p)
+			appendProxy(name, target.stack, "naive", naiveTransport(cfg.QUIC), false, p)
 		}
 	}
 
 	if cfg := st.Protocols.ShadowTLSSS2022; cfg.Enabled && allowsProto(filter, "shadowtls_ss2022") {
 		for _, target := range resolveClientStackTargets(st, opts, cfg.IPMode) {
 			name := nodeLabel(st, opts, "shadowtls-ss2022"+target.suffix)
-			appendProxy(name, target.stack, false, map[string]any{
+			appendProxy(name, target.stack, "shadowtls_ss2022", clientTransportTCP, false, map[string]any{
 				"name":                 name,
 				"type":                 "ss",
 				"server":               target.addr,
@@ -489,12 +495,12 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 		if cdnAddrs := resolveCDNAddresses(cfg.CDNAddresses, cfg.CDNHost); len(cdnAddrs) > 0 {
 			for i, addr := range cdnAddrs {
 				name := nodeLabel(st, opts, cdnNodeSuffix("vless-hu-ech", i, len(cdnAddrs)))
-				appendProxy(name, "", true, makeHU(name, addr, true))
+				appendProxy(name, "", "vless_httpupgrade_ech", "", true, makeHU(name, addr, true))
 			}
 		} else {
 			for _, target := range resolveClientStackTargets(st, opts, "") {
 				name := nodeLabel(st, opts, "vless-hu-ech"+target.suffix)
-				appendProxy(name, target.stack, false, makeHU(name, target.addr, false))
+				appendProxy(name, target.stack, "vless_httpupgrade_ech", "", false, makeHU(name, target.addr, false))
 			}
 		}
 	}
@@ -511,7 +517,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 				}
 				switch kind {
 				case "vmess-ws":
-					appendProxy(name, "", true, map[string]any{
+					appendProxy(name, "", "cloudflared", "", true, map[string]any{
 						"name":       name,
 						"type":       "vmess",
 						"server":     edgeAddr,
@@ -529,7 +535,7 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 					if kind == "vless-httpupgrade" {
 						wsOpts["v2ray-http-upgrade"] = true
 					}
-					appendProxy(name, "", true, map[string]any{
+					appendProxy(name, "", "cloudflared", "", true, map[string]any{
 						"name":       name,
 						"type":       "vless",
 						"server":     edgeAddr,
@@ -550,7 +556,8 @@ func buildMihomoProxies(st *state.State, opts ClientRenderOptions, filter map[st
 }
 
 func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta, includeReject bool) []mihomoProxyGroup {
-	names, v4Names, v6Names, cdnNames, hasDualStack := classifyClientNodes(nodes)
+	c := classifyClientNodes(nodes)
+	names, v4Names, v6Names, cdnNames := c.allTags, c.v4Tags, c.v6Tags, c.cdnTags
 	// Fallback 严格按稳定顺序排列：IPv4 直连在前，其次 CDN 优选，IPv6 在后。
 	fallbackNames := make([]string, 0, len(names))
 	fallbackNames = append(fallbackNames, v4Names...)
@@ -565,7 +572,7 @@ func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta, includeReje
 	var autoGroupNames []string
 	var autoGroups []mihomoProxyGroup
 	if len(names) > 0 {
-		if hasDualStack {
+		if c.hasDualStack {
 			autoGroupNames = append(autoGroupNames, ClientGroupAutoV4, ClientGroupAutoV6)
 			autoGroups = append(autoGroups,
 				mihomoProxyGroup{
@@ -573,29 +580,18 @@ func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta, includeReje
 					Type:      "url-test",
 					Proxies:   v4Names,
 					URL:       DefaultURLTestURL,
-					Interval:  300,
-					Tolerance: 150,
+					Interval:  AutoURLTestIntervalSec,
+					Tolerance: AutoURLTestTolerance,
 				},
 				mihomoProxyGroup{
 					Name:      ClientGroupAutoV6,
 					Type:      "url-test",
 					Proxies:   v6Names,
 					URL:       DefaultURLTestURL,
-					Interval:  300,
-					Tolerance: 150,
+					Interval:  AutoURLTestIntervalSec,
+					Tolerance: AutoURLTestTolerance,
 				},
 			)
-			if len(cdnNames) > 0 {
-				autoGroupNames = append(autoGroupNames, ClientGroupAutoCDN)
-				autoGroups = append(autoGroups, mihomoProxyGroup{
-					Name:      ClientGroupAutoCDN,
-					Type:      "url-test",
-					Proxies:   cdnNames,
-					URL:       DefaultURLTestURL,
-					Interval:  300,
-					Tolerance: 150,
-				})
-			}
 		} else {
 			autoGroupNames = append(autoGroupNames, ClientGroupAuto)
 			autoGroups = append(autoGroups, mihomoProxyGroup{
@@ -603,20 +599,44 @@ func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta, includeReje
 				Type:      "url-test",
 				Proxies:   names,
 				URL:       DefaultURLTestURL,
-				Interval:  300,
-				Tolerance: 150,
+				Interval:  AutoURLTestIntervalSec,
+				Tolerance: AutoURLTestTolerance,
 			})
-			if len(cdnNames) > 1 {
-				autoGroupNames = append(autoGroupNames, ClientGroupAutoCDN)
-				autoGroups = append(autoGroups, mihomoProxyGroup{
-					Name:      ClientGroupAutoCDN,
+		}
+		if c.emitCapabilityGroups() {
+			highSpeedProxies := make([]string, 0, len(c.udpTags)+1)
+			highSpeedProxies = append(highSpeedProxies, c.udpTags...)
+			// 禁 UDP 的公司/酒店 Wi-Fi 下全部高速 UDP 超时后无缝降级至稳定 TCP。
+			highSpeedProxies = append(highSpeedProxies, ClientGroupStableTCP)
+			autoGroupNames = append(autoGroupNames, ClientGroupStableTCP, ClientGroupHighSpeed)
+			autoGroups = append(autoGroups,
+				mihomoProxyGroup{
+					Name:      ClientGroupStableTCP,
 					Type:      "url-test",
-					Proxies:   cdnNames,
+					Proxies:   c.tcpTags,
 					URL:       DefaultURLTestURL,
-					Interval:  300,
-					Tolerance: 150,
-				})
-			}
+					Interval:  AutoURLTestIntervalSec,
+					Tolerance: AutoURLTestTolerance,
+				},
+				mihomoProxyGroup{
+					Name:     ClientGroupHighSpeed,
+					Type:     "fallback",
+					Proxies:  highSpeedProxies,
+					URL:      DefaultURLTestURL,
+					Interval: HighSpeedFallbackIntervalSec,
+				},
+			)
+		}
+		if (c.hasDualStack && len(cdnNames) > 0) || (!c.hasDualStack && len(cdnNames) > 1) {
+			autoGroupNames = append(autoGroupNames, ClientGroupAutoCDN)
+			autoGroups = append(autoGroups, mihomoProxyGroup{
+				Name:      ClientGroupAutoCDN,
+				Type:      "url-test",
+				Proxies:   cdnNames,
+				URL:       DefaultURLTestURL,
+				Interval:  CDNURLTestIntervalSec,
+				Tolerance: CDNURLTestTolerance,
+			})
 		}
 		autoGroupNames = append(autoGroupNames, ClientGroupFallback)
 		autoGroups = append(autoGroups, mihomoProxyGroup{
@@ -624,7 +644,7 @@ func buildMihomoProxyGroups(st *state.State, nodes []clientNodeMeta, includeReje
 			Type:     "fallback",
 			Proxies:  fallbackNames,
 			URL:      DefaultURLTestURL,
-			Interval: 300,
+			Interval: HighSpeedFallbackIntervalSec,
 		})
 	}
 
