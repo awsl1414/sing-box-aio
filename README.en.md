@@ -44,7 +44,7 @@
 
 - **Self-hosted & adaptive dual-stack subscriptions**: built-in HTTP/TLS subscription server (default dual-stack listen `:<port>`) and rule-set cache with zero third-party converters; parameterless universal URLs automatically adapt to IPv4 or dual-stack IPv6 (`auto`) based on the client source IP family, with explicit `?ipv6=auto|true|false`, `?ip_mode=auto|v4|v6|both`, `?proto=<list>`, and `?format=<format>` overrides for `sing-box`, `Mihomo (Clash)`, URIs, and terminal QR codes
 - **Three routing presets**: Minimal, Balanced, and Full presets covering AI services, streaming (YouTube, Netflix, Disney+), Telegram, gaming, direct rules, and optional ad-blocking
-- **Dual-stack & weak-network tuning**: stack-isolated IPv4 / IPv6 auto-testing, multi-CDN endpoint expansion, and optional Hysteria-2 Brutal
+- **Dual-stack & scenario proxy groups**: stack-isolated IPv4 / IPv6 auto-testing, multi-CDN endpoint expansion, and optional Hysteria-2 Brutal; built for both low-latency links and congested networks with tight-tolerance `⚡ 自动选择`, plus on-demand `🛡️ 稳定 TCP` (anti-throttling / UDP-blocked fallback) and `🚄 高速吞吐` (high-bandwidth UDP priority, with automatic TCP fallback on Mihomo) when TCP and UDP/QUIC protocols coexist
 - **Outbounds & chained relays**: built-in WARP-WireGuard registration, native Cloudflare Tunnel (no `cloudflared` binary), and custom chained outbounds (SOCKS5 / HTTP / WireGuard / VLESS / Hysteria2 / AnyTLS / SS)
 - **Remote push & alerts**: push subscriptions to private GitLab repos (per-host branches, always including static IPv4-only `*-v4.*` artifacts) and Telegram Bot with certificate expiry alerts
 

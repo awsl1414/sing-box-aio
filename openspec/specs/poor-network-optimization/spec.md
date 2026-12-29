@@ -31,20 +31,21 @@ The server renderer SHALL render `endpoints` of type `wireguard` (both WARP and 
 - **THEN** the renderer SHALL preserve the original `<tag>` without a `-cdn-N` suffix.
 
 ### Requirement: Dual-stack output split, anti-misselection groups, and client IPv6 switch
-The system SHALL support `server.output_ip_mode` (`"v4"`, `"v6"`, `"both"`), per-protocol `ip_mode` (`""`, `"v4"`, `"v6"`, `"both"`), and `server.client_ipv6 *bool` (`nil` defaults to `true`) across Sing-box and Mihomo client rendering.
+The system SHALL support `server.output_ip_mode` (`"auto"`, `"v4"`, `"v6"`, `"both"`), per-protocol `ip_mode` (`""`, `"v4"`, `"v6"`, `"both"`), and tri-state string `server.client_ipv6` (`"auto"`, `"true"`, `"false"`, with `""` normalized to `"auto"`) across Sing-box and Mihomo client rendering.
 
 #### Scenario: Invalid output_ip_mode or protocol ip_mode is rejected
-- **WHEN** `server.output_ip_mode` is set to a value outside `"v4"`, `"v6"`, `"both"` (including `""`), or any direct protocol `ip_mode` is set to a value outside `""`, `"v4"`, `"v6"`, `"both"`
+- **WHEN** `server.output_ip_mode` is set to a value outside `"auto"`, `"v4"`, `"v6"`, `"both"` (including `""`), `server.client_ipv6` is set to a value outside `""`, `"auto"`, `"true"`, `"false"`, or any direct protocol `ip_mode` is set to a value outside `""`, `"v4"`, `"v6"`, `"both"`
 - **THEN** `state.Validate()` SHALL reject the configuration.
 
 #### Scenario: Dual-stack both mode isolates IPv4 and IPv6 auto groups without fallback outbound
 - **WHEN** the server has both IPv4 and IPv6 addresses and effective mode is `"both"`
 - **THEN** direct protocols SHALL render `<tag>-v4` and `<tag>-v6` nodes (degrading automatically on single-stack servers).
-- **THEN** Sing-box SHALL NOT emit any `"type": "fallback"` outbound, SHALL set `idle_timeout: "30m"` and `tolerance: 150` on all `urltest` outbounds, and SHALL create separate `⚡ 自动选择 (IPv4)` and `⚡ 自动选择 (IPv6)` `urltest` groups (plus `☁️ CDN 优选` when CDN preferred nodes are present) listed before individual nodes in the main `🚀 节点选择` selector.
+- **THEN** Sing-box SHALL NOT emit any `"type": "fallback"` outbound, SHALL set `idle_timeout: "30m"` on all `urltest` outbounds, SHALL set `tolerance: 50` (`interval: "3m"`) on `⚡ 自动选择*` and `🛡️ 稳定 TCP`, `tolerance: 150` (`interval: "5m"`) on `☁️ CDN 优选`, and `tolerance: 500` (`interval: "5m"`) on `🚄 高速吞吐` (direct UDP/QUIC nodes only), and SHALL create separate `⚡ 自动选择 (IPv4)` and `⚡ 自动选择 (IPv6)` `urltest` groups (plus `☁️ CDN 优选` when CDN preferred nodes are present) listed before individual nodes in the main `🚀 节点选择` selector.
+- **THEN** when both direct TCP and direct UDP/QUIC protocols are enabled, `🛡️ 稳定 TCP` and `🚄 高速吞吐` SHALL be generated on demand without duplicating per IPv4/IPv6; Mihomo SHALL render `🚄 高速吞吐` as `type: fallback` (`interval: 300`) ordered `Hysteria2` → `TUIC-v5` → `Naive(QUIC)` with `🛡️ 稳定 TCP` appended for UDP-blocked failover.
 - **THEN** Mihomo `🔄 故障转移` group SHALL place IPv4 and CDN nodes strictly before IPv6 nodes.
 
 #### Scenario: Client IPv6 switch disables client IPv6 dataplane
-- **WHEN** `server.client_ipv6` is explicitly set to `false`
+- **WHEN** `server.client_ipv6` is explicitly set to `"false"`
 - **THEN** Sing-box TUN inbound SHALL only include the IPv4 address (`172.19.0.1/30`), FakeIP DNS server SHALL omit `inet6_range`, and DNS fakeip rule SHALL match `A` queries only.
 - **THEN** Mihomo SHALL emit `ipv6: false` and `dns.ipv6: false`.
 

@@ -44,7 +44,7 @@
 
 - **自托管订阅与自适应双栈**：内置独立 HTTP/TLS 订阅服务（默认双栈监听 `:<port>`）与规则集缓存，零第三方转换；无参通用链接支持按来访设备源 IP 协议栈自动适配 IPv4 或双栈 IPv6（`auto`），同时支持 `?ipv6=auto|true|false`、`?ip_mode=auto|v4|v6|both`、`?proto=<协议列表>`、`?format=<格式>` 显式覆写，并支持 `sing-box` / `Mihomo (Clash)` / URI / 终端高清二维码
 - **三档分流预设**：内置极简 / 均衡 / 精细预设，覆盖 AI 服务、流媒体（YouTube / Netflix / Disney+）、Telegram、游戏、直连与可选去广告
-- **双栈与弱网优化**：支持 IPv4 / IPv6 独立测速、CDN 多优选展开与可选 Hysteria-2 Brutal
+- **双栈与场景化策略分组**：支持 IPv4 / IPv6 独立测速、CDN 多优选展开与可选 Hysteria-2 Brutal；兼顾优质低延迟与拥塞弱网，`⚡ 自动选择` 采用紧容差低延迟切换，TCP 与 UDP/QUIC 协议并存时按需生成 `🛡️ 稳定 TCP`（抗限速/禁 UDP 稳态）与 `🚄 高速吞吐`（锁大带宽 UDP，Mihomo 末尾自动挂 `🛡️ 稳定 TCP` 兜底）
 - **多出口与中转转发**：内置 WARP-WireGuard 自动注册、原生 Cloudflare Tunnel（免装 `cloudflared`），以及 SOCKS5 / HTTP / WireGuard / VLESS / Hysteria2 / AnyTLS / SS 自定义链式出口
 - **远端推送与告警**：支持推送订阅到私有 GitLab 仓库（多机分分支，固定附带纯 IPv4 静态产物 `*-v4.*`）与 Telegram Bot（含证书到期预警）
 
